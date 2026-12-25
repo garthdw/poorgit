@@ -6,7 +6,7 @@ use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
 use poorgit_git::bstr::{BString, ByteSlice as _};
 use poorgit_git::{Credential, LineCounts};
-use poorgit_hosting::pull_request::{Checks, Rail, RemarkKind, ThreadState, ViewedState};
+use poorgit_hosting::pull_request::{self, Checks, Rail, RemarkKind, ThreadState, ViewedState};
 use serde::{Deserialize, Serialize};
 
 /// Raised by a change that an older frontend would misread.
@@ -98,6 +98,33 @@ pub enum Command {
         /// What the user made of `Question::message`.
         message: Option<String>,
     },
+    CommentInReview {
+        slot: u32,
+        first_row: u32,
+        last_row: u32,
+        body: String,
+    },
+    ReplyToThread {
+        pull_request: String,
+        thread: String,
+        body: String,
+    },
+    DeleteReviewComment {
+        pull_request: String,
+        id: String,
+    },
+    SubmitReview {
+        pull_request: String,
+        verdict: Verdict,
+        summary: String,
+    },
+    FindAgents,
+    SendToAgent {
+        agent: String,
+        slot: u32,
+        target: CommentTarget,
+        text: String,
+    },
 }
 
 impl From<Command> for BridgeCommand {
@@ -173,8 +200,79 @@ impl From<Command> for BridgeCommand {
                 index,
                 message,
             },
+            Command::CommentInReview {
+                slot,
+                first_row,
+                last_row,
+                body,
+            } => Self::CommentInReview {
+                slot,
+                first_row,
+                last_row,
+                body,
+            },
+            Command::ReplyToThread {
+                pull_request,
+                thread,
+                body,
+            } => Self::ReplyToThread {
+                pull_request,
+                thread,
+                body,
+            },
+            Command::DeleteReviewComment { pull_request, id } => {
+                Self::DeleteReviewComment { pull_request, id }
+            }
+            Command::SubmitReview {
+                pull_request,
+                verdict,
+                summary,
+            } => Self::SubmitReview {
+                pull_request,
+                verdict: match verdict {
+                    Verdict::Comment => pull_request::Verdict::Comment,
+                    Verdict::Approve => pull_request::Verdict::Approve,
+                    Verdict::RequestChanges => pull_request::Verdict::RequestChanges,
+                },
+                summary,
+            },
+            Command::FindAgents => Self::FindAgents,
+            Command::SendToAgent {
+                agent,
+                slot,
+                target,
+                text,
+            } => Self::SendToAgent {
+                agent,
+                slot,
+                target: match target {
+                    CommentTarget::Rows { first, last } => {
+                        poorgit_bridge::CommentTarget::Rows { first, last }
+                    }
+                    CommentTarget::Thread { id } => poorgit_bridge::CommentTarget::Thread { id },
+                },
+                text,
+            },
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Verdict {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+/// What a comment for an agent is on.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CommentTarget {
+    /// The rows of the diff shown, from the first to the last.
+    Rows { first: u32, last: u32 },
+    /// A thread, whose comments the agent is given with the user's own words.
+    Thread { id: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +403,8 @@ pub enum Event {
         threads: Vec<Thread>,
         /// The oldest first.
         remarks: Vec<Remark>,
+        /// Where the threads are now in the diffs shown of the pull request.
+        rows: Vec<DiffThreads>,
     },
     Rendered {
         id: u32,
@@ -335,6 +435,13 @@ pub enum Event {
     },
     ReviewChanged {
         done: Option<String>,
+        failure: Option<String>,
+    },
+    AgentsFound(Agents),
+    SentToAgent {
+        to: String,
+        /// Whether it is only typed in the agent's prompt, for the user to send.
+        is_pasted: bool,
         failure: Option<String>,
     },
     RenderNotice {
@@ -392,11 +499,17 @@ impl Event {
                 pull_request,
                 threads,
                 remarks,
-                ..
+                rows,
             } => Self::ThreadsLoaded {
                 pull_request,
                 threads: threads.into_iter().map(Into::into).collect(),
                 remarks: remarks.into_iter().map(Into::into).collect(),
+                rows: (rows.into_iter())
+                    .map(|shown| DiffThreads {
+                        diff: shown.diff,
+                        rows: shown.rows.into_iter().map(Into::into).collect(),
+                    })
+                    .collect(),
             },
             BridgeEvent::Rendered { update } => Self::Rendered {
                 id: update.id,
@@ -431,6 +544,16 @@ impl Event {
                 offers: offers.into_iter().map(Into::into).collect(),
             },
             BridgeEvent::ReviewChanged { done, failure } => Self::ReviewChanged { done, failure },
+            BridgeEvent::AgentsFound { agents } => Self::AgentsFound(agents.into()),
+            BridgeEvent::SentToAgent {
+                to,
+                is_pasted,
+                failure,
+            } => Self::SentToAgent {
+                to,
+                is_pasted,
+                failure,
+            },
             BridgeEvent::RenderNotice { message } => Self::RenderNotice { message },
             BridgeEvent::Failed { of, message } => Self::Failed {
                 of: of.map(Into::into),
@@ -549,6 +672,8 @@ pub struct PullRequest {
     pub body: String,
     pub head_branch: String,
     pub base_branch: String,
+    /// The commit its branch is at.
+    pub head: String,
     pub url: String,
     pub is_draft: bool,
     pub checks: Option<Checks>,
@@ -561,6 +686,8 @@ pub struct PullRequest {
     pub based_on: Option<u64>,
     pub stack: Option<StackPlace>,
     pub place: ListPlace,
+    /// How many comments the user's pending review of it has.
+    pub pending: u32,
 }
 
 /// How a pull request is drawn in the list, next to those it goes with.
@@ -597,6 +724,7 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
             body: pull_request.body,
             head_branch: pull_request.head_branch,
             base_branch: pull_request.base_branch,
+            head: pull_request.head,
             url: pull_request.url,
             is_draft: pull_request.is_draft,
             checks: pull_request.checks,
@@ -618,6 +746,7 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
                     Rail::Highest => "highest",
                 }),
             },
+            pending: pull_request.pending,
         }
     }
 }
@@ -690,9 +819,11 @@ impl From<poorgit_bridge::ReviewThread> for Thread {
             is_outdated: thread.is_outdated,
             comments: comments
                 .map(|comment| Comment {
+                    id: comment.id,
                     author: comment.author,
                     created: comment.created,
                     body: comment.body,
+                    is_pending: comment.is_pending,
                 })
                 .collect(),
         }
@@ -700,31 +831,37 @@ impl From<poorgit_bridge::ReviewThread> for Thread {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Comment {
+    pub id: String,
     /// Empty once the account is deleted.
     pub author: String,
     /// In seconds since the Unix epoch.
     pub created: i64,
     /// Markdown.
     pub body: String,
+    /// Whether it is in the user's pending review, so that nobody else sees it.
+    pub is_pending: bool,
 }
 
 /// A comment on a pull request as a whole, or a review of it.
 #[derive(Debug, Serialize)]
 pub struct Remark {
-    #[serde(flatten)]
-    pub comment: Comment,
+    /// Empty once the account is deleted.
+    pub author: String,
+    /// In seconds since the Unix epoch.
+    pub created: i64,
+    /// Markdown.
+    pub body: String,
     pub kind: &'static str,
 }
 
 impl From<poorgit_bridge::ReviewRemark> for Remark {
     fn from(remark: poorgit_bridge::ReviewRemark) -> Self {
         Self {
-            comment: Comment {
-                author: remark.author,
-                created: remark.created,
-                body: remark.body,
-            },
+            author: remark.author,
+            created: remark.created,
+            body: remark.body,
             kind: match remark.kind {
                 RemarkKind::Comment | RemarkKind::Commented => "commented",
                 RemarkKind::Approved => "approved",
@@ -733,6 +870,63 @@ impl From<poorgit_bridge::ReviewRemark> for Remark {
             },
         }
     }
+}
+
+/// The coding agents found, by how likely they are to know about the repository's changes.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agents {
+    /// Those in the repository's worktrees.
+    pub in_repository: Vec<Agent>,
+    pub nearby: Vec<Agent>,
+    pub elsewhere: Vec<Agent>,
+    /// The `Agent::id` of the one to offer first, if any can be assumed.
+    pub likeliest: Option<String>,
+    /// Why some may be missing.
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    /// The name of the folder it works in, unless that is the worktree open.
+    pub folder: Option<String>,
+    /// What it is doing, if it says, such as `busy`.
+    pub status: Option<String>,
+    /// Whether a comment is only typed in its prompt, for the user to send.
+    pub is_pasted_to: bool,
+}
+
+impl From<poorgit_bridge::AgentRows> for Agents {
+    fn from(agents: poorgit_bridge::AgentRows) -> Self {
+        let rows = |rows: Vec<poorgit_bridge::AgentRow>| {
+            let agents = rows.into_iter().map(|agent| Agent {
+                id: agent.id,
+                name: agent.name,
+                folder: agent.folder,
+                status: agent.status,
+                is_pasted_to: agent.is_pasted_to,
+            });
+            agents.collect()
+        };
+        Self {
+            in_repository: rows(agents.in_repository),
+            nearby: rows(agents.nearby),
+            elsewhere: rows(agents.elsewhere),
+            likeliest: agents.likeliest,
+            problems: agents.problems,
+        }
+    }
+}
+
+/// Where the threads are in a diff.
+#[derive(Debug, Serialize)]
+pub struct DiffThreads {
+    /// The diff's ID.
+    pub diff: u32,
+    pub rows: Vec<ThreadRows>,
 }
 
 /// The rows of a diff, from the first to the last, that a thread is on.

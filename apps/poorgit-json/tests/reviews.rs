@@ -213,6 +213,10 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
             "result": { "protocolVersion": 1, "renderers": [], "canOrderFiles": false }
         })
     );
+    let (head, base) = (
+        git(&repository, &["rev-parse", "HEAD"])?,
+        git(&repository, &["rev-parse", "HEAD~1"])?,
+    );
     server.notify("loadPullRequests", Value::Null)?;
     assert_eq!(
         server.receive()?,
@@ -220,10 +224,11 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
             "jsonrpc": "2.0", "method": "pullRequestsLoaded",
             "params": { "problem": null, "pullRequests": [{
                 "id": "PR", "number": 7, "title": "Count", "author": "me", "body": "Uses digits.",
-                "headBranch": "topic", "baseBranch": "main",
+                "headBranch": "topic", "baseBranch": "main", "head": head.trim(),
                 "url": "https://github.com/me/repo/pull/7", "isDraft": true, "checks": null,
                 "hasConflicts": false, "autoMerge": false, "basedOn": null, "stack": null,
-                "place": { "indent": 0, "isBased": false, "on": null, "rail": null }
+                "place": { "indent": 0, "isBased": false, "on": null, "rail": null },
+                "pending": 0
             }] }
         })
     );
@@ -240,10 +245,6 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
             _ => {}
         }
     }
-    let (head, base) = (
-        git(&repository, &["rev-parse", "HEAD"])?,
-        git(&repository, &["rev-parse", "HEAD~1"])?,
-    );
     assert_eq!(
         ready,
         Some(json!({
@@ -255,7 +256,9 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     let listed = listed.context("no files are listed")?;
     assert_eq!(listed["files"][0]["path"], "a");
     assert_eq!(listed["files"][0]["lineCounts"], Value::Null);
-    let comment = json!({ "author": "you", "created": 60, "body": "Why?" });
+    let comment = json!({
+        "id": "C", "author": "you", "created": 60, "body": "Why?", "isPending": false
+    });
     assert_eq!(
         threads,
         Some(json!({
@@ -270,7 +273,8 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
                     "isOutdated": true, "comments": [comment]
                 }
             ],
-            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }]
+            "remarks": [{ "author": "", "created": 120, "body": "Good", "kind": "approved" }],
+            "rows": []
         }))
     );
 
@@ -629,6 +633,99 @@ exit 1",
         "{failed}"
     );
     assert_eq!(std::fs::read_to_string(answered)?, "secret\n");
+    Ok(())
+}
+
+#[test]
+fn reviews_a_pull_request_and_gives_agents_comments() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    let (asked, given) = (dir.path().join("asked"), dir.path().join("given"));
+    let head = git(&repository, &["rev-parse", "HEAD"])?;
+    let answers = format!(
+        r#"case "$*" in
+  *'states: PENDING) {{ nodes {{ id }} }}'*)
+    echo '{{"data": {{"node": {{"headRefOid": "{}", "reviews": {{"nodes": [{{"id": "R"}}]}}}}}}}}' ;;
+  *'PullRequestReviewComment {{ state }}'*) echo '{{"data": {{"node": {{"state": "PENDING"}}}}}}' ;;
+  *mutation*) echo "$*" >>'{}'
+    echo '{{"data": {{"addPullRequestReviewThread": {{"thread": {{"id": "T"}}}}}}}}' ;;"#,
+        head.trim(),
+        asked.display()
+    );
+    let gh = std::fs::read_to_string(dir.path().join("gh"))?;
+    let gh = gh.replacen("case \"$*\" in", &answers, 1);
+    write_executable(&dir.path().join("gh"), &gh)?;
+    std::fs::create_dir(dir.path().join("poorgit"))?;
+    std::fs::write(
+        dir.path().join("poorgit/config.yml"),
+        format!(
+            "agents:\n  - name: Notes\n    command: cat >'{}'\n",
+            given.display()
+        ),
+    )?;
+
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    server.open_pull_request()?;
+    let diff = server.diff(&repository, Some("file"), 1)?;
+    // The threads on it may be loaded after it.
+    let mut rows = diff["rows"].as_array().context("no rows")?.iter();
+    let row = rows.position(|row| text(row) == "+2").context("no row")?;
+    let on = json!([{ "thread": "on", "firstRow": row, "lastRow": row }]);
+    let done = |done: &str| json!({ "done": done, "failure": null });
+
+    let comment = json!({ "slot": 0, "firstRow": row, "lastRow": row, "body": "Why not 3?" });
+    server.notify("commentInReview", comment)?;
+    assert_eq!(
+        server.event("reviewChanged")?,
+        done("Added to your pending review of #7")
+    );
+    let again = server.event("threadsLoaded")?;
+    assert_eq!(again["rows"], json!([{ "diff": 1, "rows": on }]));
+    let reply = json!({ "pullRequest": "PR", "thread": "on", "body": "As it is a digit" });
+    server.notify("replyToThread", reply)?;
+    server.event("reviewChanged")?;
+    server.notify(
+        "deleteReviewComment",
+        json!({ "pullRequest": "PR", "id": "C" }),
+    )?;
+    server.event("reviewChanged")?;
+    let submission = json!({ "pullRequest": "PR", "verdict": "requestChanges", "summary": "No" });
+    server.notify("submitReview", submission)?;
+    assert_eq!(
+        server.event("reviewChanged")?,
+        done("Requested changes to #7")
+    );
+    let asked = std::fs::read_to_string(asked)?;
+    for part in [
+        "line: 2, side: RIGHT",
+        "Why not 3?",
+        "thread=on",
+        "id=C",
+        "REQUEST_CHANGES",
+    ] {
+        assert!(asked.contains(part), "{part} isn't in {asked}");
+    }
+
+    server.notify("findAgents", Value::Null)?;
+    let agents = server.event("agentsFound")?;
+    let agents = agents["inRepository"].as_array().context("no agents")?;
+    let notes = agents.iter().find(|agent| agent["name"] == "Notes");
+    let notes = &notes.context("not listed")?["id"];
+    let target = json!({ "kind": "thread", "id": "on" });
+    server.notify(
+        "sendToAgent",
+        json!({ "agent": notes, "slot": 0, "target": target, "text": "Do so" }),
+    )?;
+    assert_eq!(
+        server.event("sentToAgent")?,
+        json!({ "to": "Notes", "isPasted": false, "failure": null })
+    );
+    let given = std::fs::read_to_string(given)?;
+    assert!(
+        given.contains("Do so") && given.contains("> Why?"),
+        "{given}"
+    );
     Ok(())
 }
 
