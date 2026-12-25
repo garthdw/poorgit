@@ -1,6 +1,6 @@
 //! Finding the commit that brought a change, as lazygit's `BisectController`.
 
-use poorgit_core::{BisectOp, BranchOp, Change};
+use poorgit_core::{BisectOp, BranchOp, Change, DefaultBisectTerm};
 use poorgit_git::{Bisect, BisectState, BisectTerms, FoundCommit, short_hash};
 
 use super::keys::ONLY_ONE;
@@ -24,14 +24,23 @@ fn marks(terms: &BisectTerms, name: &str, op: impl Fn(String) -> BisectOp) -> [I
 
 /// What to start a bisect with, by marking `revision`, called `name`.
 fn starting_items(revision: &str, name: &str) -> Vec<Item> {
-    let start = |term| BisectOp::Start {
-        revision: revision.to_owned(),
-        term,
-    };
-    let marks = marks(&BisectTerms::default(), name, start);
-    let mut items: Vec<Item> = (marks.into_iter())
-        .map(|(label, key, then)| (format!("{label} (start bisect)"), key, then))
-        .collect();
+    let terms = BisectTerms::default();
+    let mut items: Vec<Item> = [
+        ('b', &terms.new, DefaultBisectTerm::Bad),
+        ('g', &terms.old, DefaultBisectTerm::Good),
+    ]
+    .into_iter()
+    .map(|(key, label, term)| {
+        step(
+            format!("Mark {name} as {label} (start bisect)"),
+            key,
+            BisectOp::Start {
+                revision: revision.to_owned(),
+                term,
+            },
+        )
+    })
+    .collect();
     items.push((
         "Choose bisect terms".into(),
         Some('t'),
@@ -344,7 +353,7 @@ mod tests {
         );
         let start = BisectOp::Start {
             revision: "c0".into(),
-            term: "bad".into(),
+            term: DefaultBisectTerm::Bad,
         };
         assert_eq!(key(&mut app, "b"), sent(start.clone()));
         let started = bisect(BisectState::Started, &[("c0", BisectMark::New)]);

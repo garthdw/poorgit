@@ -756,13 +756,13 @@ async fn loads_commit_details_builds_patches_and_undoes() -> Result<()> {
 
     session.send(Command::Change(Change::Undo {
         step: undo::Step::SoftReset(parent.clone()),
-        redo: false,
+        direction: UndoDirection::Undo,
         head: None,
     }));
     assert!(matches!(
         made(&mut events).await?,
         Event::Undone {
-            redo: false,
+            direction: UndoDirection::Undo,
             result: Ok(()),
         }
     ));

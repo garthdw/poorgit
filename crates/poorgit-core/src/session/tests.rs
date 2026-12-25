@@ -30,9 +30,10 @@ use crate::DiffSelection;
 #[cfg(feature = "pull-requests")]
 use crate::PullRequests;
 use crate::{
-    BisectOp, BranchFailure, BranchOp, Cancelled, CheckoutOp, CommitsOf, CountedDiff, DiffRequest,
-    DiscardOp, GeneratedFiles, LossFailure, PaneFile, RebaseFailure, RemoteOp, SelectedLines,
-    SentChange, Snapshot, Source, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
+    AfterSquashMerge, BisectOp, BranchFailure, BranchOp, Cancelled, CheckoutOp, CommitsOf,
+    CountedDiff, DefaultBisectTerm, DiffRequest, DiscardOp, GeneratedFiles, LossFailure, PaneFile,
+    RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source, StashOp, SubmoduleOp,
+    SyncOp, TagOp, UndoDirection, Unfinished,
 };
 
 mod ops;

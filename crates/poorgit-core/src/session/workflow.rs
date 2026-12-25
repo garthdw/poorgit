@@ -3,7 +3,7 @@
 use poorgit_git::{Discards, File, Operation, OperationStep, PatchStep, ReflogEntry, Stop};
 
 use crate::protocol::Event;
-use crate::rebase::{RebaseFailure, RebaseOp};
+use crate::rebase::{AfterSquashMerge, RebaseFailure, RebaseOp};
 use crate::staging::DiscardOp;
 
 /// What the operation under way has left the session to do, as refreshes see it through.
@@ -103,8 +103,15 @@ impl Workflow {
                 if !left.is_empty() {
                     self.keep_steps(left.clone(), stop.as_ref());
                 }
-                self.stopped_here =
-                    stop.filter(|_| !matches!(op, RebaseOp::SquashMerge { commit: false, .. }));
+                self.stopped_here = stop.filter(|_| {
+                    !matches!(
+                        op,
+                        RebaseOp::SquashMerge {
+                            after: AfterSquashMerge::LeaveUncommitted,
+                            ..
+                        }
+                    )
+                });
             }
             Err(RebaseFailure::StepFailed { left, .. }) => {
                 self.keep_steps(left.clone(), stop.as_ref());
@@ -418,12 +425,15 @@ mod tests {
 
     #[test]
     fn leaves_a_squash_merge_left_uncommitted_to_the_user() {
-        for (commit, offered) in [(false, None), (true, Some(Operation::SquashMerge))] {
+        for (after, offered) in [
+            (AfterSquashMerge::LeaveUncommitted, None),
+            (AfterSquashMerge::Commit, Some(Operation::SquashMerge)),
+        ] {
             let mut workflow = Workflow::default();
             let squash = RebaseOp::SquashMerge {
                 branch: "feature".into(),
                 message: String::new(),
-                commit,
+                after,
             };
             let stop = at(Operation::SquashMerge);
             stopped(&mut workflow, &squash, Some(stop.clone()), &[]);

@@ -67,12 +67,12 @@ pub enum RebaseOp {
     MoveCommits { name: String, base: Option<String> },
     /// Reverts these commits, newest first, stashing as `CherryPick` does.
     Revert(Vec<String>),
-    /// Squash merges `branch` into the checked-out branch with `message`, and if `commit`,
-    /// commits it.
+    /// Squash merges `branch` into the checked-out branch with `message`, either committing it or
+    /// leaving the changes uncommitted.
     SquashMerge {
         branch: String,
         message: String,
-        commit: bool,
+        after: AfterSquashMerge,
     },
     /// Amends `attribute` in the commits of `hashes`, oldest first.
     AmendAttribute {
@@ -121,23 +121,54 @@ pub enum RebaseOp {
         hash: String,
         summary: String,
         description: String,
-        with_changes: bool,
+        content: AmendContent,
     },
+}
+
+/// Whether a squash merge commits its changes or leaves them staged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSquashMerge {
+    Commit,
+    LeaveUncommitted,
+}
+
+/// Whether an `amend!` commit carries the staged changes or only the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmendContent {
+    MessageOnly,
+    WithChanges,
+}
+
+/// Whether applying a custom patch applies it forwards or in reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchDirection {
+    Forward,
+    Reverse,
+}
+
+/// Where a new commit created from a custom patch is placed relative to the original commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitPlacement {
+    After,
+    Before,
 }
 
 /// What to do with the changes of a custom patch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchOp {
-    /// Applies them to the index and working tree, reversed if `reverse`, staging `stage` first.
-    Apply { reverse: bool, stage: Vec<String> },
+    /// Applies them to the index and working tree in `direction`, staging `stage` first.
+    Apply {
+        direction: PatchDirection,
+        stage: Vec<String>,
+    },
     /// Takes them out of their commit.
     Remove,
     /// Takes them out of their commit into the index, stashing any changes to tracked files around
     /// it.
     IntoIndex,
-    /// Takes them out of their commit into a new one after it, or `before` it.
+    /// Takes them out of their commit into a new one `placement` it.
     NewCommit {
-        before: bool,
+        placement: CommitPlacement,
         summary: String,
         description: String,
     },
@@ -513,13 +544,13 @@ impl<'run> Runner<'run> {
             RebaseOp::SquashMerge {
                 branch,
                 message,
-                commit,
+                after,
             } => Plan::new(repo.merge_losses(branch)?, move || {
                 let merge = repo.merge_command(branch, MergeVariant::Squash, &git.merging.args)?;
                 let merge = run_through(repo, merge);
                 repo.set_squash_message(message)?;
                 merge?;
-                if *commit {
+                if *after == AfterSquashMerge::Commit {
                     let finish =
                         repo.operation_command(Operation::SquashMerge, OperationStep::Continue);
                     run_through(repo, finish)?;
@@ -528,13 +559,14 @@ impl<'run> Runner<'run> {
             }),
             RebaseOp::Patch {
                 patch,
-                op: PatchOp::Apply { reverse, stage },
+                op: PatchOp::Apply { direction, stage },
             } => Plan::losing_nothing(move || {
-                let text = patch_text(repo, git, patch, *reverse)?;
+                let reverse = *direction == PatchDirection::Reverse;
+                let text = patch_text(repo, git, patch, reverse)?;
                 for path in stage {
                     repo.stage_file(path.as_bytes().as_bstr())?;
                 }
-                Ok(repo.apply_patch(&text, *reverse)?)
+                Ok(repo.apply_patch(&text, reverse)?)
             }),
             RebaseOp::Patch { patch, op } => {
                 let op = commits.patch(op, &patch.commit)?;
@@ -665,18 +697,19 @@ impl<'run> Runner<'run> {
                 hash,
                 summary,
                 description,
-                with_changes,
+                content,
             } => {
+                let with_changes = *content == AmendContent::WithChanges;
                 let into_branch = commits.fixup_into_branch(hash)?;
                 let losses = match &into_branch {
-                    Some(IntoBranch { base, .. }) if *with_changes => {
+                    Some(IntoBranch { base, .. }) if with_changes => {
                         repo.amending_losses(base.as_deref())?
                     }
                     Some(IntoBranch { base, .. }) => replaying(base)?,
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
-                    repo.amend_commit_command(hash, summary, description, *with_changes)?
+                    repo.amend_commit_command(hash, summary, description, with_changes)?
                         .run()?;
                     self.move_into_branch(into_branch)
                 })
@@ -1339,11 +1372,11 @@ mod tests {
             patch: CustomPatch::new(hash.clone(), true),
             op,
         };
-        let create_amend = |with_changes| RebaseOp::CreateAmend {
+        let create_amend = |content| RebaseOp::CreateAmend {
             hash: hash.clone(),
             summary: String::new(),
             description: String::new(),
-            with_changes,
+            content,
         };
         for op in [
             reword(&head),
@@ -1354,11 +1387,11 @@ mod tests {
             RebaseOp::CreateFixup(hash.clone()),
             amend_attribute(&head),
             patch(PatchOp::Apply {
-                reverse: false,
+                direction: PatchDirection::Forward,
                 stage: Vec::new(),
             }),
-            create_amend(false),
-            create_amend(true),
+            create_amend(AmendContent::MessageOnly),
+            create_amend(AmendContent::WithChanges),
         ] {
             assert_eq!(losses_of(&op)?, [], "{op:?}");
         }
@@ -1385,7 +1418,7 @@ mod tests {
             amend_attribute(&hash),
             patch(PatchOp::Remove),
             patch(PatchOp::IntoIndex),
-            create_amend(false),
+            create_amend(AmendContent::MessageOnly),
         ];
         for op in stashing {
             assert_eq!(losses_of(&op)?, [ignored.clone(), staged.clone()], "{op:?}");
@@ -1393,7 +1426,7 @@ mod tests {
         let committing = [
             RebaseOp::AmendTo(hash.clone()),
             RebaseOp::CreateFixup(hash.clone()),
-            create_amend(true),
+            create_amend(AmendContent::WithChanges),
             RebaseOp::CherryPick(vec![base]),
             RebaseOp::Revert(vec![hash]),
         ];

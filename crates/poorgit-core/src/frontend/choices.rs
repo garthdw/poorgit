@@ -14,7 +14,10 @@ use poorgit_git::{
 };
 
 use crate::rules::{NO_COMMITS_YET, checked_out};
-use crate::{BranchDeletion, BranchOp, Change, DiscardOp, LeftWorktrees, MergePlan, RebaseOp};
+use crate::{
+    AfterSquashMerge, BranchDeletion, BranchOp, Change, DiscardOp, LeftWorktrees, MergePlan,
+    RebaseOp,
+};
 
 /// How a branch is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,7 +407,7 @@ pub fn merges(
     // git won't merge over staged changes, but a squash merge it can fast-forward would add the
     // branch's changes to them, and they couldn't be told apart.
     let staged = files.iter().any(File::has_staged_changes);
-    let squash = |commit| {
+    let squash = |after| {
         if staged {
             return Err("Cannot squash merge while there are staged changes".into());
         }
@@ -413,14 +416,17 @@ pub fn merges(
             message: message
                 .replace("{{selectedRef}}", branch)
                 .replace("{{currentBranch}}", current),
-            commit,
+            after,
         })
     };
     [
         first,
         second,
-        (MergeKind::SquashUncommitted, squash(false)),
-        (MergeKind::Squash, squash(true)),
+        (
+            MergeKind::SquashUncommitted,
+            squash(AfterSquashMerge::LeaveUncommitted),
+        ),
+        (MergeKind::Squash, squash(AfterSquashMerge::Commit)),
     ]
 }
 
@@ -840,18 +846,21 @@ mod tests {
             let [.., uncommitted, committed] = merges(plan, "topic", "main", files, message);
             [uncommitted, committed]
         };
-        let squash = |commit| {
+        let squash = |after| {
             Ok(RebaseOp::SquashMerge {
                 branch: "topic".into(),
                 message: "topic into main".into(),
-                commit,
+                after,
             })
         };
         assert_eq!(
             squashes(&[file(b" M", "a")]),
             [
-                (MergeKind::SquashUncommitted, squash(false)),
-                (MergeKind::Squash, squash(true)),
+                (
+                    MergeKind::SquashUncommitted,
+                    squash(AfterSquashMerge::LeaveUncommitted)
+                ),
+                (MergeKind::Squash, squash(AfterSquashMerge::Commit)),
             ]
         );
         let refused = squashes(&[file(b"M ", "a")]);

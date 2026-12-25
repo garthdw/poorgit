@@ -9,7 +9,7 @@ use poorgit_git::{
 };
 
 use crate::COMMIT_LIMIT;
-use crate::rebase::{FixupsOf, PatchOp};
+use crate::rebase::{CommitPlacement, FixupsOf, PatchDirection, PatchOp};
 use crate::rules::is_off_branch;
 
 /// The commits of `HEAD`, newest first as frontends list them, read as far as a plan needs them.
@@ -315,14 +315,14 @@ impl<'repo> Commits<'repo> {
     pub(crate) fn patch(&mut self, op: &PatchOp, hash: &str) -> Result<poorgit_git::PatchOp> {
         use poorgit_git::PatchOp as Planned;
         Ok(match op {
-            PatchOp::Apply { reverse, stage } => Planned::Apply {
-                reverse: *reverse,
+            PatchOp::Apply { direction, stage } => Planned::Apply {
+                reverse: *direction == PatchDirection::Reverse,
                 stage: stage.clone(),
             },
             PatchOp::Remove => Planned::Remove(self.stop_at(hash)?),
             PatchOp::IntoIndex => Planned::IntoIndex(self.stop_at(hash)?),
             PatchOp::NewCommit {
-                before: false,
+                placement: CommitPlacement::After,
                 summary,
                 description,
             } => Planned::NewCommit {
@@ -331,7 +331,7 @@ impl<'repo> Commits<'repo> {
                 description: description.clone(),
             },
             PatchOp::NewCommit {
-                before: true,
+                placement: CommitPlacement::Before,
                 summary,
                 description,
             } => {
@@ -616,7 +616,11 @@ mod tests {
             })
         };
         let new_commit = |before| PatchOp::NewCommit {
-            before,
+            placement: if before {
+                CommitPlacement::Before
+            } else {
+                CommitPlacement::After
+            },
             summary: "new".into(),
             description: String::new(),
         };

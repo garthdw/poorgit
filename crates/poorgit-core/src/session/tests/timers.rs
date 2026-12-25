@@ -38,7 +38,7 @@ async fn bisects_down_to_a_commit_past_those_read_otherwise() -> Result<()> {
     };
     let start = BisectOp::Start {
         revision: "refs/heads/main".into(),
-        term: "bad".into(),
+        term: DefaultBisectTerm::Bad,
     };
     let started = take(start).await?;
     assert_eq!(started.commit_limit, Some(COMMIT_LIMIT));

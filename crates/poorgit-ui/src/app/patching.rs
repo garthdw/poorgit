@@ -1,7 +1,8 @@
 //! The files of a commit, and the custom patch built from them.
 
 use poorgit_core::{
-    Change, Command, DiffRange, DiscardOp, PatchOp, RebaseOp, Source, TextToCopy, amended, choices,
+    Change, Command, DiffRange, DiscardOp, PatchDirection, PatchOp, RebaseOp, Source, TextToCopy,
+    amended, choices,
 };
 use poorgit_diff::{CustomPatch, FileLines, ToggledFile, selection};
 use poorgit_filetree::{FileTree, Node};
@@ -490,7 +491,12 @@ impl App {
                     );
                     return vec![];
                 }
-                PatchOp::Apply { reverse, stage }
+                let direction = if reverse {
+                    PatchDirection::Reverse
+                } else {
+                    PatchDirection::Forward
+                };
+                PatchOp::Apply { direction, stage }
             }
             PatchAction::NewCommit { before } => {
                 if before
@@ -621,6 +627,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::CommitPlacement;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1495,7 +1502,7 @@ mod tests {
         let expected = patch_effect(
             &app,
             PatchOp::NewCommit {
-                before: false,
+                placement: CommitPlacement::After,
                 summary: "split".into(),
                 description: String::new(),
             },
@@ -1507,7 +1514,7 @@ mod tests {
         let expected = patch_effect(
             &app,
             PatchOp::NewCommit {
-                before: true,
+                placement: CommitPlacement::Before,
                 summary: "first".into(),
                 description: String::new(),
             },
@@ -1528,7 +1535,7 @@ mod tests {
         let expected = patch_effect(
             &app,
             PatchOp::Apply {
-                reverse: true,
+                direction: PatchDirection::Reverse,
                 stage: vec!["file1".into()],
             },
         );
