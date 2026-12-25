@@ -232,12 +232,23 @@ fn read_filtered_commits(
     Ok(GraphedCommits::without_graph(commits))
 }
 
+/// Whether a refresh may lock the index, to stage resolved conflicts and to save what it learned
+/// of the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Locks {
+    /// For a refresh that may come in the middle of a git command run elsewhere, which would fail
+    /// if it found the index locked.
+    Avoided,
+    Allowed,
+}
+
 /// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one. While
 /// bisecting, as many more as it takes to have the commit to look at.
 pub fn read_snapshot(
     repo: &Mutex<Repo>,
     git: &config::Git,
     commit_limit: Option<usize>,
+    locks: Locks,
 ) -> Result<Snapshot> {
     let mut repo = lock(repo);
     repo.reopen()?;
@@ -246,6 +257,9 @@ pub fn read_snapshot(
     let (snapshot, commits) = std::thread::scope(|scope| -> Result<_> {
         let status = scope.spawn(|| -> Result<Vec<File>> {
             let repo = Repo::open(&workdir)?;
+            if locks == Locks::Avoided {
+                return repo.status_without_locks(git.rename_similarity_threshold);
+            }
             let mut files = repo.status(git.rename_similarity_threshold)?;
             if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
                 files = repo.status(git.rename_similarity_threshold)?;

@@ -40,6 +40,8 @@ impl Capabilities {
 pub struct Settings {
     pub git: config::Git,
     pub refresher: config::Refresher,
+    /// Whether `git.autoRefresh` also refreshes as soon as something changes.
+    pub watches: bool,
     pub features: config::Features,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
     pub forges: Forges,
@@ -68,6 +70,7 @@ impl Default for Settings {
         Self {
             git: config::Git::default(),
             refresher: config::Refresher::default(),
+            watches: true,
             features: config::Features::default(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             forges: Forges::default(),

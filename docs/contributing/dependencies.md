@@ -13,7 +13,7 @@ A dependency is added with `cargo add` at its latest version with the first code
 
 | Need | Crate | Used in | Notes |
 | --- | --- | --- | --- |
-| Git reads | `gix` (git dependency on [GitoxideLabs/gitoxide](https://github.com/GitoxideLabs/gitoxide), by commit) | `poorgit-git` | Status, diff, log, refs, worktrees. gix opens a reftable repository but can't read its refs (`HEAD` included), so reads there go through the git CLI; a test fails once gix learns reftable. Pinned by commit for what it has yet to release. |
+| Git reads | `gix` (git dependency on [GitoxideLabs/gitoxide](https://github.com/GitoxideLabs/gitoxide), by commit) | `poorgit-git` | Status, diff, log, refs, worktrees, and watching for changes. gix opens a reftable repository but can't read its refs (`HEAD` included), so reads there go through the git CLI; a test fails once gix learns reftable. Pinned by commit for what it has yet to release. |
 | Git writes | none: the `git` CLI | `poorgit-git` | Commit, `apply --cached`, rebase, stash, push and fetch, so that hooks, signing, credential helpers and the sequence editor behave as in git. |
 | GitHub | none: the `gh` CLI, as `gh api` | `poorgit-hosting` | gh holds the logins, Enterprise hosts and proxies, so no HTTP or TLS crate is needed. Without gh, or logged out, there are no pull requests. |
 | Times | `jiff` | `poorgit-hosting` | When a comment on a pull request was made. |

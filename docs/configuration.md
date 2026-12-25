@@ -109,7 +109,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `git.autoRefresh` | `true` | Reads the repository again at an interval. |
+| `git.autoRefresh` | `true` | Reads the repository again when something outside poorgit changes it, and at an interval. |
 | `refresher.refreshInterval` | `10` | That interval, in seconds. |
 | `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval. Stops when you start a fetch, pull or push of your own. |
 | `refresher.fetchInterval` | `60` | That interval, in seconds. `0` turns these fetches off. |

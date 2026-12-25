@@ -67,6 +67,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **A directory's diff.** It shows the untracked files in the directory as new files, beside the changes to tracked ones. lazygit leaves them out.
 - **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
+- **Refreshing.** What other programs change shows at once, where lazygit waits for the next refresh at the interval. [`git.autoRefresh`](configuration.md#refreshing-and-fetching) turns off both.
 - **The order of commits.** `git.log.order` is `default`, the newest first, where lazygit has `topo-order`, which reads the whole history at each refresh.
 - **A commit message in the editor.** If you close the editor without a message, poorgit keeps what you typed in the popup. A commit you were rewording keeps its own message, where lazygit leaves the rebase stopped at it.
 - **Generated files.** The diffs of pull requests, ranges of commits and a commit's files leave out the changes to [generated files](using/commits.md#generated-files) until you press `<ctrl+g>`. lazygit shows them.
