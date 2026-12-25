@@ -1524,7 +1524,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             }
         }
         // It may be gone already, or submitted.
-        Event::Review(ReviewEvent::CommentDeleted(result)) => {
+        Event::Review(ReviewEvent::CommentDeleted { result, .. }) => {
             guard.review_changed(result.err(), true)
         }
         Event::Review(ReviewEvent::Reviewed { result, .. }) => {

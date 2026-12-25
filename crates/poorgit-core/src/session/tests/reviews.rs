@@ -552,7 +552,7 @@ async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result
     }));
     assert!(matches!(
         next(&mut events).await?,
-        Event::Review(Re::CommentDeleted(Ok(())))
+        Event::Review(Re::CommentDeleted { id, result: Ok(()) }) if id == "PR_1"
     ));
     assert_eq!(*lock(&forge.deleted), ["C_1"]);
     Ok(())

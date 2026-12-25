@@ -718,7 +718,10 @@ mod tests {
         let state = state_reviewing();
         answer_event(crate::tests::refreshed("main", Vec::new()), &state);
         let answer = answer_event(
-            Event::Review(ReviewEvent::CommentDeleted(Err("it is gone".into()))),
+            Event::Review(ReviewEvent::CommentDeleted {
+                id: "PR".into(),
+                result: Err("it is gone".into()),
+            }),
             &state,
         );
         assert!(matches!(

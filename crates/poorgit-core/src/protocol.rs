@@ -825,8 +825,11 @@ pub enum ReviewEvent {
         marks: usize,
         result: Result<(), String>,
     },
-    /// A comment of the pending review was deleted, or why it couldn't be.
-    CommentDeleted(Result<(), String>),
+    /// A comment of the pending review of pull request `id` was deleted, or why it couldn't be.
+    CommentDeleted {
+        id: String,
+        result: Result<(), String>,
+    },
     /// What can be done about merging `pull_request`, or why it can't be merged as it is.
     MergesLoaded {
         pull_request: Box<Reviewable>,

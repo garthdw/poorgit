@@ -713,7 +713,10 @@ mod tests {
         app.start_on(DELETING, vec![Item::Branch("topic".into())]);
         app.statuses.start(DELETING);
         app.update(Message::Core(Event::Review(
-            poorgit_core::ReviewEvent::CommentDeleted(Ok(())),
+            poorgit_core::ReviewEvent::CommentDeleted {
+                id: String::new(),
+                result: Ok(()),
+            },
         )));
         assert_eq!(app.branch_operation("topic"), Some("Deleting"));
         assert_ne!(shown_status(&app).as_deref(), Some("Deleting"));

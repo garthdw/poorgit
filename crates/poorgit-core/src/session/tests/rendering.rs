@@ -566,7 +566,9 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
         let refusal = match next(&mut events).await? {
             Event::Review(
                 Re::ReviewsLoaded(Err(error))
-                | Re::CommentDeleted(Err(error))
+                | Re::CommentDeleted {
+                    result: Err(error), ..
+                }
                 | Re::ReviewCommitsFetched {
                     fetched: Err(error),
                     ..
