@@ -353,7 +353,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use poorgit_core::{DiffRequest, DiffSelection, Event, Source};
+    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, Source};
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::Forges;
@@ -396,9 +396,7 @@ mod tests {
             renderer: None,
             columns: 80,
             rows: 40,
-            context: 3,
-            ignore_whitespace: false,
-            rename_threshold: 50,
+            settings: DiffSettings::default(),
             in_order: false,
             hides_generated: None,
         };

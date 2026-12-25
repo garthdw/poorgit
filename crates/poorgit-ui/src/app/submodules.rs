@@ -1,18 +1,11 @@
 //! Adding, updating and removing submodules, as lazygit's `SubmodulesController`.
 
-use poorgit_core::{Change, DiscardOp, SubmoduleOp};
+use poorgit_core::{Change, DiscardOp, SubmoduleOp, choices};
 
 use super::keys::ViewKey;
 use super::{Action, App, Effect};
 use crate::popup::{Chosen, Prompted};
 use crate::task::Task;
-
-/// The last part of `url`, less its extension, as a clone of it would be named.
-fn suggested_name(url: &str) -> &str {
-    let name = url.trim_end_matches('/').rsplit(['/', ':']).next();
-    let name = name.unwrap_or_default();
-    name.strip_suffix(".git").unwrap_or(name)
-}
 
 impl App {
     pub(super) fn submodules_keys(&self) -> Vec<ViewKey<'_>> {
@@ -33,7 +26,7 @@ impl App {
 
     /// Asks for the name of a submodule cloned from `url`.
     pub(super) fn ask_for_submodule_name(&mut self, url: String) {
-        let name = suggested_name(&url).to_owned();
+        let name = choices::clone_name(&url).to_owned();
         self.ask(
             "New submodule name:",
             name,
@@ -99,7 +92,7 @@ impl App {
     }
 
     pub(super) fn submodule_changed(&mut self, op: SubmoduleOp, result: Result<(), String>) {
-        self.stop_status(super::changes::submodule_status(&op));
+        self.stop_status(Some(super::changes::submodule_status(&op)));
         if let Err(error) = result {
             self.alert(error);
         }
@@ -127,18 +120,6 @@ mod tests {
         key(&mut app, "]");
         assert_eq!(app.view(Panel::Files), View::Submodules);
         app
-    }
-
-    #[test]
-    fn names_a_submodule_as_its_clone_would_be() {
-        for (url, name) in [
-            ("https://example.com/me/lib.git", "lib"),
-            ("git@example.com:lib.git", "lib"),
-            ("../lib.js/", "lib.js"),
-            ("", ""),
-        ] {
-            assert_eq!(suggested_name(url), name);
-        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Finding the commit that brought a change, as lazygit's `BisectController`.
 
-use poorgit_core::{BisectOp, BranchOp, Change, Unfinished};
+use poorgit_core::{BisectOp, BranchOp, Change};
 use poorgit_git::{Bisect, BisectState, BisectTerms, FoundCommit, short_hash};
 
 use super::keys::ONLY_ONE;
@@ -81,47 +81,47 @@ fn testing_items(
 
 impl App {
     pub(super) fn open_bisect_menu(&mut self) -> Vec<Effect> {
-        let Unfinished { running, waiting } = &self.unfinished;
-        if (running.iter().chain(waiting)).any(|sent| matches!(*sent.change, Change::Bisect(_))) {
+        if self.is_unfinished(|change| matches!(change, Change::Bisect(_))) {
             return self.refuse("Wait for the last step of the bisect, which may move it on");
         }
         let in_commits = self.view(self.focused) == View::Commits;
         let list = self.list(self.focused);
         let selects_several = list.is_some_and(ListState::selects_several);
         let selected = self.selected_to_bisect();
-        let mut items = match (&self.bisect, selected) {
-            (Some(bisect), _) if bisect.is_searching() && !in_commits => {
+        let mut items = if let Some(bisect) = self.bisect.as_ref().filter(|it| it.is_searching()) {
+            if !in_commits {
                 return self.refuse("Bisecting is in progress: use the commits panel");
             }
-            (Some(bisect), selected) if bisect.is_searching() => match &bisect.state {
-                BisectState::Testing {
-                    commit,
-                    checked_out,
-                } => {
-                    let selected = selected.filter(|_| !selects_several);
-                    let selected = selected.as_ref().map(|(revision, _)| revision.as_str());
-                    testing_items(&bisect.terms, commit, *checked_out, selected)
+            let BisectState::Testing {
+                commit,
+                checked_out,
+            } = &bisect.state
+            else {
+                self.show_bisect_result();
+                return vec![];
+            };
+            let selected = selected.filter(|_| !selects_several);
+            let selected = selected.as_ref().map(|(revision, _)| revision.as_str());
+            testing_items(&bisect.terms, commit, *checked_out, selected)
+        } else if selects_several {
+            return self.refuse(ONLY_ONE);
+        } else {
+            match (&self.bisect, selected) {
+                (None, None) => return self.refuse("Select a commit to start a bisect with"),
+                (None, Some((revision, name))) => starting_items(&revision, &name),
+                (Some(_), None) => Vec::new(),
+                (Some(bisect), Some((revision, name))) => {
+                    let mark = |term| BisectOp::Mark {
+                        revision: revision.clone(),
+                        term,
+                    };
+                    let mut items = marks(&bisect.terms, &name, mark).to_vec();
+                    if in_commits {
+                        let skip = BisectOp::Skip(revision.clone());
+                        items.push(step(format!("Skip {name}"), 's', skip));
+                    }
+                    items
                 }
-                _ => {
-                    self.show_bisect_result();
-                    return vec![];
-                }
-            },
-            _ if selects_several => return self.refuse(ONLY_ONE),
-            (None, None) => return self.refuse("Select a commit to start a bisect with"),
-            (None, Some((revision, name))) => starting_items(&revision, &name),
-            (Some(_), None) => Vec::new(),
-            (Some(bisect), Some((revision, name))) => {
-                let mark = |term| BisectOp::Mark {
-                    revision: revision.clone(),
-                    term,
-                };
-                let mut items = marks(&bisect.terms, &name, mark).to_vec();
-                if in_commits {
-                    let skip = BisectOp::Skip(revision.clone());
-                    items.push(step(format!("Skip {name}"), 's', skip));
-                }
-                items
             }
         };
         if self.bisect.is_some() {
@@ -157,10 +157,11 @@ impl App {
     /// Says which commit brought the change, or that git can't tell, and offers to end the bisect.
     fn show_bisect_result(&mut self) {
         let Some(BisectState::Found(commits)) = self.bisect.as_ref().map(|it| &it.state) else {
-            self.confirm_bisect_reset(
+            return self.confirm(
+                "Reset 'git bisect'",
                 "Git can't go on with the commits marked. Do you want to reset 'git bisect'?",
+                Confirmed::Do(Task::Bisect(BisectOp::Reset)),
             );
-            return;
         };
         let found = match commits.len() {
             1 => "The following commit introduced the change:",
@@ -184,10 +185,10 @@ impl App {
         );
     }
 
-    pub(super) fn confirm_bisect_reset(&mut self, prompt: &str) {
+    pub(super) fn confirm_bisect_reset(&mut self) {
         self.confirm(
             "Reset 'git bisect'",
-            prompt,
+            "Are you sure you want to reset 'git bisect'?",
             Confirmed::Do(Task::Bisect(BisectOp::Reset)),
         );
     }
@@ -239,9 +240,7 @@ impl App {
         if let Some(place) = place {
             let height = self.panel_height(Panel::Commits);
             let len = self.commits.listed.items.len();
-            let list = &mut self.commits.listed.list;
-            list.range = None;
-            list.select(place, len, height);
+            self.commits.listed.list.select_only(place, len, height);
         }
     }
 }
@@ -256,7 +255,7 @@ mod tests {
 
     use super::super::tests::{
         app_with_branches, branch, commits_panel, confirm_title, empty_snapshot, git_commit, key,
-        labels_shown, menu_labels, queue_changed, type_text,
+        labels_shown, menu_labels, queue_changed, selected_commit, type_text,
     };
     use super::super::{Message, Mode};
     use super::*;
@@ -323,10 +322,6 @@ mod tests {
         [Effect::Core(Command::Change(Change::Bisect(op)))]
     }
 
-    fn selected(app: &App) -> Option<&str> {
-        app.commits.listed.selected().map(|it| it.hash.as_str())
-    }
-
     fn prompt(app: &App) -> &str {
         match app.popups.shown() {
             Some(crate::popup::Popup::Confirm { prompt, .. }) => prompt,
@@ -355,7 +350,7 @@ mod tests {
         let started = bisect(BisectState::Started, &[("c0", BisectMark::New)]);
         done(&mut app, start, Some(started));
         assert_eq!(app.mode(), Some(Mode::Bisecting));
-        assert_eq!(selected(&app), Some("c0"));
+        assert_eq!(selected_commit(&app), Some("c0"));
 
         key(&mut app, ">");
         key(&mut app, "b");
@@ -370,15 +365,15 @@ mod tests {
         );
         assert_eq!(key(&mut app, "g"), sent(mark("c5", "good")));
         done(&mut app, mark("c5", "good"), Some(testing("c2")));
-        assert_eq!(selected(&app), Some("c2"));
+        assert_eq!(selected_commit(&app), Some("c2"));
 
         key(&mut app, "k");
         refreshed(&mut app, Some(testing("c2")));
-        assert_eq!(selected(&app), Some("c1"), "only the first time");
+        assert_eq!(selected_commit(&app), Some("c1"), "only the first time");
         key(&mut app, "b");
         assert_eq!(key(&mut app, "b"), sent(mark("c2", "bad")));
         done(&mut app, mark("c2", "bad"), Some(found(&["c2"])));
-        assert_eq!(selected(&app), Some("c2"));
+        assert_eq!(selected_commit(&app), Some("c2"));
         assert_eq!(confirm_title(&app), Some("Bisect complete"));
         assert_eq!(
             prompt(&app),
@@ -397,7 +392,7 @@ mod tests {
     fn skips_the_current_commit_or_the_selected_one_which_stays_selected() {
         let mut app = commits_panel(6);
         refreshed(&mut app, Some(testing("c2")));
-        assert_eq!(selected(&app), Some("c2"), "one started elsewhere");
+        assert_eq!(selected_commit(&app), Some("c2"), "one started elsewhere");
         key(&mut app, "b");
         assert_eq!(
             labels_shown(&app),
@@ -410,13 +405,13 @@ mod tests {
         );
         assert_eq!(key(&mut app, "s"), sent(BisectOp::Skip("c2".into())));
         done(&mut app, BisectOp::Skip("c2".into()), Some(testing("c3")));
-        assert_eq!(selected(&app), Some("c3"));
+        assert_eq!(selected_commit(&app), Some("c3"));
 
         key(&mut app, "j");
         key(&mut app, "b");
         assert_eq!(key(&mut app, "S"), sent(BisectOp::Skip("c4".into())));
         done(&mut app, BisectOp::Skip("c4".into()), Some(testing("c1")));
-        assert_eq!(selected(&app), Some("c4"));
+        assert_eq!(selected_commit(&app), Some("c4"));
 
         key(&mut app, "v");
         key(&mut app, "k");
@@ -453,7 +448,7 @@ mod tests {
         assert_eq!(key(&mut app, "b"), sent(feature.clone()));
         done(&mut app, feature, Some(testing("c3")));
         assert_eq!(app.focused, Panel::Commits);
-        assert_eq!(selected(&app), Some("c3"));
+        assert_eq!(selected_commit(&app), Some("c3"));
         key(&mut app, "3");
         assert_eq!(key(&mut app, "b"), []);
         assert_eq!(

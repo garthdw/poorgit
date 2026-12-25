@@ -104,7 +104,7 @@ impl Repo {
             // It does over changes, accepted or not, and over a submodule however clean it is.
             self.check_losses(path, accepted)?;
             let force = ["--force".as_ref(), path.as_os_str()];
-            self.writing(&[&remove[..], &force].concat()).stdout()?;
+            self.run_git(&[&remove[..], &force].concat())?;
         }
         Ok(())
     }

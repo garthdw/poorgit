@@ -125,14 +125,25 @@ impl App {
     /// Acts on the text typed into a prompt.
     fn prompted(&mut self, text: &str, then: Prompted) -> Vec<Effect> {
         match then {
+            Prompted::CompareWith
+            | Prompted::FilterByPath
+            | Prompted::FilterByAuthor
+            | Prompted::OldBisectTerm
+            | Prompted::NewBisectTerm { .. }
+            | Prompted::ShellCommand
+            | Prompted::PushTag { .. }
+            | Prompted::NewSubmoduleUrl
+            | Prompted::NewSubmoduleName { .. }
+            | Prompted::NewSubmodulePath { .. }
+            | Prompted::SubmoduleUrl { .. }
+                if text.trim().is_empty() =>
+            {
+                vec![]
+            }
             Prompted::CompareWith => self.compare_with(Some(Comparison::with(text.trim()))),
-            Prompted::FilterByPath | Prompted::FilterByAuthor if text.trim().is_empty() => vec![],
             Prompted::FilterByPath => self.filter_log(Some(LogFilter::Path(text.trim().into()))),
             Prompted::FilterByAuthor => {
                 self.filter_log(Some(LogFilter::Author(text.trim().into())))
-            }
-            Prompted::OldBisectTerm | Prompted::NewBisectTerm { .. } if text.trim().is_empty() => {
-                vec![]
             }
             Prompted::OldBisectTerm => {
                 self.ask_for_new_bisect_term(text.trim().to_owned());
@@ -143,7 +154,6 @@ impl App {
                 let start = BisectOp::StartWithTerms(BisectTerms { old, new });
                 self.send_change(Change::Bisect(start))
             }
-            Prompted::ShellCommand if text.trim().is_empty() => vec![],
             Prompted::ShellCommand => {
                 add_shell_command(&mut self.shell_commands, text);
                 self.command_log.action("Shell command");
@@ -205,13 +215,10 @@ impl App {
                 }
                 None => self.invalid_upstream(),
             },
-            Prompted::PushTag { tag } => match text.trim() {
-                "" => vec![],
-                remote => self.sync(SyncOp::PushTag {
-                    remote: remote.to_owned(),
-                    tag,
-                }),
-            },
+            Prompted::PushTag { tag } => {
+                let remote = text.trim().to_owned();
+                self.sync(SyncOp::PushTag { remote, tag })
+            }
             Prompted::NewWorktreeBranch => {
                 let branches = &self.branches.items;
                 let branch = match WorktreeBranch::typed(text, branches, &self.remotes.items) {
@@ -238,14 +245,6 @@ impl App {
                 kind,
                 message: text.to_owned(),
             }),
-            Prompted::NewSubmoduleUrl
-            | Prompted::NewSubmoduleName { .. }
-            | Prompted::NewSubmodulePath { .. }
-            | Prompted::SubmoduleUrl { .. }
-                if text.trim().is_empty() =>
-            {
-                vec![]
-            }
             Prompted::NewSubmoduleUrl => {
                 self.ask_for_submodule_name(text.trim().to_owned());
                 vec![]
@@ -695,7 +694,7 @@ impl App {
             Chosen::CompareWith(comparison) => self.compare_with(comparison),
             Chosen::FilterLog(filter) => self.filter_log(filter),
             Chosen::ResetBisect => {
-                self.confirm_bisect_reset("Are you sure you want to reset 'git bisect'?");
+                self.confirm_bisect_reset();
                 vec![]
             }
             Chosen::OpenRepository(repository) => self.leave(Leaving::Open(Opening {

@@ -438,6 +438,13 @@ pub fn suggested_remote(remotes: &[Remote]) -> &str {
         .map_or("origin", |remote| &remote.name)
 }
 
+/// The last part of `url`, less its extension, as a clone of it would be named.
+pub fn clone_name(url: &str) -> &str {
+    let name = url.trim_end_matches('/').rsplit(['/', ':']).next();
+    let name = name.unwrap_or_default();
+    name.strip_suffix(".git").unwrap_or(name)
+}
+
 /// The upstream `typed` as `<remote> <branch>`, as lazygit's `ParseUpstream` reads it.
 pub fn typed_upstream(typed: &str) -> Option<NewUpstream> {
     match typed.split_whitespace().collect::<Vec<_>>()[..] {
@@ -540,6 +547,18 @@ mod tests {
 
     fn branch(name: &str) -> Branch {
         blank_branch(name, "a")
+    }
+
+    #[test]
+    fn names_a_submodule_as_its_clone_would_be() {
+        for (url, name) in [
+            ("https://example.com/me/lib.git", "lib"),
+            ("git@example.com:lib.git", "lib"),
+            ("../lib.js/", "lib.js"),
+            ("", ""),
+        ] {
+            assert_eq!(clone_name(url), name);
+        }
     }
 
     fn tracking(name: &str, remote: &str, status: UpstreamStatus) -> Branch {

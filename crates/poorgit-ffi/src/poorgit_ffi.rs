@@ -14,9 +14,10 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, Event, FetchTimes,
-    FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot, Source, StatusFilter,
-    TreeOptions, WantedOrder, WorkingTreeFiles, commit_cell, todo_count, wording,
+    Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings,
+    Event, FetchTimes, FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot,
+    Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles, commit_cell, todo_count,
+    wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -991,9 +992,7 @@ pub struct CoreSession {
     session: Arc<Session>,
     state: Arc<Mutex<BridgeState>>,
     listener: Arc<dyn SessionListener>,
-    diff_context: u32,
-    ignore_whitespace: bool,
-    rename_threshold: u32,
+    diff_settings: DiffSettings,
     renderers: Vec<String>,
     can_order_files: bool,
 }
@@ -1090,9 +1089,7 @@ impl CoreSession {
             settings.forges.clone(),
             can_order_files,
         )));
-        let diff_context = settings.git.diff_context_size;
-        let ignore_whitespace = settings.git.ignore_whitespace_in_diff_view;
-        let rename_threshold = settings.git.rename_similarity_threshold;
+        let diff_settings = DiffSettings::from(&settings.git);
         let renderers = settings.git.diff_renderers.iter();
         let renderers = renderers
             .map(|renderer| renderer.display_name().to_owned())
@@ -1125,9 +1122,7 @@ impl CoreSession {
             session,
             state,
             listener,
-            diff_context,
-            ignore_whitespace,
-            rename_threshold,
+            diff_settings,
             renderers,
             can_order_files,
         }))
@@ -1425,9 +1420,7 @@ impl CoreSession {
             renderer: view.renderer.map(|renderer| renderer as usize),
             columns: view.columns.max(20),
             rows,
-            context: self.diff_context,
-            ignore_whitespace: self.ignore_whitespace,
-            rename_threshold: self.rename_threshold,
+            settings: self.diff_settings,
             in_order,
             hides_generated: view.hides_generated,
         };

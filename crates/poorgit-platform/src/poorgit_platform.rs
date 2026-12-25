@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs::DirEntry;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,6 +36,17 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
         command.env_remove(name);
     }
     command
+}
+
+/// Puts `text` in the file at `path` at once, making its directory if there is none, so that neither
+/// quitting meanwhile nor another poorgit that reads it finds half of it.
+pub fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(text.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// Until it is dropped, `<ctrl+c>` in the terminal is only for what poorgit runs there. They are one

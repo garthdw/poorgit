@@ -1154,8 +1154,6 @@ fn draw_consumers(frame: &mut Frame, app: &App, popup: &ConsumersPopup, area: Re
     draw_list(frame, &app.theme, popup_area, lines, selected, border);
 }
 
-/// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
-/// one highlighted.
 /// The name of a recent repository, and what it has checked out.
 fn recent_repository_texts(repository: &RecentRepository) -> [String; 2] {
     let name = repository.path.file_name().unwrap_or_default();
@@ -1206,6 +1204,8 @@ fn recent_repository(
     ]
 }
 
+/// lazygit's menu: each item's key, if it has one, in cyan before its label, and the selected
+/// one highlighted.
 fn draw_menu(frame: &mut Frame, app: &App, menu: &Menu, area: Rect) {
     let key_width = menu
         .items

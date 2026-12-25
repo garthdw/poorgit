@@ -112,6 +112,32 @@ pub fn diff_tool_command(
     commands.difftool_command(&diff, &paths, is_of_one_file)
 }
 
+/// What the user can change about every diff while it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffSettings {
+    /// How many lines are shown around each change.
+    pub context: u32,
+    pub ignore_whitespace: bool,
+    /// How alike files have to be for a rename, in percent.
+    pub rename_threshold: u32,
+}
+
+impl From<&config::Git> for DiffSettings {
+    fn from(git: &config::Git) -> Self {
+        Self {
+            context: git.diff_context_size,
+            ignore_whitespace: git.ignore_whitespace_in_diff_view,
+            rename_threshold: git.rename_similarity_threshold,
+        }
+    }
+}
+
+impl Default for DiffSettings {
+    fn default() -> Self {
+        Self::from(&config::Git::default())
+    }
+}
+
 /// What `Command::CountLines` counts the changed lines of, for every file of it at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CountedDiff {
@@ -193,10 +219,7 @@ pub struct DiffRequest {
     pub columns: u16,
     pub rows: u16,
     /// These are here for the diff to render again when one is changed.
-    pub context: u32,
-    pub ignore_whitespace: bool,
-    /// How alike files have to be for a rename, in percent.
-    pub rename_threshold: u32,
+    pub settings: DiffSettings,
     /// Whether its files are in the order that a renderer's `fileOrderCommand` gives, rather than
     /// by path.
     pub in_order: bool,
@@ -227,8 +250,8 @@ impl DiffRequest {
     fn counted(&self) -> Option<CountedDiff> {
         Some(CountedDiff {
             range: self.source.range()?,
-            ignore_whitespace: self.ignore_whitespace,
-            rename_threshold: self.rename_threshold,
+            ignore_whitespace: self.settings.ignore_whitespace,
+            rename_threshold: self.settings.rename_threshold,
             hides_generated: self.hides_generated.is_some(),
         })
     }
@@ -439,9 +462,9 @@ fn start_render(
     let hides_all = hidden.is_some() && paths.is_empty();
     let command = |renderer| {
         let options = DiffOptions {
-            context: request.context,
-            ignore_whitespace: request.ignore_whitespace,
-            rename_threshold: request.rename_threshold,
+            context: request.settings.context,
+            ignore_whitespace: request.settings.ignore_whitespace,
+            rename_threshold: request.settings.rename_threshold,
             order: order.clone(),
             ..diff_options(renderer, git)
         };
@@ -646,7 +669,7 @@ impl Diffs {
             tab_width: self.look.tab_width,
             wrap: request.wraps(self.look.wrap_diffs),
             background: self.look.background,
-            diff_context: request.context,
+            diff_context: request.settings.context,
         };
         let on_update = {
             // Weak, for a session that was dropped to tell nothing more.
@@ -692,7 +715,7 @@ impl Diffs {
         else {
             return Ok(None);
         };
-        let changed = self.changed_in(range, request.rename_threshold)?;
+        let changed = self.changed_in(range, request.settings.rename_threshold)?;
         Ok(Hidden::of(request, hint, &changed))
     }
 
@@ -860,9 +883,7 @@ mod tests {
                 renderer: None,
                 columns: 80,
                 rows: 40,
-                context: 3,
-                ignore_whitespace: false,
-                rename_threshold: 50,
+                settings: DiffSettings::default(),
                 in_order: false,
                 hides_generated: None,
             };

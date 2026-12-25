@@ -9,8 +9,8 @@ use anyhow::{Result, ensure};
 use poorgit_config::{Background, Config};
 use poorgit_core::reviews::Loaded;
 use poorgit_core::{
-    Command, CountedDiff, DiffRange, DiffRequest, Event, FetchTimes, FileLineCounts, FileTree,
-    Layout, Review, Session, Settings, ShownDiff, TreeOptions,
+    Command, CountedDiff, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes, FileLineCounts,
+    FileTree, Layout, Review, Session, Settings, ShownDiff, TreeOptions,
 };
 use poorgit_git::bstr::{BString, ByteSlice as _};
 use poorgit_git::{File, Repo};
@@ -43,9 +43,7 @@ pub struct Server {
     /// The index of the diff renderer to use, or none for git's own diff.
     renderer: Option<usize>,
     can_order_files: bool,
-    context: u32,
-    ignore_whitespace: bool,
-    rename_threshold: u32,
+    diff_settings: DiffSettings,
     /// The calls waiting for the pull requests to be listed.
     listing: Vec<Value>,
     pull_requests: Option<Loaded>,
@@ -101,9 +99,7 @@ impl Server {
             forges: settings.forges.clone(),
             renderer: (!settings.git.diff_renderers.is_empty()).then_some(0),
             can_order_files: settings.git.file_orderer().is_some(),
-            context: settings.git.diff_context_size,
-            ignore_whitespace: settings.git.ignore_whitespace_in_diff_view,
-            rename_threshold: settings.git.rename_similarity_threshold,
+            diff_settings: DiffSettings::from(&settings.git),
             session: Session::open(repo, settings, FetchTimes::default(), on_event),
             listing: Vec::new(),
             pull_requests: None,
@@ -215,9 +211,7 @@ impl Server {
             renderer: self.renderer,
             columns: columns.max(20),
             rows: 40,
-            context: self.context,
-            ignore_whitespace: self.ignore_whitespace,
-            rename_threshold: self.rename_threshold,
+            settings: self.diff_settings,
             in_order,
             hides_generated: None,
         };
@@ -267,8 +261,8 @@ impl Server {
                     let count = open.range().map(|range| {
                         Command::CountLines(CountedDiff {
                             range,
-                            ignore_whitespace: self.ignore_whitespace,
-                            rename_threshold: self.rename_threshold,
+                            ignore_whitespace: self.diff_settings.ignore_whitespace,
+                            rename_threshold: self.diff_settings.rename_threshold,
                             hides_generated: false,
                         })
                     });

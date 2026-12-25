@@ -38,6 +38,11 @@ impl Comparison {
         Effect::Core(Command::FindCommit(self.revision.clone()))
     }
 
+    /// Whether another commit may come to be called what it is called.
+    pub(super) fn can_move(&self) -> bool {
+        self.commit.as_ref() != Some(&self.revision)
+    }
+
     /// What the footer says.
     pub fn status(&self) -> String {
         if self.reversed {
@@ -301,6 +306,8 @@ mod tests {
             ["Diff main", "Diff fork/topic", "Enter ref to diff"]
         );
         key(&mut app, "<esc>");
+        pick(&mut app, "Enter ref to diff");
+        assert_eq!(key(&mut app, "<enter>"), []);
         pick(&mut app, "Enter ref to diff");
         app.update(Message::Paste("nope".into()));
         assert_eq!(key(&mut app, "<enter>"), find("nope"));

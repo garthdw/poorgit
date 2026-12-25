@@ -210,8 +210,7 @@ impl App {
                 }
                 // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
                 if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                    self.commits.listed.list.range = None;
-                    self.commits.listed.list.select(0, len, height);
+                    self.commits.listed.list.select_only(0, len, height);
                 }
             }
             Err(RebaseFailure::Conflicts { operation, .. }) => {
@@ -444,7 +443,7 @@ impl App {
         .filter(|hash| is_followed && *hash != shown.hash);
         let shown = self.commit_files.as_mut()?;
         shown.becomes.clone_from(&becomes);
-        Some(self.load_files(becomes?, FilesFor::Reload { since: None }))
+        Some(self.load_files(becomes?, None, FilesFor::Reload))
     }
 
     /// lazygit's reword: the selected commit's message to edit in the commit message popup, or
@@ -630,8 +629,13 @@ impl App {
     /// Whether a rebase, or another change like it, runs or waits. A refresh meanwhile can find an
     /// operation under way that isn't the user's to abort.
     fn is_rebasing(&self) -> bool {
+        self.is_unfinished(|change| matches!(change, Change::Rebase { .. }))
+    }
+
+    /// Whether a change that `is_wanted` runs or waits.
+    pub(super) fn is_unfinished(&self, is_wanted: impl Fn(&Change) -> bool) -> bool {
         let Unfinished { running, waiting } = &self.unfinished;
-        (running.iter().chain(waiting)).any(|sent| matches!(*sent.change, Change::Rebase { .. }))
+        (running.iter().chain(waiting)).any(|sent| is_wanted(&sent.change))
     }
 
     pub(super) fn reset_mode(&mut self) -> Vec<Effect> {
@@ -643,7 +647,7 @@ impl App {
             Some(Mode::Copied) => self.copied = Copied::default(),
             Some(Mode::Stopped(operation)) => return self.abort(operation, true),
             Some(Mode::Bisecting) => {
-                self.confirm_bisect_reset("Are you sure you want to reset 'git bisect'?");
+                self.confirm_bisect_reset();
             }
             None => {}
         }
@@ -1146,8 +1150,8 @@ impl App {
             self.panel_height(Panel::Commits),
         );
         if !drag.moved {
-            self.commits.listed.list.range = None;
-            self.commits.listed.list.select(drag.pressed, len, height);
+            let list = &mut self.commits.listed.list;
+            list.select_only(drag.pressed, len, height);
             return self.show_selected_diff();
         }
         let Some(destination) = drag.destination else {
@@ -1426,8 +1430,7 @@ impl App {
             effects.extend(self.send_change(Change::StageAll));
         }
         effects.extend(self.focus_commits(|list, len, height| {
-            list.range = None;
-            list.select(position, len, height);
+            list.select_only(position, len, height);
         }));
         effects
     }
@@ -1501,6 +1504,7 @@ impl App {
         if is_read_the_same {
             return vec![];
         }
+        self.filter_again_after_refresh();
         let mut effects = vec![Effect::Core(Command::SetLog(log))];
         // As lazygit, or the newest commits of other branches could leave out the branch's own.
         let commits = self.all_commits_mut();

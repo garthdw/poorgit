@@ -159,6 +159,7 @@ impl Repo {
         let expected = expected.and_then(|hash| ObjectId::from_hex(hash.as_bytes()).ok());
         // First, as git can want to know of where branches split with no candidate left to test.
         let state = if let Some(commit) = expected.filter(is_open) {
+            marked.insert(commit, BisectMark::Current);
             BisectState::Testing {
                 commit: commit.to_string(),
                 checked_out: refs.commit("HEAD") == Some(commit),
@@ -178,9 +179,6 @@ impl Repo {
         };
         for commit in candidates {
             marked.entry(commit).or_insert(BisectMark::Candidate);
-        }
-        if let BisectState::Testing { commit, .. } = &state {
-            marked.insert(ObjectId::from_hex(commit.as_bytes())?, BisectMark::Current);
         }
         // The branch may have been deleted since.
         let has_new = match refs.branch_or_commit(&start) {

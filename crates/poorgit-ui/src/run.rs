@@ -56,12 +56,10 @@ pub async fn run(repo: Repo, loaded: Loaded, config_dir: Option<&Path>) -> Resul
             loaded.unknown_keys.join(", ")
         ));
     }
-    let state = (files.state.as_deref())
-        .map_or(Ok(AppState::default()), AppState::load)
-        .unwrap_or_else(|error| {
-            notices.push(error_text(error));
-            AppState::default()
-        });
+    let state = files.load_state().unwrap_or_else(|error| {
+        notices.push(error_text(error));
+        AppState::default()
+    });
     let shown = app.command_log.shown() && !state.hide_command_log;
     app.command_log.set_shown(shown);
     app.shell_commands = state.shell_commands;
@@ -384,6 +382,12 @@ struct Files {
     state: Option<PathBuf>,
 }
 
+impl Files {
+    fn load_state(&self) -> Result<AppState> {
+        (self.state.as_deref()).map_or(Ok(AppState::default()), AppState::load)
+    }
+}
+
 /// What effects run against.
 struct Runner {
     session: Session,
@@ -494,39 +498,40 @@ impl Runner {
 
     /// Runs `user` in the terminal, which has to be given to it first: it starts once awaited.
     async fn run_in_terminal(&self, user: TerminalUser, prompt_to_return: bool) -> Result<()> {
-        let command = match user {
+        match user {
             TerminalUser::Editor(command) => {
-                return tokio::task::spawn_blocking(move || shell::run(&command, None)).await?;
+                tokio::task::spawn_blocking(move || shell::run(&command, None)).await?
             }
-            TerminalUser::StartingShell => return Ok(poorgit_platform::suspend()?),
+            TerminalUser::StartingShell => Ok(poorgit_platform::suspend()?),
             TerminalUser::DiffTool {
                 source,
                 paths,
                 is_of_one_file,
             } => {
                 let commands = self.commands.clone();
-                return tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     let command = diff_tool_command(&commands, &source, &paths, is_of_one_file)?;
                     command.log();
                     run_shown(&command.display(), command.std_command(), prompt_to_return)
                 })
-                .await?;
+                .await?
             }
-            TerminalUser::Shell(command) => command,
-        };
-        let os = self.os.clone();
-        let workdir = self.commands.workdir().to_owned();
-        self.remember({
-            let command = command.clone();
-            move |state| add_shell_command(&mut state.shell_commands, &command)
-        });
-        tokio::task::spawn_blocking(move || {
-            let script = os.with_shell_functions(&shell::user_shell(), &command);
-            let mut shell = shell::shell_command(&script);
-            shell.current_dir(workdir);
-            run_shown(&command, shell, prompt_to_return)
-        })
-        .await?
+            TerminalUser::Shell(command) => {
+                let os = self.os.clone();
+                let workdir = self.commands.workdir().to_owned();
+                self.remember({
+                    let command = command.clone();
+                    move |state| add_shell_command(&mut state.shell_commands, &command)
+                });
+                tokio::task::spawn_blocking(move || {
+                    let script = os.with_shell_functions(&shell::user_shell(), &command);
+                    let mut shell = shell::shell_command(&script);
+                    shell.current_dir(workdir);
+                    run_shown(&command, shell, prompt_to_return)
+                })
+                .await?
+            }
+        }
     }
 
     /// Opens the editor with the command that `find` gives, once it has.
@@ -631,13 +636,11 @@ impl Runner {
                 self.copy(path.display().to_string(), "File path".into());
             }
             Effect::FindRecentRepositories => {
-                let state_path = self.files.state.clone();
+                let files = self.files.clone();
                 let open = self.commands.workdir().to_owned();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
-                    let found = state_path
-                        .as_deref()
-                        .map_or(Ok(AppState::default()), AppState::load)
+                    let found = (files.load_state())
                         .map(|state| recent_repositories(&state.recent_repositories, &open))
                         .map_err(error_text);
                     send(&sender, Message::RecentRepositoriesFound(found));

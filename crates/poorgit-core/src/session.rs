@@ -37,7 +37,7 @@ use crate::queue::{Branches, Queue, Running};
 use crate::rebase::{self, RebaseFailure, RebaseOp, Runner};
 #[cfg(feature = "consumers")]
 use crate::render;
-use crate::render::{DiffLook, Diffs};
+use crate::render::{DiffLook, DiffSettings, Diffs};
 #[cfg(feature = "reviews")]
 use crate::reviews::{self, Reviews};
 use crate::settings::{Capabilities, Settings};
@@ -64,7 +64,7 @@ pub struct Session {
 struct Shared {
     repo: Mutex<Repo>,
     commands: Commands,
-    /// Behind an `Arc` for the many reads, which `SetDiffOptions`'s rare writes copy on.
+    /// Behind an `Arc` for the many reads, which `SetDiffSettings`'s rare writes copy on.
     git: Mutex<Arc<config::Git>>,
     capabilities: Capabilities,
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
@@ -249,7 +249,7 @@ impl Session {
             Command::Cancel(id) => self.shared.cancel(id),
             Command::DropWaiting => self.shared.update_queue(Queue::drop_waiting),
             Command::LoadBranchCommits { of, limit, reload } => {
-                self.shared.spawn(move |shared| {
+                self.shared.spawn_detached(move |shared| {
                     let result = shared
                         .read_apart(|repo| branches::read_commits(repo, &shared.git(), &of, limit));
                     Event::BranchCommitsLoaded {
@@ -260,16 +260,18 @@ impl Session {
                     }
                 });
             }
-            Command::LoadFilteredCommits { filter, limit } => self.shared.spawn(move |shared| {
-                let result = shared.read_apart(|repo| {
-                    crate::read_filtered_commits(repo, &shared.git(), &filter, limit)
-                });
-                Event::FilteredCommitsLoaded {
-                    result: result.map_err(error_text),
-                    filter,
-                    limit,
-                }
-            }),
+            Command::LoadFilteredCommits { filter, limit } => {
+                self.shared.spawn_detached(move |shared| {
+                    let result = shared.read_apart(|repo| {
+                        crate::read_filtered_commits(repo, &shared.git(), &filter, limit)
+                    });
+                    Event::FilteredCommitsLoaded {
+                        result: result.map_err(error_text),
+                        filter,
+                        limit,
+                    }
+                })
+            }
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
                 let result = repo.base_branch(&reference, &shared.git().main_branches);
@@ -442,16 +444,21 @@ impl Session {
                 let id = pull_request.id;
                 Event::MarkedViewed { id, result }
             }),
-            Command::SetDiffOptions {
+            Command::SetDiffSettings(DiffSettings {
                 context,
                 ignore_whitespace,
                 rename_threshold,
-            } => {
-                let mut git = lock(&self.shared.git);
-                let git = Arc::make_mut(&mut git);
-                git.diff_context_size = context;
-                git.ignore_whitespace_in_diff_view = ignore_whitespace;
-                git.rename_similarity_threshold = rename_threshold;
+            }) => {
+                let previous_threshold = {
+                    let mut git = lock(&self.shared.git);
+                    let git = Arc::make_mut(&mut git);
+                    git.diff_context_size = context;
+                    git.ignore_whitespace_in_diff_view = ignore_whitespace;
+                    std::mem::replace(&mut git.rename_similarity_threshold, rename_threshold)
+                };
+                if previous_threshold != rename_threshold {
+                    self.shared.refresh();
+                }
             }
             Command::SetLog(log) => {
                 Arc::make_mut(&mut lock(&self.shared.git)).log = log;
@@ -777,7 +784,7 @@ impl Shared {
     }
 
     /// As `spawn`, on a thread of its own, unlike tokio's blocking pool, which quitting would
-    /// wait for: for what can take as long as the network.
+    /// wait for: for what can take as long as the network, or as a walk through the whole history.
     fn spawn_detached(self: &Arc<Self>, job: impl FnOnce(&Self) -> Event + Send + 'static) {
         let shared = self.clone();
         std::thread::spawn(move || shared.tell(job(&shared)));
@@ -4336,11 +4343,11 @@ mod tests {
         };
         let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
 
-        session.send(Command::SetDiffOptions {
+        let settings = DiffSettings {
             context: 1,
-            ignore_whitespace: false,
-            rename_threshold: 50,
-        });
+            ..DiffSettings::default()
+        };
+        session.send(Command::SetDiffSettings(settings));
         let request = DiffRequest {
             path: "file1".into(),
             paths: ["file1".into()].into(),
@@ -4348,9 +4355,7 @@ mod tests {
             renderer: None,
             columns: 80,
             rows: 20,
-            context: 1,
-            ignore_whitespace: false,
-            rename_threshold: 50,
+            settings,
             in_order: false,
             hides_generated: None,
         };
@@ -4432,9 +4437,7 @@ mod tests {
             renderer: None,
             columns: 40,
             rows: 20,
-            context: 3,
-            ignore_whitespace: false,
-            rename_threshold: 50,
+            settings: DiffSettings::default(),
             in_order: false,
             hides_generated: None,
         }
@@ -4521,12 +4524,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refreshes_for_another_rename_threshold_alone() -> Result<()> {
+        let dir = repo_with_file("one\n", "two\n")?;
+        let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+        let settings = DiffSettings {
+            context: 1,
+            ignore_whitespace: true,
+            ..DiffSettings::default()
+        };
+        session.send(Command::SetDiffSettings(settings));
+        session.send(Command::FindCommit("HEAD".into()));
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::CommitNamed { .. }
+        ));
+        session.send(Command::SetDiffSettings(DiffSettings {
+            rename_threshold: 55,
+            ..settings
+        }));
+        assert!(matches!(next(&mut events).await?, Event::Refreshed(Ok(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn renders_with_the_context_the_request_asks_for() -> Result<()> {
         let before: String = (1..=9).map(|line| format!("{line}\n")).collect();
         let dir = repo_with_file(&before, &before.replace("5\n", "five\n"))?;
         let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
         let request = DiffRequest {
-            context: 1,
+            settings: DiffSettings {
+                context: 1,
+                ..DiffSettings::default()
+            },
             ..plain_diff(Source::Side(DiffSide::Unstaged), "file1")
         };
         let rows = rendered(&session, &mut events, request).await?;
@@ -4586,9 +4615,7 @@ mod tests {
                 renderer: None,
                 columns: 80,
                 rows: 20,
-                context: 3,
-                ignore_whitespace: false,
-                rename_threshold: 50,
+                settings: DiffSettings::default(),
                 in_order,
                 hides_generated: None,
             },
@@ -4693,9 +4720,7 @@ mod tests {
                     renderer: None,
                     columns: 80,
                     rows: 20,
-                    context: 3,
-                    ignore_whitespace: false,
-                    rename_threshold: 50,
+                    settings: DiffSettings::default(),
                     in_order: false,
                     hides_generated: hides.then(|| "press x".to_owned()),
                 },
@@ -4755,9 +4780,7 @@ mod tests {
                 renderer: None,
                 columns: 80,
                 rows: 20,
-                context: 3,
-                ignore_whitespace: false,
-                rename_threshold: 50,
+                settings: DiffSettings::default(),
                 in_order: false,
                 hides_generated: None,
             },

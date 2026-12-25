@@ -1,4 +1,3 @@
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -73,25 +72,12 @@ impl AppState {
         let mut state = Self::load(path).unwrap_or_default();
         update(&mut state);
         let yaml = serde_saphyr::to_string(&state)?;
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| replace(path, &yaml));
-        match written {
+        match poorgit_platform::replace_file(path, &yaml) {
             // As lazygit, which users with a read-only state directory asked to fail quietly.
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
             written => written.with_context(|| format!("writing {}", path.display())),
         }
     }
-}
-
-/// Puts `text` in the file at `path` at once, as another poorgit that read half of it would write
-/// that back.
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-    file.write_all(text.as_bytes())?;
-    file.persist(path)?;
-    Ok(())
 }
 
 #[cfg(test)]
