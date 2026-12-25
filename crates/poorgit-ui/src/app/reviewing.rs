@@ -12,13 +12,13 @@ use poorgit_git::bstr::BString;
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
     AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
-    ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
+    ReviewRequest, Reviewable, StackLink, Thread, Threads, Verdict, ViewedState,
 };
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, Move, NO_COMMENTS, SENDING,
-    STILL_READING, View,
+    Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move,
+    NO_COMMENTS, SENDING, STILL_READING, View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -675,13 +675,24 @@ impl App {
     }
 
     /// Asks whether to put the selected pull request in a stack with those that it builds on.
-    pub(super) fn ask_to_stack(&mut self) -> Vec<Effect> {
-        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+    pub(super) fn load_stack_link(&mut self) -> Vec<Effect> {
+        let Some(selected) = self.reviews.list.selected().cloned() else {
             return vec![];
         };
-        let link = match reviews::stack_link(&self.reviews.list.items, &pull_request) {
+        self.statuses.start(LOADING_STACK_LINK);
+        vec![Effect::Core(Command::LoadStackLink(Box::new(selected)))]
+    }
+
+    /// Asks whether to put `pull_request` in a stack as `link` says.
+    pub(super) fn stack_link_loaded(
+        &mut self,
+        pull_request: Reviewable,
+        link: Result<StackLink, String>,
+    ) {
+        self.statuses.stop(LOADING_STACK_LINK);
+        let link = match link {
             Ok(link) => link,
-            Err(why) => return self.refuse(why),
+            Err(why) => return self.alert(why),
         };
         let what = counted(&link.numbers());
         let base = &link.base;
@@ -700,7 +711,6 @@ impl App {
                 change: ReviewChange::LinkStack(link),
             })),
         );
-        vec![]
     }
 
     pub(super) fn reviewed(
@@ -974,8 +984,7 @@ impl App {
         let mut view_keys = vec![(&keys.universal.go_into, Action::Review, Some("Review"))];
         view_keys.extend(self.pull_request_keys());
         let list = &self.reviews.list;
-        let can_stack =
-            (list.selected()).is_some_and(|it| reviews::stack_link(&list.items, it).is_ok());
+        let can_stack = (list.selected()).is_some_and(|it| reviews::can_stack(&list.items, it));
         view_keys.push((
             &keys.branches.stack_pull_request,
             Action::StackPullRequest,
@@ -1127,13 +1136,13 @@ mod tests {
     use poorgit_git::bstr::BString;
     use poorgit_git::{Operation, ReflogEntry};
     use poorgit_hosting::pull_request::{
-        MergeMessage, MergeOffer, Remark, RemarkKind, Stack, StackEntry, StackMember, ThreadState,
-        Threads, ViewedState,
+        MergeMessage, MergeOffer, Remark, RemarkKind, Stack, StackEntry, StackMember, StackTop,
+        ThreadState, Threads, ViewedState,
     };
 
     use crate::Config;
     use crate::app::tests::{
-        UNVIEWED, app_loading_reviews, app_reviewing, app_with, app_with_commits,
+        UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
         app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
         fetch_review_commits, file, files_read, forty_hunks, hint_names, hosted_remotes, key,
         load_reviews, marks, menu_labels, menu_title, pending_request, plain_rows, render_into,
@@ -2810,40 +2819,50 @@ mod tests {
     }
 
     #[test]
-    fn stacks_a_pull_request_with_those_that_it_builds_on() {
+    fn stacks_a_pull_request_as_its_hosting_service_has_it_now() {
         let mut app = app_reviewing(&[5, 6, 7]);
-        for (index, it) in app.reviews.list.items.iter_mut().enumerate() {
-            it.summary.head_owner = it.repo.owner.clone();
-            it.based_on = index.checked_sub(1).map(|_| it.summary.number - 1);
-        }
-        assert_eq!(key(&mut app, "s"), []);
-        assert!(app.popups.shown().is_none());
-        assert_eq!(
-            app.notice.as_deref(),
-            Some("#5 doesn't build on another open pull request. Select the highest one to stack")
-        );
+        let member = |number| StackMember {
+            number,
+            title: String::new(),
+        };
+        let loaded = |app: &mut App, link| {
+            let selected = Box::new(reviewable(app, 5));
+            let load = Command::LoadStackLink(selected);
+            assert_eq!(key(app, "s"), [Effect::Core(load)]);
+            app.update(Message::Core(Event::StackLinkLoaded {
+                pull_request: Box::new(reviewable(app, 5)),
+                link,
+            }));
+        };
+        loaded(&mut app, Err("#5 is in a stack already".into()));
+        assert_eq!(alert_message(&app), Some("#5 is in a stack already"));
+        key(&mut app, "<esc>");
 
         let prompt = "Merging one will also merge those that it builds on.";
-        app.reviews.list.list.selected = 2;
-        key(&mut app, "s");
-        let change = confirm_merge(&mut app, "Stack 3 pull requests into main", prompt);
-        let ReviewChange::LinkStack(link) = change else {
-            panic!("{change:?}");
+        let link = StackLink {
+            on: None,
+            base: "release".into(),
+            pull_requests: [3, 4, 5].map(member).to_vec(),
         };
-        assert_eq!(link.pull_requests.len(), 3);
-        assert_eq!(shown_status(&app).as_deref(), Some("Stacked #5, #6 and #7"));
+        loaded(&mut app, Ok(link.clone()));
+        let change = confirm_merge(&mut app, "Stack 3 pull requests into release", prompt);
+        assert_eq!(change, ReviewChange::LinkStack(link));
+        assert_eq!(shown_status(&app).as_deref(), Some("Stacked #3, #4 and #5"));
 
-        app.reviews.list.items[1].stack = Some(StackEntry {
-            number: 1,
+        let link = StackLink {
+            on: Some(StackTop {
+                stack: 1,
+                pull_request: 4,
+                position: 2,
+            }),
             base: "trunk".into(),
-            position: 2,
-            size: 2,
-        });
-        key(&mut app, "s");
-        confirm_merge(&mut app, "Add #7 to the stack of #6 into trunk", prompt);
+            pull_requests: vec![member(5)],
+        };
+        loaded(&mut app, Ok(link));
+        confirm_merge(&mut app, "Add #5 to the stack of #4 into trunk", prompt);
         assert_eq!(
             shown_status(&app).as_deref(),
-            Some("Added #7 to the stack of #6")
+            Some("Added #5 to the stack of #4")
         );
     }
 
