@@ -3,10 +3,9 @@
 
 use libghostty_vt::style::{Style as TermStyle, StyleColor, Underline};
 use poorgit_core::FileLineCounts;
-use poorgit_core::reviews::place_name;
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
-    self, Checks, RemarkKind, Reviewable, State, ThreadState, Threads,
+    self, Checks, RemarkKind, Reviewable, State, ThreadState, Threads, place_name,
 };
 use poorgit_term::Row as TermRow;
 use serde::{Deserialize, Serialize};

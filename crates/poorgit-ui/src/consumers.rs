@@ -1,6 +1,6 @@
 //! The popup listing what depends on an entity, as the renderer that drew it reports.
 
-pub use poorgit_core::ConsumersRequest;
+pub use poorgit_renderer::ConsumersRequest;
 use poorgit_renderer::{Consumer, Consumers, next_depth};
 
 use crate::widgets::popup_list::PopupList;

@@ -5,10 +5,10 @@
 use std::ops::RangeInclusive;
 
 use poorgit_git::{
-    Branch, Commit, CommitStatus, Operation, TodoChange, TodoCommand, TodoTarget, UpstreamStatus,
+    Branch, Commit, CommitStatus, Destination, Operation, TodoChange, TodoCommand, TodoTarget,
+    UpstreamStatus,
 };
 
-use crate::commit_moves::Destination;
 use crate::rebase::RebaseOp;
 
 const ALREADY_REBASING: &str = "Can't perform this action during a rebase";
@@ -506,11 +506,10 @@ pub fn fast_forward_refusal(branch: &Branch) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use poorgit_git::test_support::{blank_branch, blank_commit as commit};
-    use poorgit_git::{TodoAction, Upstream};
+    use poorgit_git::{MoveTo, TodoAction, Upstream};
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::commit_moves::MoveTo;
 
     fn todo(hash: &str, command: TodoCommand) -> Commit {
         Commit {

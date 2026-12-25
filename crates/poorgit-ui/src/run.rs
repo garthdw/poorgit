@@ -19,9 +19,9 @@ use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background, add_shell_command};
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, Session, Settings, diff_tool_command, edit_command,
-    full_path, paths_to_open, recent_repositories,
+    full_path, paths_to_open,
 };
-use poorgit_git::{Commands, GitCommand, Repo};
+use poorgit_git::{Commands, GitCommand, Repo, recent_repositories};
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
 use poorgit_platform::shell;
@@ -1069,7 +1069,7 @@ mod tests {
         let state = tempfile::tempdir()?;
         let state_path = state.path().join("state.yml");
         let (channel, mut messages) = mpsc::unbounded_channel();
-        let recent = poorgit_core::RecentRepository {
+        let recent = poorgit_git::RecentRepository {
             path: other.workdir().to_owned(),
             head: Some(other.head()?),
         };

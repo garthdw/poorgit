@@ -174,6 +174,69 @@ pub struct Found {
     pub problems: Vec<String>,
 }
 
+/// The coding agents found, by how likely they are to know about the repository's changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Agents {
+    /// Those in the repository's worktrees, the one open first.
+    pub in_repository: Vec<Agent>,
+    /// Those in a folder that has the worktree in it, or beside it.
+    pub nearby: Vec<Agent>,
+    pub elsewhere: Vec<Agent>,
+    /// Why some agents may be missing.
+    pub problems: Vec<String>,
+}
+
+impl Agents {
+    /// The one to offer first. One outside the repository may have nothing to do with it, so it is
+    /// never assumed.
+    pub fn likeliest(&self) -> Option<&Agent> {
+        self.in_repository.first()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Agent> {
+        (self.in_repository.iter())
+            .chain(&self.nearby)
+            .chain(&self.elsewhere)
+    }
+
+    /// Groups `agents` by how likely each is to know about the repository's changes, keeping
+    /// those in the open worktree before those in its others.
+    pub fn grouped(agents: impl IntoIterator<Item = Agent>, problems: Vec<String>) -> Self {
+        let mut grouped = Self {
+            problems,
+            ..Self::default()
+        };
+        for agent in agents {
+            let group = match agent.place {
+                Place::Worktree | Place::OtherWorktree => &mut grouped.in_repository,
+                Place::Nearby => &mut grouped.nearby,
+                Place::Elsewhere => &mut grouped.elsewhere,
+            };
+            group.push(agent);
+        }
+        grouped.in_repository.sort_by_key(|agent| agent.place);
+        grouped
+    }
+}
+
+/// Finds running agents for `workdir` and `worktrees`, plus configured `(name, command)` agent
+/// commands, grouped by how likely they are to know about the repository's changes.
+pub fn find_agents<'a>(
+    workdir: &Path,
+    worktrees: &[PathBuf],
+    configured: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Agents {
+    let found = find(workdir, worktrees);
+    let configured = configured.into_iter().map(|(name, command)| Agent {
+        name: name.to_owned(),
+        cwd: workdir.to_owned(),
+        place: Place::Worktree,
+        status: None,
+        via: Via::Command(command.to_owned()),
+    });
+    Agents::grouped(found.agents.into_iter().chain(configured), found.problems)
+}
+
 /// The agents running, from `workdir`, one of the repository's `worktrees`. One of a kind that
 /// isn't installed, or whose server isn't running, isn't there to find, so is no problem.
 pub fn find(workdir: &Path, worktrees: &[PathBuf]) -> Found {
@@ -493,6 +556,30 @@ mod tests {
             message.ends_with("\n````diff\n+```\n+[201~rm -rf\n````"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn offers_an_agent_in_the_repository_first_and_none_outside_it() {
+        let agents = |places: &[Place]| {
+            let agents = places.iter().map(|&place| Agent {
+                name: format!("{place:?}"),
+                cwd: "/repo".into(),
+                place,
+                status: None,
+                via: Via::ClaudeInbox(7),
+            });
+            Agents::grouped(agents, Vec::new())
+        };
+        let first = |agents: &Agents| agents.likeliest().map(|agent| agent.place);
+        let (here, other) = (Place::Worktree, Place::OtherWorktree);
+        let all = agents(&[Place::Elsewhere, other, Place::Nearby, here]);
+        assert_eq!(first(&all), Some(here));
+        assert_eq!(
+            [&all.in_repository, &all.nearby, &all.elsewhere].map(Vec::len),
+            [2, 1, 1]
+        );
+        assert_eq!(first(&agents(&[Place::Nearby, other])), Some(other));
+        assert_eq!(first(&agents(&[Place::Elsewhere, Place::Nearby])), None);
     }
 
     #[test]

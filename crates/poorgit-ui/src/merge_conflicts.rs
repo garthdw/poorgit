@@ -1,6 +1,6 @@
 //! The merge conflicts view: a file's conflicts to pick from, and where the view is in it.
 
-use poorgit_core::ConflictPicker;
+use poorgit_git::ConflictPicker;
 
 use crate::scrolling::scroll_into_view;
 

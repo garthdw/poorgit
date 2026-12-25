@@ -4,12 +4,12 @@ use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     BisectOp, BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp,
-    RecentRepository, RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, wording,
+    RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, BisectTerms, Credential, LogFilter, NewUpstream, OperationStep, PushTarget,
-    short_ref_name,
+    RecentRepository, short_ref_name,
 };
 use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
 

@@ -186,10 +186,11 @@ impl PullRequestDiff<'_> {
     /// against by its hash gets a page that can't find them.
     pub fn commit_range(&self) -> Option<String> {
         let newest = &self.commits.first()?.hash;
-        Some(match self.commits {
-            [_] => newest.clone(),
-            _ => format!("{}..{newest}", self.base.unwrap_or("BASE")),
-        })
+        Some(pull_request::commit_range(
+            newest,
+            self.base,
+            self.commits.len() == 1,
+        ))
     }
 }
 

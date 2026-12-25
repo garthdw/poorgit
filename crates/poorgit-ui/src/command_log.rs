@@ -272,8 +272,8 @@ fn tips(config: &Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_core::{Change, CommitOp, MoveTo, RebaseOp, TagOp};
-    use poorgit_git::OperationStep;
+    use poorgit_core::{Change, CommitOp, RebaseOp, TagOp};
+    use poorgit_git::{MoveTo, OperationStep};
     use pretty_assertions::assert_eq;
 
     #[test]

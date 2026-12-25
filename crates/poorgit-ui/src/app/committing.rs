@@ -7,13 +7,13 @@ use poorgit_config::{Log, LogOrder, ScreenMode, ShowGraph};
 use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::pull_requests::commit_page;
 use poorgit_core::{
-    Change, Command, CommitOp, CommitRules, Destination, FixupsOf, PatchOp, RebaseFailure,
-    RebaseOp, Source, Unfinished, refs_at, rules, wording,
+    Change, Command, CommitOp, CommitRules, FixupsOf, PatchOp, RebaseFailure, RebaseOp, Source,
+    Unfinished, rules, wording,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    AuthorChange, Commit as GitCommit, DiscardLoss, File, FixupBase, Operation, OperationStep,
-    Stop, TodoChange, TodoCommand, short_hash, undo,
+    AuthorChange, Commit as GitCommit, Destination, DiscardLoss, File, FixupBase, Operation,
+    OperationStep, Stop, TodoChange, TodoCommand, refs_at, short_hash, undo,
 };
 use ratatui::layout::Position;
 
@@ -1899,11 +1899,11 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use poorgit_core::{BranchOp, DiscardOp, Event, MergePlan, MoveTo, Snapshot, SyncOp};
+    use poorgit_core::{BranchOp, DiscardOp, Event, MergePlan, Snapshot, SyncOp};
     use poorgit_diff::CustomPatch;
     use poorgit_git::{
         Branch, CommitStatus, DiffSide, Discards, FastForwardPreference, Head, MergeVariant,
-        Operation, Remote, Reset, TodoTarget, UpstreamStatus,
+        MoveTo, Operation, Remote, Reset, TodoTarget, UpstreamStatus,
     };
 
     use crate::Config;

@@ -8,9 +8,7 @@ mod bisect;
 mod branches;
 mod change_names;
 pub mod choices;
-mod commit_moves;
 mod commits;
-mod conflict_picker;
 mod copying;
 mod diff_selection;
 mod files;
@@ -21,7 +19,6 @@ pub mod pull_requests;
 mod queue;
 mod rebase;
 mod rebase_plan;
-mod recent_repositories;
 mod render;
 #[cfg(feature = "reviews")]
 mod review;
@@ -38,30 +35,21 @@ mod sync;
 pub mod wording;
 mod workflow;
 
-#[cfg(feature = "agents")]
-pub use agents::Agents;
 pub use background_fetch::FetchTimes;
 pub use bisect::BisectOp;
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
 };
-pub use commit_moves::{Destination, MoveTo, refs_at};
 pub use commits::CommitOp;
-pub use conflict_picker::{ConflictPicker, Pick};
 pub use copying::TextToCopy;
 pub use diff_selection::DiffSelection;
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
 pub use files_to_open::{FileVersion, OfDiff, edit_command, full_path, paths_to_open};
-pub use poorgit_filetree::{FileTree, Layout, Node, Options as TreeOptions, StatusFilter};
-pub use poorgit_graph::{Pipe, PipeKind, commit_cell};
 pub use protocol::{Cancelled, Change, Command, Event};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
 pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
-pub use recent_repositories::{RecentRepository, recent_repositories};
-#[cfg(feature = "consumers")]
-pub use render::ConsumersRequest;
 pub use render::{
     CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, Source, diff_tool_command,
 };

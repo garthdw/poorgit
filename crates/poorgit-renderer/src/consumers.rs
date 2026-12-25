@@ -2,12 +2,51 @@
 
 use std::path::Path;
 
-use anyhow::Result;
-use poorgit_config::DiffRenderer;
+use anyhow::{Context as _, Result};
+use poorgit_config::{DiffRenderer, Git};
 use poorgit_platform::shell::quote;
 use serde::Deserialize;
 
 use crate::{resolve_setting, run_json_command};
+
+/// What the consumers were asked of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumersRequest {
+    /// The renderer in `git.diffRenderers` whose `consumersCommand` is asked.
+    pub renderer: usize,
+    pub entity: String,
+    /// Relative to the repo root.
+    pub path: String,
+    /// How many steps of dependents; 0 for all of them.
+    pub depth: u32,
+}
+
+impl ConsumersRequest {
+    /// The same, at the next depth.
+    pub fn deeper(&self) -> Self {
+        Self {
+            depth: next_depth(self.depth),
+            ..self.clone()
+        }
+    }
+}
+
+/// What depends on the entity `request` names, as its renderer's `consumersCommand` reports.
+pub fn find_consumers(git: &Git, workdir: &Path, request: &ConsumersRequest) -> Result<Consumers> {
+    let renderer = git
+        .diff_renderers
+        .get(request.renderer)
+        .context("The diff renderer has no consumersCommand")?;
+    let command = consumers_command(
+        renderer,
+        &ConsumersValues {
+            entity: &request.entity,
+            path: &request.path,
+            depth: request.depth,
+        },
+    )?;
+    run_consumers_command(&command, workdir)
+}
 
 /// What a renderer's `consumersCommand` is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]

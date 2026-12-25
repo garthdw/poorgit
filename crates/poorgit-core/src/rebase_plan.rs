@@ -4,12 +4,11 @@
 use anyhow::{Context as _, Result, bail};
 use poorgit_config as config;
 use poorgit_git::{
-    Branch, Commit, CommitStatus, Head, RebaseStop, Refs, Repo, TodoChange, TodoCommand, TodoEdit,
-    Worktree, update_ref_branches,
+    Branch, Commit, CommitStatus, Head, MoveTo, RebaseStop, Refs, Repo, TodoChange, TodoCommand,
+    TodoEdit, Worktree, move_commits_to_args, update_ref_branches,
 };
 
 use crate::COMMIT_LIMIT;
-use crate::commit_moves::{MoveTo, move_commits_to_args};
 use crate::rebase::{FixupsOf, PatchOp};
 use crate::rules::is_off_branch;
 

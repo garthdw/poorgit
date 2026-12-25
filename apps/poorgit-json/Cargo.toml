@@ -11,6 +11,7 @@ anyhow.workspace = true
 libghostty-vt.workspace = true
 poorgit-config.workspace = true
 poorgit-core = { workspace = true, default-features = false, features = ["reviews"] }
+poorgit-filetree.workspace = true
 poorgit-git.workspace = true
 poorgit-hosting.workspace = true
 poorgit-term.workspace = true

@@ -1,13 +1,9 @@
 //! Diff and log rendering, renderer probing and entity consumer lookup.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-#[cfg(feature = "consumers")]
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-#[cfg(feature = "consumers")]
-use anyhow::Context as _;
 use anyhow::{Result, bail};
 use poorgit_config as config;
 use poorgit_filetree::parents;
@@ -15,10 +11,6 @@ use poorgit_git::bstr::{BStr, BString};
 use poorgit_git::{
     Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
     ToolDiff,
-};
-#[cfg(feature = "consumers")]
-use poorgit_renderer::{
-    Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
 };
 use poorgit_renderer::{Render, Update, Values, diff_options, file_order};
 use tokio::runtime::Handle;
@@ -277,30 +269,6 @@ impl DiffRequest {
     }
 }
 
-/// What the consumers were asked of.
-#[cfg(feature = "consumers")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConsumersRequest {
-    /// The renderer in `git.diffRenderers` whose `consumersCommand` is asked.
-    pub renderer: usize,
-    pub entity: String,
-    /// Relative to the repo root.
-    pub path: String,
-    /// How many steps of dependents; 0 for all of them.
-    pub depth: u32,
-}
-
-#[cfg(feature = "consumers")]
-impl ConsumersRequest {
-    /// The same, at the next depth.
-    pub fn deeper(&self) -> Self {
-        Self {
-            depth: next_depth(self.depth),
-            ..self.clone()
-        }
-    }
-}
-
 /// The active renders, keyed by the frontend's pane/slot identifier.
 #[derive(Default)]
 struct Renders {
@@ -384,7 +352,13 @@ impl Hidden {
     fn of(request: &DiffRequest, hint: &str, changed: &Changed) -> Option<Self> {
         let is_shown = |file: &&File| {
             request.paths.is_empty()
-                || (file.paths()).any(|path| request.paths.iter().any(|shown| is_in(path, shown)))
+                || (file.paths()).any(|path| {
+                    request.paths.iter().any(|shown| {
+                        shown == "."
+                            || path == shown.as_slice()
+                            || parents(path).any(|parent| parent == shown.as_slice())
+                    })
+                })
         };
         let (generated, mut rest): (Vec<&File>, Vec<&File>) = (changed.files.iter())
             .filter(is_shown)
@@ -420,14 +394,6 @@ impl Hidden {
 
 /// How many generated files are named above a diff without them.
 const NAMED: usize = 10;
-
-/// Whether `path` is `of`, or in it, `.` being everything.
-fn is_in(path: &BStr, of: &BString) -> bool {
-    of == "."
-        || path
-            .strip_prefix(of.as_slice())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
-}
 
 /// What a render is to show.
 struct Wanted<'a> {
@@ -837,28 +803,6 @@ impl Diffs {
             .ok_or_else(|| anyhow::anyhow!("No diff renderer has a fileOrderCommand"))?;
         file_order(renderer, self.commands.workdir(), from, to)
     }
-}
-
-/// What depends on the entity `request` names, as its renderer's `consumersCommand` reports.
-#[cfg(feature = "consumers")]
-pub fn find_consumers(
-    git: &config::Git,
-    workdir: &Path,
-    request: &ConsumersRequest,
-) -> Result<Consumers> {
-    let renderer = git
-        .diff_renderers
-        .get(request.renderer)
-        .context("The diff renderer has no consumersCommand")?;
-    let command = consumers_command(
-        renderer,
-        &ConsumersValues {
-            entity: &request.entity,
-            path: &request.path,
-            depth: request.depth,
-        },
-    )?;
-    run_consumers_command(&command, workdir)
 }
 
 #[cfg(test)]

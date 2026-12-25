@@ -1,21 +1,20 @@
 //! Reading and writing reviews of open pull requests on their forge, and mapping their
 //! comments to and from diff rows.
 
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Cache, DiffLine, MergeOffer, Place, Remark, ReviewRequest, Reviewable, StackLink, StackMember,
-    StackTop, Thread, ThreadState, Threads, ViewedState,
+    Cache, DiffLine, MergeOffer, Place, ReviewRequest, Reviewable, StackLink, Thread, ThreadState,
+    Threads, ViewedState, in_stacks, stack_link,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,193 +26,6 @@ use crate::pull_requests::{log_cache_error, pull_request_line};
 pub struct Loaded {
     pub remote: String,
     pub pull_requests: Vec<Reviewable>,
-}
-
-/// `pull_requests` with each stack together, from the lowest up, where the first of it was, and
-/// those based on another's branch after it.
-fn in_stacks(mut pull_requests: Vec<Reviewable>) -> Vec<Reviewable> {
-    let mut order = Vec::new();
-    for pull_request in &pull_requests {
-        let own = stack_of(&pull_requests, pull_request);
-        let lowest = below(&pull_requests, &own).pop().unwrap_or(own);
-        let mut next = vec![lowest];
-        while let Some(stack) = next.pop() {
-            let numbers = stack.iter().map(|it| it.summary.number);
-            if numbers.clone().any(|number| order.contains(&number)) {
-                continue;
-            }
-            order.extend(numbers.clone());
-            // Those on the highest come first, right under it.
-            for number in numbers {
-                let based = pull_requests.iter().rev();
-                let based = based.filter(|it| it.based_on == Some(number));
-                next.extend(based.map(|it| stack_of(&pull_requests, it)));
-            }
-        }
-    }
-    pull_requests.sort_by_key(|it| order.iter().position(|number| *number == it.summary.number));
-    pull_requests
-}
-
-/// Those of `pull_requests` in the stack of `pull_request`, from the lowest up: it alone if it is
-/// in none.
-fn stack_of<'a>(
-    pull_requests: &'a [Reviewable],
-    pull_request: &'a Reviewable,
-) -> Vec<&'a Reviewable> {
-    let Some(own) = &pull_request.stack else {
-        return vec![pull_request];
-    };
-    let entries = pull_requests.iter().filter_map(|it| {
-        let entry = it.stack.as_ref()?;
-        (entry.number == own.number).then_some((entry.position, it))
-    });
-    let mut entries: Vec<_> = entries.collect();
-    entries.sort_by_key(|(position, _)| *position);
-    entries.into_iter().map(|(_, it)| it).collect()
-}
-
-/// The stacks of `pull_requests`, each perhaps of one, that `stack` is based on, down to the
-/// lowest.
-fn below<'a>(
-    pull_requests: &'a [Reviewable],
-    stack: &[&'a Reviewable],
-) -> Vec<Vec<&'a Reviewable>> {
-    let mut seen = stack.to_vec();
-    let mut below = Vec::new();
-    let mut lowest = stack.first().copied();
-    while let Some(number) = lowest.and_then(|it| it.based_on)
-        && let Some(on) = pull_requests.iter().find(|it| it.summary.number == number)
-        // Two may each go into the other's branch.
-        && !seen.contains(&on)
-    {
-        let stack = stack_of(pull_requests, on);
-        seen.extend(&stack);
-        lowest = stack.first().copied();
-        below.push(stack);
-    }
-    below
-}
-
-/// How a pull request is drawn in the list, next to those it goes with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ListPlace {
-    /// How many columns are empty before it.
-    pub indent: usize,
-    /// Whether it is under the one whose branch it goes into, without being in a stack with it.
-    pub is_based: bool,
-    /// The number of that one, where others of its stack are between them.
-    pub on: Option<u64>,
-    /// None where no other of its stack is listed.
-    pub rail: Option<Rail>,
-}
-
-/// The part of the line that joins a stack, whose lowest is listed first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rail {
-    Lowest,
-    Middle,
-    Highest,
-}
-
-/// The place of `pull_request` in the list of `pull_requests`, which `load` put in order.
-pub fn place_in_list(pull_requests: &[Reviewable], pull_request: &Reviewable) -> ListPlace {
-    let stack = stack_of(pull_requests, pull_request);
-    let below = below(pull_requests, &stack);
-    let is_at = |end: Option<&&Reviewable>| end.is_some_and(|it| *it == pull_request);
-    let is_lowest = is_at(stack.first());
-    let is_based = is_lowest && !below.is_empty();
-    // The mark of each that is based on another, and the rail of each stack.
-    let columns: usize = below.iter().map(|it| 1 + usize::from(it.len() > 1)).sum();
-    let highest_below = below.first().and_then(|it| it.last());
-    ListPlace {
-        indent: columns - usize::from(is_based),
-        is_based,
-        on: pull_request.based_on.filter(|number| {
-            is_based && highest_below.is_some_and(|it| it.summary.number != *number)
-        }),
-        rail: (stack.len() > 1).then(|| match () {
-            () if is_lowest => Rail::Lowest,
-            () if is_at(stack.last()) => Rail::Highest,
-            () => Rail::Middle,
-        }),
-    }
-}
-
-/// Whether `pull_request` looks from `listed` as if it can be put in a stack. Its hosting service
-/// may know better by now, or of others that aren't listed.
-pub fn can_stack(listed: &[Reviewable], pull_request: &Reviewable) -> bool {
-    let below = |it: &Reviewable| {
-        let on = it.based_on;
-        Ok(on.and_then(|on| listed.iter().find(|it| it.summary.number == on)))
-    };
-    stack_link(pull_request, below).is_ok()
-}
-
-/// How to put `pull_request` in a stack with those that it builds on, down to the lowest, or to the
-/// stack that they build on. `below` gives the open one that another builds on. Fails with why its
-/// hosting service wouldn't.
-fn stack_link<T: Borrow<Reviewable>>(
-    pull_request: T,
-    mut below: impl FnMut(&Reviewable) -> Result<Option<T>>,
-) -> Result<StackLink> {
-    let number = pull_request.borrow().summary.number;
-    ensure!(
-        pull_request.borrow().stack.is_none(),
-        "#{number} is in a stack already"
-    );
-    let mut lowest = pull_request;
-    let mut above: Vec<T> = Vec::new();
-    let mut top = None;
-    while let Some(found) = below(lowest.borrow())? {
-        let on = found.borrow().summary.number;
-        if let Some(entry) = &found.borrow().stack {
-            ensure!(
-                entry.position == entry.size,
-                "#{} builds on #{on}, and only the highest of a stack can be built on",
-                lowest.borrow().summary.number
-            );
-            top = Some((on, entry.clone()));
-            break;
-        }
-        above.push(std::mem::replace(&mut lowest, found));
-        ensure!(
-            above.iter().all(|it| it.borrow().summary.number != on),
-            "#{on} builds on itself"
-        );
-    }
-    ensure!(
-        !above.is_empty() || top.is_some(),
-        "#{number} doesn't build on another open pull request. Select the highest one to stack"
-    );
-    let linked = || (above.iter().chain([&lowest])).map(Borrow::borrow);
-    for it in linked() {
-        let number = it.summary.number;
-        ensure!(
-            !it.is_from_fork(),
-            "#{number} is from a fork, which can't be in a stack"
-        );
-        ensure!(
-            !it.auto_merge,
-            "#{number} is set to merge when it is ready. Turn that off to stack it"
-        );
-    }
-    Ok(StackLink {
-        base: (top.as_ref())
-            .map_or(&lowest.borrow().base_ref_name, |(_, entry)| &entry.base)
-            .clone(),
-        on: top.map(|(pull_request, entry)| StackTop {
-            stack: entry.number,
-            pull_request,
-            position: entry.position,
-        }),
-        pull_requests: (linked().rev())
-            .map(|it| StackMember {
-                number: it.summary.number,
-                title: it.summary.title.clone(),
-            })
-            .collect(),
-    })
 }
 
 /// The tips of a pull request's branches, and the remote to fetch them from.
@@ -383,28 +195,6 @@ impl Reviews {
     }
 }
 
-/// What a pull request's comments list holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Item<'a> {
-    Remark(&'a Remark),
-    Thread(&'a Thread),
-}
-
-/// The remarks on the pull request, then the threads by where they are in it.
-pub fn items(threads: &Threads) -> Vec<Item<'_>> {
-    let mut by_place: Vec<_> = threads.threads.iter().collect();
-    by_place.sort_by_key(|thread| {
-        let line = thread.place.lines.map(|(_, last)| match last {
-            DiffLine::New(line) | DiffLine::Old(line) => line,
-        });
-        (&thread.place.path, line)
-    });
-    let remarks = threads.remarks.iter().map(Item::Remark);
-    remarks
-        .chain(by_place.into_iter().map(Item::Thread))
-        .collect()
-}
-
 /// Where a comment on the rows showing `lines` goes. One on a selection `of_blocks`, of change
 /// units or entities, is on their new lines, or where they only delete, their old ones: starting
 /// from a deletion would take in its neighbours' changes too, as git groups the deletions first.
@@ -501,23 +291,6 @@ pub fn rows_of(thread: &Thread, lines: &[Vec<Shown>]) -> Option<Range<usize>> {
     Some(first..last + 1)
 }
 
-/// The lines of the diff to show `thread` under: those it is on, with some before where they are
-/// few, and the last where they are many. GitHub gives them down to the last it is on.
-pub fn code_of(thread: &Thread) -> Vec<&str> {
-    let on = match thread.place.lines {
-        Some((DiffLine::New(first), DiffLine::New(last)))
-        | Some((DiffLine::Old(first), DiffLine::Old(last))) => last.saturating_sub(first) + 1,
-        _ => 1,
-    };
-    let shown = usize::try_from(on).unwrap_or(usize::MAX).clamp(4, 12);
-    let lines: Vec<_> = thread
-        .code
-        .lines()
-        .filter(|line| !line.starts_with("@@"))
-        .collect();
-    lines[lines.len().saturating_sub(shown)..].to_vec()
-}
-
 /// Whether a comment at `place` ends on `line` of its file, if it is on it.
 fn ends_on(place: &Place, line: &Shown) -> Option<bool> {
     let Some((first, last)) = place.lines else {
@@ -562,24 +335,10 @@ fn ends_on(place: &Place, line: &Shown) -> Option<bool> {
     is_on.then(|| holds(last))
 }
 
-/// `place` as GitHub names lines, such as `src/a.rs R9-R10`.
-pub fn place_name(place: &Place) -> String {
-    let name = |line| match line {
-        DiffLine::New(line) => format!("R{line}"),
-        DiffLine::Old(line) => format!("L{line}"),
-    };
-    let path = &place.path;
-    match place.lines {
-        None => path.clone(),
-        Some((first, last)) if first == last => format!("{path} {}", name(first)),
-        Some((first, last)) => format!("{path} {}-{}", name(first), name(last)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_hosting::pull_request::{PullRequest, StackEntry, State};
+    use poorgit_hosting::pull_request::place_name;
     use pretty_assertions::assert_eq;
 
     fn line(path: &str, kind: Kind) -> Shown {
@@ -588,224 +347,6 @@ mod tests {
             kind,
             entity: None,
         }
-    }
-
-    /// The number of a pull request, the one it is based on, and the number of its stack and its
-    /// position there.
-    type Given = (u64, Option<u64>, Option<(u64, usize)>);
-
-    fn listed(pull_requests: &[Given]) -> Result<Vec<Reviewable>> {
-        let remote = "git@github.com:me/repo.git";
-        let repo = poorgit_hosting::HostedRepo::of_remote(remote, &BTreeMap::new())?;
-        let pull_request = |&(number, based_on, stack): &Given| Reviewable {
-            repo: repo.clone(),
-            id: String::new(),
-            summary: PullRequest {
-                head_ref_name: String::new(),
-                head_owner: "me".into(),
-                number,
-                title: String::new(),
-                state: State::Open,
-                checks: None,
-                url: String::new(),
-                provider: poorgit_hosting::Provider::GitHub,
-            },
-            author: String::new(),
-            body: String::new(),
-            base_ref_name: "main".into(),
-            based_on,
-            stack: stack.map(|(number, position)| StackEntry {
-                number,
-                base: String::new(),
-                position,
-                size: 4,
-            }),
-            base: String::new(),
-            base_tip: String::new(),
-            head: String::new(),
-            conflicts: None,
-            auto_merge: false,
-            pending: 0,
-            reviewed: None,
-        };
-        Ok(in_stacks(pull_requests.iter().map(pull_request).collect()))
-    }
-
-    /// The list of `pull_requests`, each as its marks and its number.
-    fn rows(pull_requests: &[Given]) -> Result<Vec<String>> {
-        let listed = listed(pull_requests)?;
-        let row = |it| {
-            let place = place_in_list(&listed, it);
-            let rail = place.rail.map_or("", |rail| match rail {
-                Rail::Lowest => "┌",
-                Rail::Middle => "│",
-                Rail::Highest => "└",
-            });
-            format!(
-                "{}{}{rail}{}{}",
-                " ".repeat(place.indent),
-                if place.is_based { "↳" } else { "" },
-                it.summary.number,
-                place.on.map_or(String::new(), |on| format!(" on {on}")),
-            )
-        };
-        Ok(listed.iter().map(row).collect())
-    }
-
-    #[test]
-    fn lists_one_under_the_one_it_is_based_on() -> Result<()> {
-        assert_eq!(
-            rows(&[
-                (9, None, None),
-                (3, Some(2), None),
-                (8, None, None),
-                (1, None, None),
-                (4, Some(1), None),
-                (2, Some(1), None),
-            ])?,
-            ["9", "1", "↳4", "↳2", " ↳3", "8"],
-            "where the one updated last was"
-        );
-        assert_eq!(
-            rows(&[(1, Some(2), None), (2, Some(1), None), (3, None, None)])?.len(),
-            3,
-            "each once, even of two on each other"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn joins_a_stack_from_the_lowest_up() -> Result<()> {
-        assert_eq!(
-            rows(&[
-                (10, Some(7), None),
-                (15, Some(9), None),
-                (9, None, Some((1, 3))),
-                (14, None, Some((2, 2))),
-                (7, None, Some((1, 1))),
-                (12, Some(11), None),
-                (8, None, Some((1, 2))),
-                (11, None, None),
-                (13, Some(12), Some((2, 1))),
-            ])?,
-            [
-                "┌7",
-                "│8",
-                "└9",
-                " ↳15",
-                " ↳10 on 7",
-                "11",
-                "↳12",
-                " ↳┌13",
-                "  └14"
-            ]
-        );
-        assert_eq!(
-            rows(&[(9, None, Some((1, 4))), (7, None, Some((1, 2)))])?,
-            ["┌7", "└9"],
-            "without those that aren't listed"
-        );
-        assert_eq!(
-            rows(&[(5, Some(9), None), (9, None, Some((1, 4)))])?,
-            ["9", "↳5"],
-            "without a rail for one alone"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn links_a_pull_request_with_those_that_it_builds_on() -> Result<()> {
-        let mut pull_requests = listed(&[
-            (1, None, None),
-            (2, Some(1), None),
-            (3, Some(2), None),
-            (4, None, Some((9, 3))),
-            (5, None, Some((9, 4))),
-            (6, Some(5), None),
-            (7, Some(6), None),
-            (8, Some(4), None),
-            (10, Some(11), None),
-            (11, Some(10), None),
-        ])?;
-        let link = |pull_requests: &[Reviewable], number| {
-            let selected = pull_requests.iter().find(|it| it.summary.number == number);
-            let selected = selected.ok_or("not listed")?;
-            let below = |it: &Reviewable| {
-                let on = it.based_on;
-                Ok(on.and_then(|on| pull_requests.iter().find(|it| it.summary.number == on)))
-            };
-            let link = stack_link(selected, below).map_err(|error| error.to_string());
-            assert_eq!(can_stack(pull_requests, selected), link.is_ok());
-            link.map(|link| {
-                let on = link.on.as_ref().map(|top| (top.stack, top.pull_request));
-                (link.numbers(), on)
-            })
-        };
-        assert_eq!(link(&pull_requests, 3), Ok((vec![1, 2, 3], None)));
-        assert_eq!(
-            link(&pull_requests, 2),
-            Ok((vec![1, 2], None)),
-            "without those on it"
-        );
-        assert_eq!(link(&pull_requests, 7), Ok((vec![6, 7], Some((9, 5)))));
-        for (number, why) in [
-            (
-                1,
-                "#1 doesn't build on another open pull request. Select the highest one to stack",
-            ),
-            (5, "#5 is in a stack already"),
-            (
-                8,
-                "#8 builds on #4, and only the highest of a stack can be built on",
-            ),
-            (10, "#10 builds on itself"),
-        ] {
-            assert_eq!(link(&pull_requests, number), Err(why.into()));
-        }
-
-        for it in &mut pull_requests {
-            it.auto_merge = matches!(it.summary.number, 1 | 5);
-        }
-        assert_eq!(
-            link(&pull_requests, 3),
-            Err("#1 is set to merge when it is ready. Turn that off to stack it".into())
-        );
-        assert!(
-            link(&pull_requests, 6).is_ok(),
-            "#5 is in the stack already"
-        );
-        for it in &mut pull_requests {
-            it.summary.head_owner = if it.summary.number == 6 { "fork" } else { "ME" }.into();
-        }
-        assert_eq!(
-            link(&pull_requests, 6),
-            Err("#6 is from a fork, which can't be in a stack".into())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn shows_a_thread_under_the_last_lines_of_its_hunk() {
-        use DiffLine::{New, Old};
-        let hunk: String = (1..=20).map(|line| format!("\n+{line}")).collect();
-        let first = |lines| {
-            let thread = Thread {
-                id: String::new(),
-                place: Place {
-                    path: "a".into(),
-                    lines,
-                },
-                is_outdated: false,
-                code: format!("@@ -0,0 +1,20 @@{hunk}"),
-                is_resolved: false,
-                comments: Vec::new(),
-            };
-            code_of(&thread).first().map(ToString::to_string)
-        };
-        assert_eq!(first(Some((New(20), New(20)))).as_deref(), Some("+17"));
-        assert_eq!(first(Some((New(13), New(20)))).as_deref(), Some("+13"));
-        assert_eq!(first(Some((New(1), New(20)))).as_deref(), Some("+9"));
-        assert_eq!(first(Some((Old(1), New(20)))).as_deref(), Some("+17"));
     }
 
     #[test]

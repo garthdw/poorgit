@@ -13,14 +13,14 @@ use poorgit_config::Log;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Credential, DiscardLoss, IgnoreIn, LogFilter, MergeStrategy, NewUpstream, Operation,
-    OperationStep, Reset, Resolution, StashKind, Stop, body_with_co_author,
+    OperationStep, RecentRepository, Reset, Resolution, StashKind, Stop, body_with_co_author,
 };
 
 use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
-    RecentRepository, StashOp, TextToCopy,
+    StashOp, TextToCopy,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{

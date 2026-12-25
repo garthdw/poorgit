@@ -2,13 +2,14 @@
 
 use poorgit_core::choices::{DiscardChoices, Nested, UnmarkedConflict};
 use poorgit_core::{
-    Change, Command, ConflictPicker, DiffRange, DiscardOp, FileVersion, OfDiff, Pick, Snapshot,
-    StashOp, WantedOrder, stash_label,
+    Change, Command, DiffRange, DiscardOp, FileVersion, OfDiff, Snapshot, StashOp, WantedOrder,
+    stash_label,
 };
 use poorgit_filetree::{FileTree, Layout, Node, Options, StatusFilter};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    DiscardLoss, File, IgnoreIn, MergeStrategy, Reset, ResetMode, Resolution, StashKind, Worktree,
+    ConflictPicker, DiscardLoss, File, IgnoreIn, MergeStrategy, Pick, Reset, ResetMode, Resolution,
+    StashKind, Worktree,
 };
 
 use super::changes::{discard_status, stash_status};

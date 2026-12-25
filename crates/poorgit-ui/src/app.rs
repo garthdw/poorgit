@@ -26,15 +26,15 @@ use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, RecentRepository, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
+    Event, OfDiff, Snapshot, Source, SubmoduleOp, SyncOp, Unfinished,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, ReflogEntry, Remote,
-    RemoteBranch, StashKind, Stop, Submodule, Tag, Worktree,
+    Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, RecentRepository,
+    ReflogEntry, Remote, RemoteBranch, StashKind, Stop, Submodule, Tag, Worktree,
 };
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::ReviewRequest;
