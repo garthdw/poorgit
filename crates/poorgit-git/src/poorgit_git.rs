@@ -47,7 +47,7 @@ pub mod test_support {
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::{Mutex, Once, PoisonError};
+    use std::sync::{Arc, Mutex, Once, PoisonError};
 
     use anyhow::{Context as _, Result, ensure};
     use poorgit_platform::command;
@@ -152,17 +152,25 @@ pub mod test_support {
         key: &str,
         build: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<tempfile::TempDir> {
-        static SEEDS: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
-        let seed_path = {
+        static SEEDS: Mutex<Option<HashMap<String, Arc<Mutex<Option<PathBuf>>>>>> =
+            Mutex::new(None);
+        let entry = {
             let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
-            let map = seeds.get_or_insert_with(HashMap::new);
-            if let Some(existing) = map.get(key) {
+            seeds
+                .get_or_insert_with(HashMap::new)
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let seed_path = {
+            let mut slot = entry.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = slot.as_ref() {
                 existing.clone()
             } else {
                 let created = tempfile::tempdir()?;
                 build(created.path())?;
                 let kept = created.keep();
-                map.insert(key.to_owned(), kept.clone());
+                *slot = Some(kept.clone());
                 kept
             }
         };

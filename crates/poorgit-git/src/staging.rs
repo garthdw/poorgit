@@ -624,12 +624,18 @@ mod tests {
             .into_iter()
             .flat_map(|theirs| PLACES.iter().map(move |place| (theirs, place)));
         check_each(cases, |(theirs, (place, is_taken))| {
+            let key = format!("staging:conflict:{theirs}:{place}");
             for resolution in [Delete, Keep, Ours, Theirs] {
                 if resolution == Theirs && theirs.starts_with("git rm") {
                     continue;
                 }
                 let name = format!("{theirs}; {place}; {resolution:?}");
-                let (_dir, repo) = repo_after(&format!("{}; {place}", conflict(theirs)))?;
+                let dir = seed_repo(&key, |path| {
+                    sh(path, SETUP)?;
+                    sh(path, &format!("{}; {place}", conflict(theirs)))?;
+                    Ok(())
+                })?;
+                let repo = Repo::open(dir.path())?;
                 let before = surroundings(&repo)?;
                 let resolved = repo.resolve_whole("dir/y".into(), resolution);
                 let resolves = resolution == Delete || !is_taken;
@@ -652,7 +658,12 @@ mod tests {
              git merge -q topic || true; {commit} both"
         );
         for resolution in [crate::Resolution::Keep, crate::Resolution::Delete] {
-            let (dir, repo) = repo_after(&script)?;
+            let dir = seed_repo("staging:submodule_conflict", |path| {
+                sh(path, SETUP)?;
+                sh(path, &script)?;
+                Ok(())
+            })?;
+            let repo = Repo::open(dir.path())?;
             assert!(status(&repo)?.contains("UU lib"));
             assert!(toggle(&repo, &["lib"]).is_err());
             repo.resolve_whole("lib".into(), resolution)?;
