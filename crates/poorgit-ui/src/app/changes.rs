@@ -246,7 +246,8 @@ fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
 /// The status that `change` shows until it is made, and the items it is about.
 fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
     match change {
-        Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => branch_status(op),
+        Change::Branch(op) => branch_status(op),
+        Change::Checkout(Checkout { op, .. }) => branch_status(&op.as_branch_op()),
         Change::Discard { op, .. } => discard_status(op),
         Change::Sync(op) => Some(sync_status(op)),
         Change::Tag(op) => tag_status(op),
@@ -882,7 +883,7 @@ mod tests {
         let accepted = vec![DiscardLoss::Ignored(vec![".env".into()])];
         app.update(Message::Core(Event::StashDone {
             op: op.clone(),
-            result: Ok(accepted.clone()),
+            result: Err(poorgit_core::LossFailure::Losing(accepted.clone())),
         }));
         assert_eq!(app.focused, Panel::Stash, "nothing is popped yet");
         assert_eq!(confirm_title(&app), Some("Pop stash"));

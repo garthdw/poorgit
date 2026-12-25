@@ -1889,7 +1889,7 @@ fn shows_the_same(old: &Snapshot, new: &Snapshot) -> bool {
         && old.branches == new.branches
         && old.commits.commits == new.commits.commits
         && old.commit_limit == new.commit_limit
-        && old.operation == new.operation
+        && old.operation() == new.operation()
         && old.remotes == new.remotes
         && old.tags == new.tags
 }
@@ -1967,7 +1967,7 @@ fn project_snapshot(snapshot: &Snapshot, tree: &FileTree) -> FfiSnapshot {
         branch_name,
         head_hash,
         is_detached,
-        operation: snapshot.operation,
+        operation: snapshot.operation(),
         files: project_files(tree),
         branches,
         commits,
@@ -2663,7 +2663,6 @@ mod tests {
             stash: Vec::new(),
             reflog: Vec::new(),
             tags: Vec::new(),
-            operation: None,
             rebased_branch: None,
             aborted_merge: None,
             bisect: None,

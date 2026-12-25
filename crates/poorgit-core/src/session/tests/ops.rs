@@ -95,7 +95,8 @@ async fn discards_once_what_it_loses_is_accepted() -> Result<()> {
         accepted: Vec::new(),
     }));
     let Event::Discarded {
-        result: Ok(losses), ..
+        result: Err(LossFailure::Losing(losses)),
+        ..
     } = next(&mut events).await?
     else {
         anyhow::bail!("not asked what it loses");
@@ -117,7 +118,7 @@ async fn discards_once_what_it_loses_is_accepted() -> Result<()> {
     );
     let discarded = next(&mut events).await?;
     assert!(
-        matches!(&discarded, Event::Discarded { op: done, result: Ok(losses) } if *done == op && losses.is_empty()),
+        matches!(&discarded, Event::Discarded { op: done, result: Ok(()) } if *done == op),
         "{discarded:?}"
     );
     assert_eq!(std::fs::read_to_string(dir.path().join("file1"))?, "one\n");
@@ -171,7 +172,7 @@ async fn checks_out_stashing_changes_around_it() -> Result<()> {
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
     session.send(Command::Change(Change::Checkout(Checkout {
-        op: BranchOp::Checkout("topic".into()),
+        op: CheckoutOp::Checkout("topic".into()),
         stashes: true,
         accepted: Vec::new(),
     })));
@@ -196,7 +197,7 @@ async fn checks_out_over_what_is_in_the_way_once_accepted() -> Result<()> {
     write("local.conf", "mine\n")?;
     write("file1", "1\n2\n3\n4\nmine\n")?;
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-    let checkout = BranchOp::Checkout("topic".into());
+    let checkout = CheckoutOp::Checkout("topic".into());
     let accepted = vec![DiscardLoss::Ignored(vec!["local.conf".into()])];
     let answered = |stashes| {
         Change::Checkout(Checkout {
@@ -208,7 +209,7 @@ async fn checks_out_over_what_is_in_the_way_once_accepted() -> Result<()> {
 
     for (change, expected) in [
         (
-            Change::Branch(checkout.clone()),
+            Change::Branch(checkout.as_branch_op()),
             Err(BranchFailure::Losing(accepted.clone())),
         ),
         (
@@ -374,7 +375,7 @@ async fn stashes_and_applies_once_what_it_loses_is_accepted() -> Result<()> {
     ));
     assert!(matches!(
         next(&mut events).await?,
-        Event::StashDone { op, result: Ok(losses) } if op == push && losses.is_empty()
+        Event::StashDone { op, result: Ok(()) } if op == push
     ));
     refreshed(&mut events).await?;
 
@@ -392,7 +393,7 @@ async fn stashes_and_applies_once_what_it_loses_is_accepted() -> Result<()> {
     let losses = match next(&mut events).await? {
         Event::StashDone {
             op,
-            result: Ok(losses),
+            result: Err(LossFailure::Losing(losses)),
         } => {
             assert_eq!(op, apply);
             losses
@@ -411,7 +412,7 @@ async fn stashes_and_applies_once_what_it_loses_is_accepted() -> Result<()> {
     ));
     assert!(matches!(
         next(&mut events).await?,
-        Event::StashDone { op, result: Ok(losses) } if op == apply && losses.is_empty()
+        Event::StashDone { op, result: Ok(()) } if op == apply
     ));
     assert_eq!(
         std::fs::read_to_string(dir.path().join("ignored"))?,

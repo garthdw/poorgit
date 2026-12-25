@@ -47,7 +47,8 @@ impl Change {
                     Reset::Everything | Reset::Unstaged | Reset::Untracked | Reset::Staged,
                 ) => None,
             },
-            Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
+            Self::Checkout(Checkout { op, .. }) => Self::Branch(op.as_branch_op()).object(),
+            Self::Branch(op) => match op {
                 BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => Some(revision(name)),
                 BranchOp::CheckoutPrevious => None,
                 BranchOp::CheckoutRemote(name) | BranchOp::Create { name, .. } => {

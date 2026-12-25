@@ -885,10 +885,7 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 let started = || (self.on_event)(Event::Started(op.action()));
                 let result = staging::discard(repo, &self.git(), &op, &accepted, started);
-                Event::Discarded {
-                    result: result.map_err(error_text),
-                    op,
-                }
+                Event::Discarded { op, result }
             }
             Change::Branch(op) => {
                 let repo = &lock(&self.repo);
@@ -905,7 +902,7 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 Event::BranchDone {
                     result: branches::check_out(repo, &op, stashes, accepted),
-                    op,
+                    op: op.into(),
                 }
             }
             Change::AddWorktree { path, base, branch } => {
@@ -940,7 +937,7 @@ impl Shared {
             Change::Stash { op, accepted } => {
                 let repo = &lock(&self.repo);
                 let started = || (self.on_event)(Event::Started(op.action()));
-                let result = stash::change_stash(repo, &op, &accepted, started).map_err(error_text);
+                let result = stash::change_stash(repo, &op, &accepted, started);
                 Event::StashDone { op, result }
             }
             Change::Bisect(op) => {

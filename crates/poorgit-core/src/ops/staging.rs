@@ -12,6 +12,29 @@ use poorgit_renderer::{
     run_entity_patch_command, run_entity_stage_command,
 };
 
+use crate::error_text;
+
+/// Why a discard or stash didn't happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LossFailure {
+    /// It would lose these, which weren't accepted.
+    Losing(Vec<DiscardLoss>),
+    Failed(String),
+}
+
+impl LossFailure {
+    /// Whether the user can accept what would be lost and try again.
+    pub(crate) fn is_question(&self) -> bool {
+        matches!(self, Self::Losing(_))
+    }
+}
+
+impl From<anyhow::Error> for LossFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Failed(error_text(error))
+    }
+}
+
 /// A file of the files panel, on the side of its diff that a pane shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneFile {
@@ -381,15 +404,14 @@ fn stage_whole_file(repo: &Repo, file: &PaneFile) -> Result<()> {
     }
 }
 
-/// Does `op`, saying so with `started`, unless it would lose more than is `accepted`, giving what
-/// it would lose then.
+/// Does `op`, saying so with `started`, unless it would lose more than is `accepted`.
 pub fn discard(
     repo: &Repo,
     git: &config::Git,
     op: &DiscardOp,
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
-) -> Result<Vec<DiscardLoss>> {
+) -> Result<(), LossFailure> {
     let asks = |losses: &[DiscardLoss]| loses_more(losses, accepted);
     match op {
         DiscardOp::Files {
@@ -399,7 +421,7 @@ pub fn discard(
         } => {
             let plan = repo.plan_discard(*discards, files, directories)?;
             if asks(plan.losses()) {
-                return Ok(plan.losses().to_vec());
+                return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
             repo.carry_out(&plan)?;
@@ -413,14 +435,16 @@ pub fn discard(
                     patch: patch.clone(),
                 }];
                 if accepted.is_empty() {
-                    return Ok(losses);
+                    return Err(LossFailure::Losing(losses));
                 }
                 // Asking again wouldn't tell what is different.
-                anyhow::ensure!(
-                    accepted == losses,
-                    "The changes are different from those you were asked about. Nothing was \
-                     discarded."
-                );
+                if accepted != losses {
+                    return Err(LossFailure::Failed(
+                        "The changes are different from those you were asked about. Nothing was \
+                         discarded."
+                            .into(),
+                    ));
+                }
             }
             started();
             repo.discard_patch(&patch, &new)?;
@@ -432,7 +456,7 @@ pub fn discard(
         DiscardOp::RemoveSubmodule(name) => {
             let losses = repo.submodule_losses(name)?;
             if asks(&losses) {
-                return Ok(losses);
+                return Err(LossFailure::Losing(losses));
             }
             started();
             repo.remove_submodule(name, &losses)?;
@@ -440,7 +464,7 @@ pub fn discard(
         DiscardOp::DeinitSubmodules => {
             let losses = repo.deinit_losses()?;
             if asks(&losses) {
-                return Ok(losses);
+                return Err(LossFailure::Losing(losses));
             }
             started();
             repo.deinit_submodules(&losses)?;
@@ -448,7 +472,7 @@ pub fn discard(
         DiscardOp::Worktree(path) => {
             let losses = repo.worktree_losses(path)?;
             if asks(&losses) {
-                return Ok(losses);
+                return Err(LossFailure::Losing(losses));
             }
             started();
             repo.remove_worktree(path, &losses)?;
@@ -457,7 +481,7 @@ pub fn discard(
             let path = path.as_bstr();
             let losses = repo.checkout_losses(hash, path, git.rename_similarity_threshold)?;
             if asks(&losses) {
-                return Ok(losses);
+                return Err(LossFailure::Losing(losses));
             }
             started();
             repo.checkout_files(hash, path)?;
@@ -465,13 +489,13 @@ pub fn discard(
         DiscardOp::Reset(reset) => {
             let plan = repo.plan_reset(reset)?;
             if asks(plan.losses()) {
-                return Ok(plan.losses().to_vec());
+                return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
             repo.carry_out_reset(&plan)?;
         }
     }
-    Ok(Vec::new())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -760,10 +784,14 @@ mod tests {
     fn discard_lines(repo: &Repo, files: Vec<SelectedLines>, ask: bool) -> Result<()> {
         let op = DiscardOp::Lines { files, ask };
         let git_config = config::Git::default();
-        let losses = discard(repo, &git_config, &op, &[], || ())?;
-        assert_eq!(losses.is_empty(), !ask);
+        let result = discard(repo, &git_config, &op, &[], || ());
         if ask {
-            assert_eq!(discard(repo, &git_config, &op, &losses, || ())?, []);
+            let Err(LossFailure::Losing(losses)) = result else {
+                anyhow::bail!("expected to ask what it loses, got {result:?}");
+            };
+            assert_eq!(discard(repo, &git_config, &op, &losses, || ()), Ok(()));
+        } else {
+            assert_eq!(result, Ok(()));
         }
         Ok(())
     }
@@ -900,19 +928,20 @@ mod tests {
             ],
             ask: true,
         };
-        let losses = discard(&repo, &git_config, &op, &[], || ())?;
+        let Err(LossFailure::Losing(losses)) = discard(&repo, &git_config, &op, &[], || ()) else {
+            anyhow::bail!("expected to ask what it loses");
+        };
         assert!(
             matches!(&losses[..], [DiscardLoss::Lines { paths, .. }] if paths == &["file1", "new"])
         );
         std::fs::write(&new, "b\n")?;
-        let error = discard(&repo, &git_config, &op, &losses, || ())
-            .err()
-            .map(|error| error.to_string());
+        let error = discard(&repo, &git_config, &op, &losses, || ());
         assert_eq!(
-            error.as_deref(),
-            Some(
+            error,
+            Err(LossFailure::Failed(
                 "The changes are different from those you were asked about. Nothing was discarded."
-            )
+                    .into()
+            ))
         );
         assert_eq!(std::fs::read_to_string(&new)?, "b\n");
         let file1 = std::fs::read_to_string(dir.path().join("file1"))?;
