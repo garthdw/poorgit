@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use poorgit_git::Repo;
+use poorgit_git::{LogOptions, Repo};
 
 /// lazygit's defaults, as poorgit reads with them.
 const RENAME_THRESHOLD: u32 = 50;
@@ -42,6 +42,16 @@ fn refresh(c: &mut Criterion) {
     group.bench_function("refs", |b| b.iter(|| repo.refs()));
     group.bench_function("commits", |b| {
         b.iter(|| repo.commits(&refs, COMMIT_LIMIT, &main_branches()))
+    });
+    group.bench_function("all_commits", |b| {
+        b.iter(|| repo.commits(&refs, usize::MAX, &main_branches()))
+    });
+    group.bench_function("whole_graph", |b| {
+        let options = LogOptions {
+            whole_graph: true,
+            ..LogOptions::default()
+        };
+        b.iter(|| repo.log(&refs, options, usize::MAX, &main_branches()))
     });
     group.bench_function("branches", |b| b.iter(|| repo.branches(&refs)));
     group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));

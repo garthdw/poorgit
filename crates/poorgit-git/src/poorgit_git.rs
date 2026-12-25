@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
@@ -272,6 +272,7 @@ pub use conflicts::{
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use fixup_base::FixupBase;
+use history::DecodedCommits;
 pub use history::{
     Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, MainComparison,
     ReflogEntry, Refs, Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus,
@@ -301,6 +302,7 @@ pub use worktrees::Worktree;
 pub struct Repo {
     repo: gix::Repository,
     workdir: PathBuf,
+    decoded_commits: Arc<Mutex<DecodedCommits>>,
 }
 
 /// A path that `git status` reports, as lazygit's `models.File` has it.
@@ -758,7 +760,11 @@ impl Repo {
         let workdir = workdir
             .canonicalize()
             .with_context(|| format!("couldn't resolve {}", workdir.display()))?;
-        Ok(Self { repo, workdir })
+        Ok(Self {
+            repo,
+            workdir,
+            decoded_commits: Arc::default(),
+        })
     }
 
     pub fn workdir(&self) -> &Path {
@@ -766,9 +772,12 @@ impl Repo {
     }
 
     /// Opens the repository again, for the config git has changed since, such as the upstream
-    /// a push set: gix reads the config once, as it opens a repository.
+    /// a push set: gix reads the config once, as it opens a repository. Keeps the commits decoded.
     pub fn reopen(&mut self) -> Result<()> {
-        *self = Self::open(&self.workdir)?;
+        *self = Self {
+            decoded_commits: self.decoded_commits.clone(),
+            ..Self::open(&self.workdir)?
+        };
         Ok(())
     }
 
@@ -4207,6 +4216,21 @@ mod tests {
         );
         assert!(whole.contains(&"side 2 Pushed".to_owned()), "{whole:?}");
         assert_eq!(whole.last().map(String::as_str), Some("base Merged"));
+
+        // git also lists what only another worktree has checked out.
+        let elsewhere = tempfile::tempdir()?;
+        let elsewhere = elsewhere.path().join("elsewhere");
+        let added = elsewhere.to_str().context("a path that isn't UTF-8")?;
+        scratch.git(&["worktree", "add", "-q", "--detach", added])?;
+        crate::test_support::git(
+            &elsewhere,
+            &["commit", "-q", "--allow-empty", "-m", "detached"],
+        )?;
+        let whole = log(None, true, 300)?;
+        assert!(
+            whole.contains(&"detached Pushed off HEAD".to_owned()),
+            "{whole:?}"
+        );
 
         // One with no commits yet has none of its own.
         scratch.git(&["checkout", "-q", "--orphan", "unborn"])?;

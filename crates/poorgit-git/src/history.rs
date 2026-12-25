@@ -1,6 +1,8 @@
 //! Commits and the refs that point at them, read with gix, as lazygit's commit loader has them.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::PoisonError;
 
 use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
@@ -53,6 +55,38 @@ pub enum LogFilter {
     Path(BString),
     /// Those whose author, as `Name <email>`, doesn't contain this, in any case.
     Author(String),
+}
+
+/// What a commit object holds of a `Commit`. The rest depends on the refs.
+#[derive(Clone)]
+struct CommitContent {
+    parents: Vec<String>,
+    author_name: String,
+    author_email: String,
+    timestamp: i64,
+    subject: String,
+}
+
+impl CommitContent {
+    fn decode(commit: &gix::Commit<'_>) -> Result<Self> {
+        let author = commit.author()?;
+        Ok(Self {
+            parents: commit.parent_ids().map(|id| id.to_string()).collect(),
+            author_name: author.name.to_str_lossy().into_owned(),
+            author_email: author.email.to_str_lossy().into_owned(),
+            timestamp: author.time()?.seconds,
+            subject: commit.message()?.summary().to_str_lossy().into_owned(),
+        })
+    }
+}
+
+/// The commits decoded so far, since decoding is most of what reading a long history takes.
+#[derive(Default)]
+pub(crate) struct DecodedCommits {
+    contents: HashMap<ObjectId, CommitContent>,
+    /// The objects that `git replace` had others stand in for: all that can change what an id
+    /// gives.
+    replacements: Vec<(ObjectId, ObjectId)>,
 }
 
 /// A commit to list, with its `renamed_paths`.
@@ -536,7 +570,7 @@ impl Repo {
             main_branches,
         )?;
         if options.from.is_some() {
-            let off_head = self.reachable(tip, head.as_slice())?;
+            let off_head = self.reachable([tip], head.as_slice())?;
             let off_head: HashSet<String> = off_head.iter().map(ToString::to_string).collect();
             for commit in &mut commits {
                 commit.off_head = off_head.contains(&commit.hash);
@@ -549,7 +583,7 @@ impl Repo {
     /// at most.
     pub fn commits_above(&self, refs: &Refs, from: &str, commit: &str) -> Result<usize> {
         let commit = ObjectId::from_hex(commit.as_bytes())?;
-        let above = self.reachable(refs.branch_or_commit(from)?, &[commit])?;
+        let above = self.reachable([refs.branch_or_commit(from)?], &[commit])?;
         Ok(above.len())
     }
 
@@ -609,7 +643,7 @@ impl Repo {
     ) -> Result<Vec<Commit>> {
         let mains = self.main_branch_tips(refs, main_branches);
         let unmerged = (!mains.is_empty())
-            .then(|| self.reachable(head, &mains))
+            .then(|| self.reachable([head], &mains))
             .transpose()?;
         let listed = match (options.order, options.filter) {
             (None, None) => (self.repo.rev_walk([head]))
@@ -647,19 +681,20 @@ impl Repo {
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
         let mains = self.main_branch_tips(refs, main_branches);
-        let without = |hidden: &[ObjectId]| -> Result<HashSet<ObjectId>> {
-            let mut args = vec!["--all".to_owned()];
-            args.extend(hidden.iter().map(|hidden| format!("^{hidden}")));
-            Ok(self.rev_list(&args, usize::MAX)?.into_iter().collect())
-        };
         let options = LogOptions {
             order: options.order.or(Some("--date-order")),
             ..options
         };
         let listed = self.list(vec!["--all".to_owned()], options, limit)?;
+        // Walking what `tips` have takes less than walking what every ref has and they don't.
+        let not_of = |tips: &[ObjectId]| -> Result<HashSet<ObjectId>> {
+            let theirs = self.reachable(tips.iter().copied(), &[])?;
+            let ids = listed.iter().map(|(id, _)| *id);
+            Ok(ids.filter(|id| !theirs.contains(id)).collect())
+        };
         let statuses = Statuses {
-            unmerged: (!mains.is_empty()).then(|| without(&mains)).transpose()?,
-            off_head: without(head.as_slice())?,
+            unmerged: (!mains.is_empty()).then(|| not_of(&mains)).transpose()?,
+            off_head: not_of(head.as_slice())?,
             unpushed: match head {
                 Some(head) => self.unpushed_to(head, upstream, mains)?,
                 None => HashSet::new(),
@@ -765,7 +800,7 @@ impl Repo {
             return Ok(HashSet::new());
         };
         let hidden: Vec<ObjectId> = std::iter::once(upstream).chain(mains).collect();
-        self.reachable(head, &hidden)
+        self.reachable([head], &hidden)
     }
 
     fn read_commits(
@@ -785,17 +820,36 @@ impl Repo {
         for names in tags.values_mut() {
             names.sort();
         }
+        let mut decoded = (self.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
+        let replacements: Vec<_> = self.repo.objects.store_ref().replacements().collect();
+        if decoded.replacements != replacements {
+            *decoded = DecodedCommits {
+                contents: HashMap::new(),
+                replacements,
+            };
+        }
         let mut commits = Vec::with_capacity(listed.len());
         for (id, renamed_paths) in listed {
-            let commit = self.repo.find_commit(id)?;
-            let author = commit.author()?;
+            let content = match decoded.contents.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(CommitContent::decode(&self.repo.find_commit(id)?)?)
+                }
+            };
+            let CommitContent {
+                parents,
+                author_name,
+                author_email,
+                timestamp,
+                subject,
+            } = content.clone();
             commits.push(Commit {
                 hash: id.to_string(),
-                parents: commit.parent_ids().map(|id| id.to_string()).collect(),
-                author_name: author.name.to_str_lossy().into_owned(),
-                author_email: author.email.to_str_lossy().into_owned(),
-                timestamp: author.time()?.seconds,
-                subject: commit.message()?.summary().to_str_lossy().into_owned(),
+                parents,
+                author_name,
+                author_email,
+                timestamp,
+                subject,
                 tags: tags.get(&id).cloned().unwrap_or_default(),
                 status: statuses.of(&id),
                 action: None,
@@ -1034,8 +1088,8 @@ impl Repo {
         let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
             let Some(graph) = &mut graph else {
                 return Ok((
-                    self.reachable(tip, &[upstream])?.len(),
-                    self.reachable(upstream, &[tip])?.len(),
+                    self.reachable([tip], &[upstream])?.len(),
+                    self.reachable([upstream], &[tip])?.len(),
                 ));
             };
             let counts = self
@@ -1059,7 +1113,7 @@ impl Repo {
                     Some(&tracked) => {
                         let (ahead, behind) = match id {
                             Some(id) => ahead_and_behind(id, tracked)?,
-                            None => (0, self.reachable(tracked, &[])?.len()),
+                            None => (0, self.reachable([tracked], &[])?.len()),
                         };
                         UpstreamStatus::Tracking { ahead, behind }
                     }
@@ -1185,7 +1239,7 @@ impl Repo {
                 .and_then(|up| refs.get(&up).copied())])
             .flatten()
             .collect();
-        Ok(self.reachable(tip, &targets)?.is_empty())
+        Ok(self.reachable([tip], &targets)?.is_empty())
     }
 
     /// Whether `HEAD` can fast-forward to `branch`, a local or remote branch by short name, being
@@ -1193,7 +1247,7 @@ impl Repo {
     pub fn can_fast_forward_to(&self, branch: &str) -> Result<bool> {
         let (_, tip) = self.find_branch(branch)?;
         match self.head_id()? {
-            Some(head) => Ok(self.reachable(head, &[tip])?.is_empty()),
+            Some(head) => Ok(self.reachable([head], &[tip])?.is_empty()),
             None => Ok(true),
         }
     }
@@ -1362,10 +1416,14 @@ impl Repo {
             .collect()
     }
 
-    /// The commits `git rev-list tip ^hidden...` lists.
-    fn reachable(&self, tip: ObjectId, hidden: &[ObjectId]) -> Result<HashSet<ObjectId>> {
+    /// The commits `git rev-list tips... ^hidden...` lists.
+    fn reachable(
+        &self,
+        tips: impl IntoIterator<Item = ObjectId>,
+        hidden: &[ObjectId],
+    ) -> Result<HashSet<ObjectId>> {
         self.repo
-            .rev_walk([tip])
+            .rev_walk(tips)
             .with_hidden(hidden.iter().copied())
             .all()?
             .map(|info| Ok(info?.id))
@@ -1449,8 +1507,8 @@ impl Repo {
             return Ok(None);
         };
         Ok(Some(MainComparison {
-            ahead: self.reachable(tip, &[main_tip])?.len(),
-            behind: self.reachable(main_tip, &[tip])?.len(),
+            ahead: self.reachable([tip], &[main_tip])?.len(),
+            behind: self.reachable([main_tip], &[tip])?.len(),
             main,
             merge_base: merge_base.to_string(),
             tip: tip.to_string(),
@@ -1689,6 +1747,60 @@ mod tests {
         assert_eq!(unmerged("refs/heads/topic", "refs/tags/v1")?, ["two"]);
         assert!(unmerged("refs/tags/v1", "refs/heads/topic")?.is_empty());
         assert!(unmerged("refs/heads/topic", "refs/heads/gone").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_a_commit_once_however_often_the_repository_is_reopened() -> Result<()> {
+        let dir = crate::test_support::repo_with_commits(2)?;
+        let mut repo = Repo::open(dir.path())?;
+        let subjects = |repo: &Repo| -> Result<Vec<String>> {
+            let commits = repo.commits(&repo.refs()?, 300, &[])?;
+            Ok(commits.into_iter().map(|commit| commit.subject).collect())
+        };
+        assert_eq!(subjects(&repo)?, ["2", "1"]);
+        let mut decoded = (repo.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
+        for content in decoded.contents.values_mut() {
+            content.subject.push_str(" kept");
+        }
+        drop(decoded);
+        crate::test_support::git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "3"])?;
+        repo.reopen()?;
+        assert_eq!(subjects(&repo)?, ["3", "2 kept", "1 kept"]);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_commits_decoded_before_as_a_repository_just_opened_does() -> Result<()> {
+        let dir = crate::test_support::repo_with_commits(4)?;
+        let path = dir.path();
+        let mut repo = Repo::open(path)?;
+        let mains = ["trunk".to_owned()];
+        let mut before = repo.commits(&repo.refs()?, 300, &mains)?;
+        for args in [
+            &["tag", "v1", "HEAD~1"][..],
+            &["branch", "trunk", "HEAD~3"],
+            &["branch", "base", "HEAD~2"],
+            &["branch", "-q", "--set-upstream-to=base"],
+            &["commit", "-q", "--allow-empty", "-m", "new"],
+            &["commit", "-q", "--allow-empty", "--amend", "-m", "amended"],
+            &["replace", "HEAD~1", "HEAD~2"],
+            &["replace", "-d", "HEAD~1"],
+            &["reset", "-q", "--hard", "HEAD~2"],
+        ] {
+            crate::test_support::git(path, args)?;
+            repo.reopen()?;
+            let commits = repo.commits(&repo.refs()?, 300, &mains)?;
+            let fresh = Repo::open(path)?;
+            assert_eq!(
+                commits,
+                fresh.commits(&fresh.refs()?, 300, &mains)?,
+                "{args:?}"
+            );
+            // `base` alone is neither the upstream nor a main branch.
+            assert_eq!(commits == before, args == ["branch", "base", "HEAD~2"]);
+            before = commits;
+        }
         Ok(())
     }
 
