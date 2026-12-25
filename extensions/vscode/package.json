@@ -144,7 +144,10 @@
         "editor.guides.bracketPairs": false,
         "editor.guides.indentation": false,
         "editor.matchBrackets": "never",
-        "editor.renderWhitespace": "none"
+        "editor.renderWhitespace": "none",
+        "editor.unicodeHighlight.allowedCharacters": {
+          "–": true
+        }
       }
     },
     "configuration": {
