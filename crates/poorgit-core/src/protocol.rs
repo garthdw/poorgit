@@ -358,7 +358,7 @@ pub enum Change {
     /// from the commit `head`, if any, that it was planned on.
     Undo {
         step: undo::Step,
-        redo: bool,
+        direction: UndoDirection,
         head: Option<String>,
     },
 }
@@ -433,8 +433,14 @@ impl Change {
                 CommitOp::Amend => "Amend commit",
                 CommitOp::MergeTool => "Open merge tool",
             },
-            Self::Undo { redo: false, .. } => "Undo",
-            Self::Undo { redo: true, .. } => "Redo",
+            Self::Undo {
+                direction: UndoDirection::Undo,
+                ..
+            } => "Undo",
+            Self::Undo {
+                direction: UndoDirection::Redo,
+                ..
+            } => "Redo",
         }
     }
 
@@ -450,6 +456,19 @@ impl Change {
             // These say so themselves once they go ahead, as they may not.
             Self::ToggleStaged(_) | Self::Discard { .. } | Self::Rebase { .. } | Self::Stash { .. }
         )
+    }
+}
+
+/// Whether a `Change::Undo` undoes or redoes its step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoDirection {
+    Undo,
+    Redo,
+}
+
+impl UndoDirection {
+    pub fn is_redo(self) -> bool {
+        self == Self::Redo
     }
 }
 
@@ -745,7 +764,7 @@ pub enum Event {
     },
     /// A `Change::Undo` finished, or why it failed.
     Undone {
-        redo: bool,
+        direction: UndoDirection,
         result: Result<(), String>,
     },
     /// The message of commit `hash`, or why it couldn't be read.

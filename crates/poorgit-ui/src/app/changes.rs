@@ -255,7 +255,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         Change::Rebase { op, .. } => rebase_status(op).map(in_footer),
         Change::Commit(op) => commit_status(op).map(in_footer),
         Change::Stash { op, .. } => Some(in_footer(stash_status(op))),
-        Change::Undo { redo, .. } => Some(in_footer(undo_status(*redo))),
+        Change::Undo { direction, .. } => Some(in_footer(undo_status(direction.is_redo()))),
         Change::Stage(_)
         | Change::StageEntities { .. }
         | Change::ToggleStaged(_)

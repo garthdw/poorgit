@@ -1693,6 +1693,7 @@ pub(super) fn new_branch_prompt(from: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::{AfterSquashMerge, UndoDirection};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -3252,12 +3253,12 @@ mod tests {
     #[test]
     fn offers_to_abort_a_squash_merge_that_stopped_for_conflicts() {
         let mut app = app_with_branches();
-        for commit in [false, true] {
+        for after in [AfterSquashMerge::LeaveUncommitted, AfterSquashMerge::Commit] {
             app.update(Message::Core(Event::Rebased {
                 op: RebaseOp::SquashMerge {
                     branch: "feature".into(),
                     message: String::new(),
-                    commit,
+                    after,
                 },
                 result: conflicts(Operation::SquashMerge),
             }));
@@ -4267,13 +4268,13 @@ mod tests {
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::Undo {
                 step,
-                redo: false,
+                direction: UndoDirection::Undo,
                 head: None,
             }))]
         );
         assert_eq!(shown_status(&app).as_deref(), Some("Undoing"));
         app.update(Message::Core(Event::Undone {
-            redo: false,
+            direction: UndoDirection::Undo,
             result: Ok(()),
         }));
         assert_eq!(shown_status(&app), None);

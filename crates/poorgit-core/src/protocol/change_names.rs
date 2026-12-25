@@ -253,7 +253,7 @@ mod tests {
             (
                 Change::Undo {
                     step: undo::Step::SoftReset(hash),
-                    redo: false,
+                    direction: crate::UndoDirection::Undo,
                     head: None,
                 },
                 "Undo to 01234567",

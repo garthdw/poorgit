@@ -1529,8 +1529,8 @@ impl App {
             Message::Core(Event::WorktreeAdded { path, result }) => {
                 return self.worktree_added(path, result);
             }
-            Message::Core(Event::Undone { redo, result }) => {
-                self.statuses.stop(undo_status(redo));
+            Message::Core(Event::Undone { direction, result }) => {
+                self.statuses.stop(undo_status(direction.is_redo()));
                 if let Err(error) = result {
                     self.alert(error);
                 }

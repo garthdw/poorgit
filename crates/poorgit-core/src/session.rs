@@ -992,13 +992,17 @@ impl Shared {
                 let result = self.commit(&lock(&self.repo), &op);
                 Event::Committed { op, result }
             }
-            Change::Undo { step, redo, head } => {
+            Change::Undo {
+                step,
+                direction,
+                head,
+            } => {
                 let repo = &lock(&self.repo);
                 let result = repo
                     .check_head_is_still(head.as_deref())
-                    .and_then(|()| repo.take_undo_step(&step, redo))
+                    .and_then(|()| repo.take_undo_step(&step, direction.is_redo()))
                     .map_err(error_text);
-                Event::Undone { redo, result }
+                Event::Undone { direction, result }
             }
         }
     }

@@ -24,7 +24,7 @@ use ops::{
 use session::{background_fetch, queue, workflow};
 
 pub use background_fetch::FetchTimes;
-pub use bisect::BisectOp;
+pub use bisect::{BisectOp, DefaultBisectTerm};
 pub use branches::{
     BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CheckoutOp, CommitsOf,
     LeftWorktrees,
@@ -34,11 +34,14 @@ pub use copying::TextToCopy;
 pub use diff_selection::DiffSelection;
 pub use files::{CommitLayout, DiffRange, WantedOrder, WorkingTreeFiles};
 pub use files_to_open::{FileVersion, OfDiff, edit_command, full_path, paths_to_open};
-pub use protocol::{CancelReason, Cancelled, Change, Command, Event};
+pub use protocol::{CancelReason, Cancelled, Change, Command, Event, UndoDirection};
 #[cfg(feature = "pull-requests")]
 pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
-pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
+pub use rebase::{
+    AfterSquashMerge, AmendContent, CommitPlacement, FixupsOf, MergePlan, PatchDirection, PatchOp,
+    RebaseFailure, RebaseOp,
+};
 pub use render::{
     CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, GeneratedFiles, Source,
     diff_tool_command,

@@ -28,7 +28,7 @@ async fn changes_nothing_planned_on_a_head_that_moved() -> Result<()> {
             },
             Change::Undo {
                 step: undo::Step::SoftReset(parent.clone()),
-                redo: false,
+                direction: UndoDirection::Undo,
                 head: head.clone(),
             },
             Change::Discard {
@@ -579,7 +579,7 @@ async fn aborts_a_squash_merge_whose_changes_are_all_discarded() -> Result<()> {
         op: RebaseOp::SquashMerge {
             branch: "topic".into(),
             message: "squashed".into(),
-            commit: false,
+            after: AfterSquashMerge::LeaveUncommitted,
         },
         accepted: Vec::new(),
         head: None,

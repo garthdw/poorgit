@@ -1896,6 +1896,7 @@ fn can_scroll_drag(
 
 #[cfg(test)]
 mod tests {
+    use poorgit_core::{AfterSquashMerge, AmendContent};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -2990,7 +2991,7 @@ mod tests {
             rebase_effect(RebaseOp::SquashMerge {
                 branch: "feature".into(),
                 message: "Squash merge feature into main".into(),
-                commit: true,
+                after: AfterSquashMerge::Commit,
             })
         );
     }
@@ -4092,7 +4093,7 @@ mod tests {
                 hash: "c1".into(),
                 summary: "old subject!".into(),
                 description: String::new(),
-                with_changes: false,
+                content: AmendContent::MessageOnly,
             })
         );
     }

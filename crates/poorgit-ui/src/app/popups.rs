@@ -3,8 +3,9 @@
 use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    BisectOp, BranchOp, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp, RebaseOp,
-    RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, wording,
+    AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp, CommitPlacement,
+    DiscardOp, PatchOp, RebaseOp, RemoteOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp,
+    UndoDirection, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -426,20 +427,24 @@ impl App {
                 hash,
                 summary,
                 description,
-                with_changes,
+                content,
             } => {
+                let with_changes = content == AmendContent::WithChanges;
                 let purpose = Purpose::AmendCommit { hash, with_changes };
                 (purpose, summary, description)
             }
             RebaseOp::Patch {
                 op:
                     PatchOp::NewCommit {
-                        before,
+                        placement,
                         summary,
                         description,
                     },
                 ..
-            } => (Purpose::PatchCommit { before }, summary, description),
+            } => {
+                let before = placement == CommitPlacement::Before;
+                (Purpose::PatchCommit { before }, summary, description)
+            }
             _ => return,
         };
         self.open(Popup::CommitMessage(CommitMessage {
@@ -632,7 +637,16 @@ impl App {
             }),
             Confirmed::DeleteTag(name) => self.send_change(Change::Tag(TagOp::Delete(name))),
             Confirmed::Undo { step, redo, head } => {
-                self.send_change(Change::Undo { step, redo, head })
+                let direction = if redo {
+                    UndoDirection::Redo
+                } else {
+                    UndoDirection::Undo
+                };
+                self.send_change(Change::Undo {
+                    step,
+                    direction,
+                    head,
+                })
             }
             Confirmed::RemoveRemote(name) => {
                 self.send_change(Change::Remote(RemoteOp::Remove(name)))
@@ -1077,7 +1091,11 @@ impl App {
                     hash,
                     summary,
                     description,
-                    with_changes,
+                    content: if with_changes {
+                        AmendContent::WithChanges
+                    } else {
+                        AmendContent::MessageOnly
+                    },
                 },
                 Purpose::PatchCommit { before } => {
                     let Some(patch) = self.patch.clone() else {
@@ -1086,7 +1104,11 @@ impl App {
                     RebaseOp::Patch {
                         patch,
                         op: PatchOp::NewCommit {
-                            before,
+                            placement: if before {
+                                CommitPlacement::Before
+                            } else {
+                                CommitPlacement::After
+                            },
                             summary,
                             description,
                         },

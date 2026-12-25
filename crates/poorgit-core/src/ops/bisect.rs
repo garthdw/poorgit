@@ -3,6 +3,22 @@
 use anyhow::Result;
 use poorgit_git::{Bisect, BisectTerms, Repo};
 
+/// Git's default terms for starting a bisect without custom terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultBisectTerm {
+    Bad,
+    Good,
+}
+
+impl DefaultBisectTerm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bad => "bad",
+            Self::Good => "good",
+        }
+    }
+}
+
 /// A step of a bisect. A `revision` is a commit's hash or a full ref name, and a `term` one of
 /// the bisect's `BisectTerms`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +26,7 @@ pub enum BisectOp {
     /// Starts one by saying that `revision` is `term`, one of git's own terms.
     Start {
         revision: String,
-        term: String,
+        term: DefaultBisectTerm,
     },
     /// Starts one that calls commits by these, with none marked yet.
     StartWithTerms(BisectTerms),
@@ -39,7 +55,9 @@ impl BisectOp {
 /// Does `op`, and gives the bisect under way after it.
 pub fn bisect(repo: &Repo, op: &BisectOp) -> Result<Option<Bisect>> {
     match op {
-        BisectOp::Start { revision, term } => repo.start_bisect(None, Some((revision, term))),
+        BisectOp::Start { revision, term } => {
+            repo.start_bisect(None, Some((revision, term.as_str())))
+        }
         BisectOp::StartWithTerms(terms) => repo.start_bisect(Some(terms), None),
         BisectOp::Mark { revision, term } => repo.mark_bisected(revision, term),
         BisectOp::Skip(revision) => repo.mark_bisected(revision, "skip"),
