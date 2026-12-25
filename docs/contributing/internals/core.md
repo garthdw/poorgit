@@ -95,6 +95,7 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 | `Sync` | `Synced`, with `CredentialRequested` when git asks for credentials and `HookStarted` / `HookFinished` around a `pre-push` hook |
 | `Stash` | `StashDone`, after `Started` if it went ahead, or with what applying or popping would lose |
 | `Tag` | `TagDone`, asking for the terminal with `TerminalRequested` to sign a tag |
+| `Submodule` | `SubmoduleDone` |
 | `Remote` | `RemoteDone` |
 | `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
 | `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |

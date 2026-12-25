@@ -429,7 +429,11 @@ impl Repo {
     /// Adds to `losses` what deleting `directory` would lose of the repositories in it. They are
     /// looked for rather than taken from the status, which leaves out the ignored ones, and those
     /// in an untracked directory it gives as one.
-    fn find_losses(&self, directory: &Path, losses: &mut Vec<DiscardLoss>) -> Result<()> {
+    pub(crate) fn find_losses(
+        &self,
+        directory: &Path,
+        losses: &mut Vec<DiscardLoss>,
+    ) -> Result<()> {
         let git_dir = directory.join(".git");
         if is_directory(&git_dir) || is_git_dir(directory) {
             losses.push(DiscardLoss::History(self.shown_path(directory)));
@@ -448,7 +452,11 @@ impl Repo {
     }
 
     /// Adds to `losses` what deleting `worktree`, whose git dir is elsewhere, would lose of it.
-    fn find_worktree_losses(&self, worktree: &Path, losses: &mut Vec<DiscardLoss>) -> Result<()> {
+    pub(crate) fn find_worktree_losses(
+        &self,
+        worktree: &Path,
+        losses: &mut Vec<DiscardLoss>,
+    ) -> Result<()> {
         let path = self.shown_path(worktree);
         let [git_dir, common_dir] =
             repository_in(worktree).with_context(|| format!("couldn't check {path}"))?;

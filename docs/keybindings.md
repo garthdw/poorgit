@@ -119,6 +119,12 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | Key | Action |
 |-----|--------|
 | `<enter>` | Enter |
+| `d` | Remove |
+| `u` | Update |
+| `n` | New submodule |
+| `e` | Update submodule URL |
+| `i` | Initialise |
+| `b` | View bulk submodule options |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `]` | Next tab |
 | `[` | Previous tab |

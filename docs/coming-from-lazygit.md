@@ -40,7 +40,6 @@ poorgit doesn't have these features of lazygit:
 |------|---------|
 | Diff | The external diff tool |
 | Branches | The log of all branches |
-| Submodules | Adding, updating and removing them |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
 | Everywhere | Custom commands, git-flow, translations, Windows |
 
@@ -79,6 +78,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Copying lines of a diff.** Lines of one hunk are copied as they are in the file. If the selection has a header in it, or lines of several hunks or files, poorgit copies a patch that `git apply` can read.
 - **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
 - **Pull requests.** A tab of the branches panel lists the repository's open pull requests, which you can [review](using/pull-requests.md#review-a-pull-request).
+- **Submodules.** Before you remove a submodule, poorgit lists what you would lose, such as uncommitted changes. If you have unstaged changes to `.gitmodules`, it removes nothing. It also asks before you deinitialise submodules that have uncommitted changes. `<enter>` doesn't open a submodule that isn't checked out.
 - **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.
 - **Searching.** A search of the commits goes on past those already read, and finds a match that wraps onto another line.
 - **Command log.** A hidden log shows itself while a `pre-commit` or `pre-push` hook runs.

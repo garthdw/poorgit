@@ -1647,6 +1647,8 @@ pub(super) fn app_with_worktrees() -> App {
         submodules: vec![Submodule {
             name: "lib".into(),
             path: "/code/repo/lib".into(),
+            url: "https://example.com/lib.git".into(),
+            checked_out: true,
         }],
         ..empty_snapshot(vec![])
     })))));

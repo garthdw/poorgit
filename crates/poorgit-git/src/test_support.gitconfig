@@ -2,3 +2,6 @@
 [maintenance]
 	# A process less for each commit.
 	auto = false
+[protocol "file"]
+	# For submodules cloned from other temporary repositories.
+	allow = always

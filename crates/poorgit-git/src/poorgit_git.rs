@@ -29,6 +29,7 @@ mod rebase;
 mod reset;
 mod sequencer;
 mod staging;
+mod submodules;
 mod sync;
 pub mod undo;
 mod worktrees;
@@ -72,13 +73,10 @@ pub mod test_support {
         });
     }
 
-    /// git in `dir`, isolated, with local submodules allowed.
+    /// git in `dir`, isolated.
     pub fn git_command(dir: &Path) -> Command {
         let mut command = command(git_program());
-        command
-            .current_dir(dir)
-            .args(["-c", "protocol.file.allow=always"])
-            .envs(ISOLATED);
+        command.current_dir(dir).envs(ISOLATED);
         command
     }
 
@@ -223,11 +221,12 @@ pub use rebase::{
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use staging::{IgnoreIn, ignore_refusal};
+pub use submodules::Submodule;
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
 };
-pub use worktrees::{Submodule, Worktree};
+pub use worktrees::Worktree;
 
 #[derive(Clone)]
 pub struct Repo {
@@ -6402,6 +6401,8 @@ mod tests {
             [Submodule {
                 name: "deps/lib".into(),
                 path: repo.workdir().join("deps/lib"),
+                url: upstream.path().to_string_lossy().into_owned(),
+                checked_out: true,
             }]
         );
         Ok(())

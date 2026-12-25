@@ -33,6 +33,7 @@ mod settings;
 mod shown_diff;
 mod staging;
 mod stash;
+mod submodules;
 mod sync;
 pub mod wording;
 mod workflow;
@@ -70,6 +71,7 @@ pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};
 pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};
+pub use submodules::SubmoduleOp;
 pub use sync::{RemoteOp, SyncFailure, SyncOp, TagOp};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

@@ -1874,6 +1874,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<FfiEvent> {
         | Event::Synced { .. }
         | Event::StashDone { .. }
         | Event::Bisected { .. }
+        | Event::SubmoduleDone { .. }
         | Event::TagDone { .. }
         | Event::RemoteDone { .. }
         | Event::Undone { .. }

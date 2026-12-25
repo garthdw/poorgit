@@ -135,6 +135,10 @@ pub enum DiscardOp {
     },
     /// The uncommitted changes of the submodule at this path.
     Submodule(String),
+    /// The submodule of this name with its history, once confirmed.
+    RemoveSubmodule(String),
+    /// What each submodule has checked out, for git to forget them until they are initialised.
+    DeinitSubmodules,
     /// The linked worktree at this path, in full.
     Worktree(PathBuf),
     /// What is in the way of the file or directory `path` as commit `hash` has it.
@@ -161,6 +165,8 @@ impl DiscardOp {
             // As lazygit logs it.
             DiscardOp::Lines { .. } => "Apply patch",
             DiscardOp::Submodule(_) => "Reset submodule",
+            DiscardOp::RemoveSubmodule(_) => "Remove submodule",
+            DiscardOp::DeinitSubmodules => "Bulk deinitialise submodules",
             DiscardOp::Worktree(_) => "Remove worktree",
             DiscardOp::Checkout { .. } => "Checkout file",
             DiscardOp::Reset(reset) => match reset {
@@ -422,6 +428,22 @@ pub fn discard(
         DiscardOp::Submodule(path) => {
             started();
             repo.reset_submodule(path.as_bytes().as_bstr())?;
+        }
+        DiscardOp::RemoveSubmodule(name) => {
+            let losses = repo.submodule_losses(name)?;
+            if asks(&losses) {
+                return Ok(losses);
+            }
+            started();
+            repo.remove_submodule(name, &losses)?;
+        }
+        DiscardOp::DeinitSubmodules => {
+            let losses = repo.deinit_losses()?;
+            if asks(&losses) {
+                return Ok(losses);
+            }
+            started();
+            repo.deinit_submodules(&losses)?;
         }
         DiscardOp::Worktree(path) => {
             let losses = repo.worktree_losses(path)?;

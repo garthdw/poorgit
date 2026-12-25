@@ -71,11 +71,15 @@ impl Lane {
                 | DiscardOp::Reset(
                     Reset::Everything | Reset::Unstaged | Reset::Untracked | Reset::Staged,
                 ) => Self::Local,
-                DiscardOp::Worktree(_) | DiscardOp::Reset(Reset::To { .. }) => Self::Alone,
+                DiscardOp::Worktree(_)
+                | DiscardOp::RemoveSubmodule(_)
+                | DiscardOp::DeinitSubmodules
+                | DiscardOp::Reset(Reset::To { .. }) => Self::Alone,
             },
             Change::AddWorktree { .. }
             | Change::Rebase { .. }
             | Change::Tag(_)
+            | Change::Submodule(_)
             | Change::Remote(_)
             | Change::Undo { .. } => Self::Alone,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
@@ -190,6 +194,7 @@ impl Touched {
             | Change::MergeFile { .. }
             | Change::ResolveConflict { .. }
             | Change::Bisect(_)
+            | Change::Submodule(_)
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
             Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
@@ -241,6 +246,8 @@ impl Touched {
                 DiscardOp::Files { .. }
                 | DiscardOp::Lines { .. }
                 | DiscardOp::Submodule(_)
+                | DiscardOp::RemoveSubmodule(_)
+                | DiscardOp::DeinitSubmodules
                 | DiscardOp::Checkout { .. }
                 | DiscardOp::Reset(
                     Reset::Everything | Reset::Unstaged | Reset::Untracked | Reset::Staged,

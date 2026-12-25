@@ -773,6 +773,10 @@ impl App {
         let Some(submodule) = self.submodules.selected() else {
             return vec![];
         };
+        if !submodule.checked_out {
+            let name = &submodule.name;
+            return self.refuse(format!("{name} isn't checked out. Update it first"));
+        }
         self.leave(Leaving::Open(Opening {
             path: submodule.path.clone(),
             going: Going::Into,
