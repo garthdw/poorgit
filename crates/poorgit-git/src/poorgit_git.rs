@@ -152,8 +152,8 @@ pub mod test_support {
         key: &str,
         build: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<tempfile::TempDir> {
-        static SEEDS: Mutex<Option<HashMap<String, Arc<Mutex<Option<PathBuf>>>>>> =
-            Mutex::new(None);
+        type SeedSlot = Arc<Mutex<Option<PathBuf>>>;
+        static SEEDS: Mutex<Option<HashMap<String, SeedSlot>>> = Mutex::new(None);
         let entry = {
             let mut seeds = SEEDS.lock().unwrap_or_else(PoisonError::into_inner);
             seeds
