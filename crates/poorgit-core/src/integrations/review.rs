@@ -354,9 +354,10 @@ impl Review {
     }
 
     /// Takes the files that conflict in merging `tips`, or none if they couldn't be found, unless
-    /// others are wanted by now.
-    pub fn conflicts_loaded(&mut self, tips: &Commits, files: Option<BTreeSet<BString>>) {
-        if self.tips() == *tips {
+    /// others are wanted by now, and says whether it did.
+    pub fn conflicts_loaded(&mut self, tips: &Commits, files: Option<BTreeSet<BString>>) -> bool {
+        let is_wanted = self.tips() == *tips;
+        if is_wanted {
             self.conflicts = match files {
                 Some(files) => ConflictsState::Ready {
                     tips: tips.clone(),
@@ -365,6 +366,7 @@ impl Review {
                 None => ConflictsState::Pending(tips.clone()),
             };
         }
+        is_wanted
     }
 
     /// The files that conflict, once they are found.

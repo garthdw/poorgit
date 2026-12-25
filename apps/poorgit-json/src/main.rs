@@ -16,7 +16,7 @@ use protocol::{Command, Event, Initialize, Initialized, VERSION};
 
 enum Received {
     Line(String),
-    Event(BridgeEvent),
+    Event(Box<BridgeEvent>),
     /// The frontend has gone.
     Closed,
 }
@@ -31,7 +31,7 @@ fn main() -> Result<()> {
     for received in received {
         let message = match received {
             Received::Line(line) => receive(&line, &mut bridge, &sender),
-            Received::Event(event) => Event::from_bridge(event).map(|event| json!(event)),
+            Received::Event(event) => Event::from_bridge(*event).map(|event| json!(event)),
             Received::Closed => break,
         };
         if let Some(message) = message {
@@ -121,7 +121,7 @@ fn open(options: &Initialize, sender: Sender<Received>) -> Result<Bridge> {
         Path::new(&options.repository),
         bridge_options,
         move |event| {
-            if sender.send(Received::Event(event)).is_err() {
+            if sender.send(Received::Event(Box::new(event))).is_err() {
                 // It is on its way out.
             }
         },

@@ -283,7 +283,7 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     })?;
     assert_eq!(
         counted,
-        json!({ "of": of, "isOrdered": false, "files": [
+        json!({ "of": of, "isOrdered": false, "conflictingPaths": [], "files": [
             {
                 "path": "a", "displayPath": "a", "previousPath": null, "status": "A",
                 "lineCounts": { "added": 1, "deleted": 0 }, "viewed": "unviewed"
@@ -487,6 +487,36 @@ fn shows_only_the_changes_since_a_commit() -> Result<()> {
     server.notify("showChangesSince", show(Value::Null))?;
     assert_eq!(server.event("pullRequestReady")?["since"], Value::Null);
     assert_eq!(paths(&server.event("commitFilesLoaded")?), ["a", "file"]);
+    Ok(())
+}
+
+#[test]
+fn names_the_files_that_conflict() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    git(&repository, &["checkout", "-q", "-b", "base", "HEAD~1"])?;
+    std::fs::write(repository.join("file"), "one\nzwei\nthree\n")?;
+    git(&repository, &["commit", "-qam", "Moved on"])?;
+    let tip = git(&repository, &["rev-parse", "HEAD"])?;
+    let conflicting = format!(
+        r#""mergeable":"CONFLICTING","baseRef":{{"target":{{"oid":"{}"}}}}"#,
+        tip.trim()
+    );
+    let gh = std::fs::read_to_string(dir.path().join("gh"))?;
+    let gh = gh.replace(r#""mergeable":"MERGEABLE""#, &conflicting);
+    write_executable(&dir.path().join("gh"), &gh)?;
+
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    server.notify("loadPullRequests", Value::Null)?;
+    let listed = server.event("pullRequestsLoaded")?;
+    assert_eq!(listed["pullRequests"][0]["hasConflicts"], true);
+    server.notify("openPullRequest", json!({ "id": "PR" }))?;
+    let conflicting = server.wait_for(|method, params| {
+        let paths = &params["conflictingPaths"];
+        (method == "commitFilesLoaded" && *paths != json!([])).then(|| paths.clone())
+    })?;
+    assert_eq!(conflicting, json!(["file"]));
     Ok(())
 }
 

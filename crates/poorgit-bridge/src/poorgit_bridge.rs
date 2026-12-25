@@ -5,7 +5,7 @@
 
 mod review;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
@@ -13,7 +13,7 @@ use anyhow::{Context as _, Result};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
-use poorgit_core::reviews::Commits;
+use poorgit_core::reviews::{Commits, Loaded, Rechecks, TIME_TO_RECHECK};
 use poorgit_core::{
     AgentCommand, AgentEvent, BranchFailure, BranchOp, Change, Command, CommitLayout, CommitOp,
     CountedDiff, CountedLines, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes,
@@ -167,6 +167,9 @@ pub struct CommitFileRows {
     pub file_count: u32,
     /// The generated ones, collapsed directories' included, as `ReviewThread::path` has them.
     pub generated_paths: Vec<String>,
+    /// Those of all that conflict in a pull request, once they are found, as
+    /// `ReviewThread::path` has them.
+    pub conflicting_paths: Vec<String>,
     pub rows: Vec<CommitFileRow>,
 }
 
@@ -532,7 +535,9 @@ pub enum BridgeEvent {
         branch: String,
         comparison: Option<ComparisonRows>,
     },
-    /// The open pull requests, the last updated first, or why there are none to list.
+    /// The open pull requests, the last updated first, or why there are none to list. It comes
+    /// again by itself while the hosting service has yet to say which conflict, and once one is
+    /// changed over the bridge. One that is open is loaded again if its commits changed.
     PullRequestsLoaded {
         pull_requests: Vec<PullRequestRow>,
         problem: Option<String>,
@@ -622,6 +627,7 @@ struct BridgeState {
     /// The open pull requests listed last, and the remote they go into.
     pull_requests: Vec<Reviewable>,
     pull_requests_remote: String,
+    rechecks: Rechecks,
     agents: Agents,
     /// Who the comment being written is for.
     writing_to: Option<Agent>,
@@ -652,9 +658,41 @@ impl BridgeState {
             forges,
             pull_requests: Vec::new(),
             pull_requests_remote: String::new(),
+            rechecks: Rechecks::default(),
             agents: Agents::default(),
             writing_to: None,
         }
+    }
+
+    fn pull_requests_loaded(&mut self, loaded: Loaded) -> Answer {
+        let mut answer = Answer::from(BridgeEvent::PullRequestsLoaded {
+            pull_requests: project_pull_requests(&loaded),
+            problem: None,
+        });
+        self.pull_requests = loaded.pull_requests;
+        self.pull_requests_remote = loaded.remote;
+        answer.rechecks = self.rechecks.start(&self.pull_requests);
+        for pull_request in self.pull_requests.clone() {
+            let id = pull_request.id.clone();
+            let of = ChangesOf::PullRequest { id: id.clone() };
+            let remote = self.pull_requests_remote.clone();
+            let Some(review) = self.review_mut(&of) else {
+                continue;
+            };
+            let commits = review.commits.clone();
+            let conflicting = review.conflicting_files().cloned();
+            review.reopen(pull_request, remote);
+            if review.commits != commits {
+                answer.commands.extend(self.load_pull_request(id));
+                continue;
+            }
+            let load_conflicts = review.load_conflicts();
+            answer.commands.extend(load_conflicts);
+            if review.conflicting_files() != conflicting.as_ref() {
+                answer.events.extend(self.commit_files_loaded(&of));
+            }
+        }
+        answer
     }
 
     fn open_pull_request(&mut self, id: String) -> Result<Vec<Command>, String> {
@@ -663,19 +701,30 @@ impl BridgeState {
             .ok_or("The pull request is no longer among the open ones")?
             .clone();
         let remote = self.pull_requests_remote.clone();
-        let open = self.open.entry(ChangesOf::PullRequest { id }).or_default();
-        if let Some(review) = &mut open.review {
-            review.reopen(pull_request.clone(), remote.clone());
+        let of = ChangesOf::PullRequest { id: id.clone() };
+        let open = self.open.entry(of).or_default();
+        match &mut open.review {
+            Some(review) => {
+                review.reopen(pull_request, remote);
+                review.retry_commits();
+            }
+            None => open.review = Some(Review::new(pull_request, remote)),
         }
-        let review = (open.review).get_or_insert_with(|| Review::new(pull_request.clone(), remote));
+        Ok(self.load_pull_request(id))
+    }
+
+    /// Loads the files, threads and viewed marks of pull request `id`, which is open.
+    fn load_pull_request(&mut self, id: String) -> Vec<Command> {
+        let Some(review) = self.review_mut(&ChangesOf::PullRequest { id }) else {
+            return Vec::new();
+        };
         let load = [
-            Command::Review(ReviewCommand::FetchReviewCommits {
-                commits: review.commits.clone(),
-                base_tip: None,
-            }),
-            Command::Review(ReviewCommand::LoadReviewThreads(Box::new(pull_request))),
+            review.fetch_commits(),
+            Command::Review(ReviewCommand::LoadReviewThreads(Box::new(
+                review.pull_request.clone(),
+            ))),
         ];
-        Ok(load.into_iter().chain(review.load_viewed()).collect())
+        load.into_iter().chain(review.load_viewed()).collect()
     }
 
     fn review(&self, id: String) -> Result<&Review, String> {
@@ -1014,6 +1063,28 @@ impl BridgeState {
         let mut answer = Answer::default();
         for of in fetched_of {
             answer.extend(self.changes_ready(&of));
+            let conflicts = self.review_mut(&of).and_then(Review::load_conflicts);
+            answer.commands.extend(conflicts);
+        }
+        answer
+    }
+
+    fn review_conflicts_loaded(
+        &mut self,
+        tips: &Commits,
+        files: Result<BTreeSet<BString>, String>,
+    ) -> Answer {
+        let (files, failure) = match files {
+            Ok(files) => (Some(files), None),
+            Err(message) => (None, Some(BridgeEvent::Failed { of: None, message })),
+        };
+        let mut answer = Answer::new(failure, None);
+        for (of, open) in &mut self.open {
+            let review = open.review.as_mut();
+            if review.is_some_and(|review| review.conflicts_loaded(tips, files.clone())) {
+                let files = project_commit_files(of, open);
+                (answer.events).extend(files.map(|files| BridgeEvent::CommitFilesLoaded { files }));
+            }
         }
         answer
     }
@@ -1269,8 +1340,13 @@ impl Bridge {
         let session = {
             let _guard = runtime.enter();
             let answering = Arc::clone(&answering);
+            let timers = runtime.handle().clone();
             Session::open(repo, settings, FetchTimes::default(), move |event| {
-                let Answer { events, commands } = answer_event(event, &event_state);
+                let Answer {
+                    events,
+                    commands,
+                    rechecks,
+                } = answer_event(event, &event_state);
                 for event in events {
                     event_listener(event);
                 }
@@ -1278,6 +1354,15 @@ impl Bridge {
                     for command in commands {
                         session.send(command);
                     }
+                }
+                if rechecks {
+                    let answering = Arc::clone(&answering);
+                    timers.spawn(async move {
+                        tokio::time::sleep(TIME_TO_RECHECK).await;
+                        if let Some(session) = answering.get().and_then(Weak::upgrade) {
+                            session.send(Command::Review(ReviewCommand::LoadReviews));
+                        }
+                    });
                 }
             })
         };
@@ -1411,9 +1496,11 @@ impl Bridge {
                 };
                 self.tell(Answer::new(files, None));
             }
-            BridgeCommand::LoadPullRequests => self
-                .session
-                .send(Command::Review(ReviewCommand::LoadReviews)),
+            BridgeCommand::LoadPullRequests => {
+                lock(&self.state).rechecks.renew();
+                self.session
+                    .send(Command::Review(ReviewCommand::LoadReviews));
+            }
             BridgeCommand::AnswerCredential { answer } => {
                 self.session.send(Command::AnswerCredential(answer));
             }
@@ -1668,6 +1755,8 @@ fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
 struct Answer {
     events: Vec<BridgeEvent>,
     commands: Vec<Command>,
+    /// Whether to load the pull requests again after `TIME_TO_RECHECK`.
+    rechecks: bool,
 }
 
 impl Answer {
@@ -1678,12 +1767,14 @@ impl Answer {
         Self {
             events: events.into_iter().collect(),
             commands: commands.into_iter().collect(),
+            rechecks: false,
         }
     }
 
     fn extend(&mut self, other: Self) {
         self.events.extend(other.events);
         self.commands.extend(other.commands);
+        self.rechecks |= other.rechecks;
     }
 }
 
@@ -1724,15 +1815,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
         Event::TerminalRequested(_) => Command::TerminalFinished(Err(NO_TERMINAL.into())).into(),
         Event::Review(ReviewEvent::ReviewsLoaded(loaded)) => match loaded {
-            Ok(Fetched::Found(loaded)) => {
-                let pull_requests = project_pull_requests(&loaded);
-                guard.pull_requests = loaded.pull_requests;
-                guard.pull_requests_remote = loaded.remote;
-                Answer::from(BridgeEvent::PullRequestsLoaded {
-                    pull_requests,
-                    problem: None,
-                })
-            }
+            Ok(Fetched::Found(loaded)) => guard.pull_requests_loaded(loaded),
             Ok(Fetched::AskBase(remotes)) => Answer::from(BridgeEvent::BaseRemoteNeeded {
                 remotes: remotes.into_iter().map(|remote| remote.name).collect(),
             }),
@@ -1748,6 +1831,9 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::GithubBaseRemoteSet(Ok(())) => Command::Review(ReviewCommand::LoadReviews).into(),
         Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
             guard.review_commits_fetched(&commits, &fetched)
+        }
+        Event::Review(ReviewEvent::ReviewConflictsLoaded { tips, files }) => {
+            guard.review_conflicts_loaded(&tips, files)
         }
         Event::Review(ReviewEvent::ReviewStartFound {
             id,
@@ -2283,6 +2369,10 @@ fn project_commit_files(of: &ChangesOf, open: &OpenChanges) -> Option<CommitFile
         generated_paths: (tree.files().iter())
             .filter(|file| file.is_generated)
             .map(|file| file.path.to_str_lossy().into_owned())
+            .collect(),
+        conflicting_paths: (review.and_then(Review::conflicting_files).into_iter())
+            .flatten()
+            .map(|path| path.to_str_lossy().into_owned())
             .collect(),
         rows,
     })

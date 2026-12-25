@@ -726,13 +726,9 @@ final class PoorgitModel {
         pullRequestsProblem = problem
         guard problem == nil else { return }
         pullRequests = loaded
-        guard let detail = pullRequestDetail,
-              let now = loaded.first(where: { $0.id == detail.pullRequest.id })
+        guard let now = loaded.first(where: { $0.id == pullRequestDetail?.pullRequest.id })
         else { return }
         pullRequestDetail?.pullRequest = now
-        if now.head != detail.pullRequest.head {
-            session?.send(command: .openPullRequest(id: now.id))
-        }
     }
 
     private func applyReady(id: String, head: String, mergeBase: String) {

@@ -348,6 +348,7 @@ pub struct FfiCommitFiles {
     pub is_ordered: bool,
     pub file_count: u32,
     pub generated_paths: Vec<String>,
+    pub conflicting_paths: Vec<String>,
     pub rows: Vec<FfiCommitFileRow>,
 }
 

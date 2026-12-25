@@ -274,6 +274,8 @@ pub enum Event {
         of: ChangesOf,
         is_ordered: bool,
         files: Vec<ChangedFile>,
+        /// The `ChangedFile::display_path` of each that conflicts, those of files not shown included.
+        conflicting_paths: Vec<String>,
     },
     ThreadsLoaded {
         pull_request: String,
@@ -350,6 +352,7 @@ impl Event {
             BridgeEvent::CommitFilesLoaded { files } => Self::CommitFilesLoaded {
                 of: files.of.into(),
                 is_ordered: files.is_ordered,
+                conflicting_paths: files.conflicting_paths,
                 files: files.rows.into_iter().map(Into::into).collect(),
             },
             BridgeEvent::ThreadsLoaded {
