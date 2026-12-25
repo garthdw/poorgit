@@ -69,10 +69,69 @@ pub enum LeftWorktrees {
     },
 }
 
+/// A branch operation that checks out a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckoutOp {
+    Checkout(String),
+    /// Checks out a local branch, discarding every change to tracked files.
+    ForceCheckout(String),
+    /// Checks out what was checked out before.
+    CheckoutPrevious,
+    /// Checks out a remote-tracking branch, such as `origin/main`, as a new local branch
+    /// tracking it.
+    CheckoutRemote(String),
+    Create {
+        name: String,
+        base: Option<String>,
+    },
+}
+
+impl CheckoutOp {
+    pub fn as_branch_op(&self) -> BranchOp {
+        match self {
+            Self::Checkout(name) => BranchOp::Checkout(name.clone()),
+            Self::ForceCheckout(name) => BranchOp::ForceCheckout(name.clone()),
+            Self::CheckoutPrevious => BranchOp::CheckoutPrevious,
+            Self::CheckoutRemote(name) => BranchOp::CheckoutRemote(name.clone()),
+            Self::Create { name, base } => BranchOp::Create {
+                name: name.clone(),
+                base: base.clone(),
+            },
+        }
+    }
+}
+
+impl From<CheckoutOp> for BranchOp {
+    fn from(op: CheckoutOp) -> Self {
+        match op {
+            CheckoutOp::Checkout(name) => Self::Checkout(name),
+            CheckoutOp::ForceCheckout(name) => Self::ForceCheckout(name),
+            CheckoutOp::CheckoutPrevious => Self::CheckoutPrevious,
+            CheckoutOp::CheckoutRemote(name) => Self::CheckoutRemote(name),
+            CheckoutOp::Create { name, base } => Self::Create { name, base },
+        }
+    }
+}
+
+impl TryFrom<BranchOp> for CheckoutOp {
+    type Error = BranchOp;
+
+    fn try_from(op: BranchOp) -> Result<Self, Self::Error> {
+        match op {
+            BranchOp::Checkout(name) => Ok(Self::Checkout(name)),
+            BranchOp::ForceCheckout(name) => Ok(Self::ForceCheckout(name)),
+            BranchOp::CheckoutPrevious => Ok(Self::CheckoutPrevious),
+            BranchOp::CheckoutRemote(name) => Ok(Self::CheckoutRemote(name)),
+            BranchOp::Create { name, base } => Ok(Self::Create { name, base }),
+            other => Err(other),
+        }
+    }
+}
+
 /// A checkout as the questions about it were answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {
-    pub op: BranchOp,
+    pub op: CheckoutOp,
     /// Whether the changes to tracked files are stashed around it, as lazygit's `CheckoutRef` once
     /// asked.
     pub stashes: bool,
@@ -134,16 +193,16 @@ impl From<anyhow::Error> for BranchFailure {
 /// unless that would lose more than is `accepted`.
 pub fn check_out(
     repo: &Repo,
-    op: &BranchOp,
+    op: &CheckoutOp,
     stashes: bool,
     accepted: Vec<DiscardLoss>,
 ) -> Result<(), BranchFailure> {
     let target = match op {
-        BranchOp::Checkout(name)
-        | BranchOp::ForceCheckout(name)
-        | BranchOp::CheckoutRemote(name)
-        | BranchOp::Create { name, .. } => name,
-        _ => "the previous branch",
+        CheckoutOp::Checkout(name)
+        | CheckoutOp::ForceCheckout(name)
+        | CheckoutOp::CheckoutRemote(name)
+        | CheckoutOp::Create { name, .. } => name,
+        CheckoutOp::CheckoutPrevious => "the previous branch",
     };
     let result = if stashes {
         // lazygit's `AutoStashForCheckout`.
@@ -164,7 +223,11 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
         | BranchOp::CheckoutPrevious
         | BranchOp::CheckoutRemote(_)
         | BranchOp::Create { .. } => {
-            checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
+            if let Ok(op) = CheckoutOp::try_from(op.clone()) {
+                checkout(repo, &op, &[]).map_err(|error| branch_failure(error, Vec::new()))
+            } else {
+                unreachable!("matched only checkout variants")
+            }
         }
         BranchOp::Rename { from, to } => Ok(repo.rename_branch(from, to)?),
         BranchOp::SetUpstream { branch, upstream } => {
@@ -175,15 +238,14 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
     }
 }
 
-/// Checks out as `op` says, if it is a checkout, unless that would lose more than is `accepted`.
-fn checkout(repo: &Repo, op: &BranchOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
+/// Checks out as `op` says, unless that would lose more than is `accepted`.
+fn checkout(repo: &Repo, op: &CheckoutOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
     match op {
-        BranchOp::Checkout(name) => repo.checkout(name, accepted),
-        BranchOp::ForceCheckout(name) => repo.force_checkout(name, accepted),
-        BranchOp::CheckoutPrevious => repo.checkout_previous(accepted),
-        BranchOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
-        BranchOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),
-        _ => anyhow::bail!("{op:?} isn't a checkout"),
+        CheckoutOp::Checkout(name) => repo.checkout(name, accepted),
+        CheckoutOp::ForceCheckout(name) => repo.force_checkout(name, accepted),
+        CheckoutOp::CheckoutPrevious => repo.checkout_previous(accepted),
+        CheckoutOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
+        CheckoutOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),
     }
 }
 

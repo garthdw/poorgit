@@ -117,9 +117,8 @@ impl Workflow {
     pub(crate) fn saw(&mut self, event: &Event) {
         if let Event::Discarded {
             op: DiscardOp::Files { discards, .. },
-            result: Ok(losses),
+            result: Ok(()),
         } = event
-            && losses.is_empty()
         {
             self.discarded_all = *discards == Discards::All;
         }
@@ -444,7 +443,7 @@ mod tests {
                 files: file_a(b"A "),
                 directories: Vec::new(),
             },
-            result: Ok(Vec::new()),
+            result: Ok(()),
         });
         assert!(
             workflow

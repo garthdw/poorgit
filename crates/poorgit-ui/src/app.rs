@@ -1687,14 +1687,14 @@ impl App {
         self.remotes.set(snapshot.remotes, branches_height);
         self.pushes_to_current = snapshot.pushes_to_current;
         self.updates_refs = snapshot.updates_refs;
+        self.operation = snapshot.stop.as_ref().map(|stop| stop.operation);
+        self.stop = snapshot.stop;
+        self.rebased_branch = snapshot.rebased_branch;
+        self.aborted_merge = snapshot.aborted_merge;
         let stash = snapshot.stash.into_iter().map(StashEntry).collect();
         self.stash.set(stash, stash_height);
         self.reflog.set(snapshot.reflog, commits_height);
         self.tags.set(snapshot.tags, branches_height);
-        self.operation = snapshot.operation;
-        self.stop = snapshot.stop;
-        self.rebased_branch = snapshot.rebased_branch;
-        self.aborted_merge = snapshot.aborted_merge;
         self.worktrees.set(snapshot.worktrees, files_height);
         self.submodules.set(snapshot.submodules, files_height);
         let commits = &self.all_commits().listed.items;

@@ -1194,7 +1194,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         }
         Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
         Confirmed::Checkout(Checkout {
-            op: BranchOp::ForceCheckout(_),
+            op: poorgit_core::CheckoutOp::ForceCheckout(_),
             ..
         }) => (
             "Force checkout branch",
@@ -1333,7 +1333,9 @@ mod tests {
         app.confirm("Undo", "Undo?", checkout());
         app.update(asked(Event::StashDone {
             op: StashOp::Apply("hash".into()),
-            result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
+            result: Err(poorgit_core::LossFailure::Losing(vec![
+                DiscardLoss::Ignored(vec!["ignored".into()]),
+            ])),
         }));
         app.head = Some(Head::Branch("other".into()));
         assert_eq!(
@@ -1353,7 +1355,9 @@ mod tests {
         app.alert("something else".into());
         let losing = Event::StashDone {
             op: StashOp::Apply("hash".into()),
-            result: Ok(vec![DiscardLoss::Ignored(vec!["ignored".into()])]),
+            result: Err(poorgit_core::LossFailure::Losing(vec![
+                DiscardLoss::Ignored(vec!["ignored".into()]),
+            ])),
         };
         assert_eq!(app.update(asked(losing)), [Effect::GiveTimeToRead(1)]);
         app.update(Message::PopupRead(1));

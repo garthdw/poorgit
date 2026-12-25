@@ -174,23 +174,27 @@ impl App {
                 ));
             }
             (Err(BranchFailure::Losing(accepted)), op) => {
-                self.confirm_losing(Confirmed::Checkout(Checkout {
-                    op,
-                    stashes: false,
-                    accepted,
-                }));
+                if let Ok(op) = poorgit_core::CheckoutOp::try_from(op) {
+                    self.confirm_losing(Confirmed::Checkout(Checkout {
+                        op,
+                        stashes: false,
+                        accepted,
+                    }));
+                }
             }
             (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                self.open(Popup::confirm(
-                    "Autostash?",
-                    "You must stash and pop your changes to bring them across. \
-                     Do this automatically?",
-                    Confirmed::Checkout(Checkout {
-                        op,
-                        stashes: true,
-                        accepted,
-                    }),
-                ));
+                if let Ok(op) = poorgit_core::CheckoutOp::try_from(op) {
+                    self.open(Popup::confirm(
+                        "Autostash?",
+                        "You must stash and pop your changes to bring them across. \
+                         Do this automatically?",
+                        Confirmed::Checkout(Checkout {
+                            op,
+                            stashes: true,
+                            accepted,
+                        }),
+                    ));
+                }
             }
             (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
             (Err(BranchFailure::Failed(error)), _) => {
@@ -1850,7 +1854,7 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>").last(),
             Some(&Effect::Core(Command::Change(Change::Checkout(Checkout {
-                op: force,
+                op: poorgit_core::CheckoutOp::try_from(force).expect("checkout"),
                 stashes: false,
                 accepted: losses,
             }))))
@@ -3758,7 +3762,7 @@ mod tests {
         ));
         let answered = |stashes| {
             Effect::Core(Command::Change(Change::Checkout(Checkout {
-                op: checkout.clone(),
+                op: poorgit_core::CheckoutOp::try_from(checkout.clone()).expect("checkout"),
                 stashes,
                 accepted: accepted.clone(),
             })))
@@ -4306,7 +4310,7 @@ mod tests {
         };
         app.update(Message::Core(Event::Discarded {
             op: op.clone(),
-            result: Ok(Vec::new()),
+            result: Ok(()),
         }));
         assert_eq!(app.commits.listed.list.selected, 0);
         assert_eq!(shown_status(&app), None);
@@ -4332,11 +4336,11 @@ mod tests {
         assert_eq!(key(&mut app, "x"), [discard(op.clone())]);
         app.update(Message::Core(Event::Discarded {
             op,
-            result: Ok(vec![
+            result: Err(poorgit_core::LossFailure::Losing(vec![
                 DiscardLoss::Operation(Operation::Merge),
                 DiscardLoss::Uncommitted(vec!["file".into()]),
                 DiscardLoss::Untracked(vec!["new".into(), "other".into()]),
-            ]),
+            ])),
         }));
         let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
             panic!("no question");

@@ -53,7 +53,8 @@ async fn changes_nothing_planned_on_a_head_that_moved() -> Result<()> {
                 result: Err(error), ..
             }
             | Event::Discarded {
-                result: Err(error), ..
+                result: Err(LossFailure::Failed(error)),
+                ..
             } => error,
             event => anyhow::bail!("{event:?} rather than a failure to {action}"),
         };
@@ -589,7 +590,7 @@ async fn aborts_a_squash_merge_whose_changes_are_all_discarded() -> Result<()> {
         Event::Rebased { result: Ok(()), .. }
     ));
     let snapshot = refreshed(&mut events).await?;
-    assert_eq!(snapshot.operation, Some(Operation::SquashMerge));
+    assert_eq!(snapshot.operation(), Some(Operation::SquashMerge));
 
     session.send(Command::Change(Change::Discard {
         op: DiscardOp::Files {
@@ -616,6 +617,6 @@ async fn aborts_a_squash_merge_whose_changes_are_all_discarded() -> Result<()> {
             result: Ok(()),
         }
     ));
-    assert_eq!(refreshed(&mut events).await?.operation, None);
+    assert_eq!(refreshed(&mut events).await?.operation(), None);
     Ok(())
 }

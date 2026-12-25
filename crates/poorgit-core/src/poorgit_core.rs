@@ -26,7 +26,8 @@ use session::{background_fetch, queue, workflow};
 pub use background_fetch::FetchTimes;
 pub use bisect::BisectOp;
 pub use branches::{
-    BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
+    BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CheckoutOp, CommitsOf,
+    LeftWorktrees,
 };
 pub use commits::CommitOp;
 pub use copying::TextToCopy;
@@ -47,7 +48,7 @@ pub use rules::CommitRules;
 pub use session::Session;
 pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};
-pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
+pub use staging::{DiscardOp, EntityStaging, LossFailure, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};
 pub use submodules::SubmoduleOp;
 pub use sync::{RemoteOp, SyncFailure, SyncOp, TagOp};
@@ -90,9 +91,7 @@ pub struct Snapshot {
     /// `HEAD`'s reflog, newest first.
     pub reflog: Vec<ReflogEntry>,
     pub tags: Vec<Tag>,
-    /// The rebase, merge or the like under way.
-    pub operation: Option<Operation>,
-    /// Where it has stopped.
+    /// Where the rebase, merge or the like under way has stopped.
     pub stop: Option<Stop>,
     /// The branch the rebase under way rebases, which `HEAD` is detached from meanwhile.
     pub rebased_branch: Option<String>,
@@ -102,6 +101,13 @@ pub struct Snapshot {
     pub bisect: Option<Bisect>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
+}
+
+impl Snapshot {
+    /// The rebase, merge or the like under way, derived from `stop`.
+    pub fn operation(&self) -> Option<Operation> {
+        self.stop.as_ref().map(|stop| stop.operation)
+    }
 }
 
 /// Commits read from the repository, with the graph worked out from them as they are read, off
@@ -265,7 +271,6 @@ pub fn read_snapshot(
             stash: repo.reflog("refs/stash")?,
             reflog: repo.reflog("HEAD")?,
             tags: repo.tags()?,
-            operation: stop.as_ref().map(|stop| stop.operation),
             stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,
