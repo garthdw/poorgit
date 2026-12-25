@@ -126,6 +126,27 @@
         }
       ]
     },
+    "languages": [
+      {
+        "id": "poorgit-diff",
+        "aliases": [
+          "poorgit Diff"
+        ],
+        "filenamePatterns": [
+          "**/* (#*)",
+          "**/Files of #*"
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "[poorgit-diff]": {
+        "editor.bracketPairColorization.enabled": false,
+        "editor.guides.bracketPairs": false,
+        "editor.guides.indentation": false,
+        "editor.matchBrackets": "never",
+        "editor.renderWhitespace": "none"
+      }
+    },
     "configuration": {
       "title": "poorgit",
       "properties": {

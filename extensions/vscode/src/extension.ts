@@ -288,7 +288,8 @@ function showPage(scheme: string, name: string, number: number): vscode.Command 
 function showDiff(number: number, file?: string): vscode.Command {
   const uri = vscode.Uri.from({
     scheme: DIFF,
-    // It names the tab. The number after a file keeps VS Code from colouring it as its language.
+    // It names the tab. The number after a file keeps VS Code from colouring it as its language, and
+    // `package.json` tells the language of a diff by it.
     path: file ? `/${file} (#${number})` : `/Files of #${number}`,
     query: file ? `${number}/${file}` : String(number),
   });
