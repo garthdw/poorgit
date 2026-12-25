@@ -409,12 +409,15 @@ fn marks_files_as_viewed_and_sends_the_marks_before_it_stops() -> Result<()> {
     let dir = reviewed()?;
     let mut server = Server::start(dir.path())?;
     server.initialize(&dir.path().join("repository"))?;
-    server.open_pull_request()?;
+    let has_marks = |files: &Value| !files["files"][0]["viewed"].is_null();
+    // The marks may be loaded before the files, and are with them then.
+    if !has_marks(&server.open_pull_request()?) {
+        server.wait_for(|method, params| {
+            (method == "commitFilesLoaded" && has_marks(params)).then_some(())
+        })?;
+    }
     let mark =
         |path: &str| json!({ "pullRequest": "PR", "path": path, "viewed": true, "goesOn": true });
-    server.wait_for(|method, params| {
-        (method == "commitFilesLoaded" && !params["files"][0]["viewed"].is_null()).then_some(())
-    })?;
     server.notify(
         "findNextToView",
         json!({ "pullRequest": "PR", "after": "a" }),
