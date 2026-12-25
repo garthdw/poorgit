@@ -11,15 +11,36 @@ use serde::de::DeserializeOwned;
 use crate::HostedRepo;
 use crate::github::{self, Gh, Login, NODE_FIELDS};
 use crate::pull_request::{
-    AutoMerge, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer, MergedBase, Place,
-    Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack, StackEntry, StackLink,
-    StackMember, Thread, Threads, Verdict, ViewedState,
+    AutoMerge, BuildsOn, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer,
+    MergedBase, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack,
+    StackEntry, StackLink, StackMember, State, Thread, Threads, Verdict, ViewedState,
 };
 
 /// How many files to mark in one request, for it to be done well within `Gh::timeout`.
 const MARKED_AT_ONCE: usize = 20;
 /// GitHub says that a stack may take a few minutes.
 const TIME_TO_MERGE: Duration = Duration::from_mins(5);
+/// The fields of a `Node` that only a GitHub with stacks has.
+const STACK_FIELDS: &str = "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
+          pullRequest { number }
+        }
+        stack { number baseRefName size } stackEntry { position }";
+/// The fields of a `BaseRef`.
+const BASE_REF_FIELDS: &str = "target { oid }
+      associatedPullRequests(
+        first: 1, states: MERGED, orderBy: {field: CREATED_AT, direction: DESC}
+      ) { nodes { number baseRefName headRefOid } }";
+
+/// The fields of a `Node`.
+fn node_fields(stack_fields: &str) -> String {
+    format!(
+        "{NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
+        baseRef {{ target {{ oid }} }}
+        autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
+        author {{ login }}
+        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}"
+    )
+}
 
 #[derive(Deserialize)]
 struct Found {
@@ -63,6 +84,74 @@ struct Node {
     stack_entry: Option<Position>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+}
+
+impl Node {
+    /// It as a pull request into `repo`, but for the one it is based on.
+    fn into_reviewable(self, repo: &HostedRepo) -> Reviewable {
+        Reviewable {
+            repo: repo.clone(),
+            id: self.id,
+            summary: self.pull_request.into(),
+            author: login(self.author),
+            body: self.body,
+            base_ref_name: self.base_ref_name,
+            based_on: None,
+            stack: self
+                .stack
+                .zip(self.stack_entry)
+                .map(|(stack, own)| StackEntry {
+                    number: stack.number,
+                    base: stack.base_ref_name,
+                    position: own.position,
+                    size: stack.size,
+                }),
+            base_tip: self
+                .base_ref
+                .map_or_else(|| self.base_ref_oid.clone(), |base| base.target.oid),
+            base: self.base_ref_oid,
+            head: self.head_ref_oid,
+            conflicts: match self.mergeable {
+                MergeableState::Conflicting => Some(true),
+                MergeableState::Mergeable => Some(false),
+                MergeableState::Unknown => None,
+            },
+            auto_merge: self.auto_merge_request.is_some()
+                || self.stack_auto_merge_request.is_some(),
+            pending: self
+                .reviews
+                .nodes
+                .first()
+                .map_or(0, |review| review.comments.total_count),
+        }
+    }
+}
+
+/// The branch that a pull request goes into, and the pull request merged from it last.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BaseRef {
+    target: Target,
+    associated_pull_requests: Nodes<MergedFrom>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MergedFrom {
+    number: u64,
+    base_ref_name: String,
+    head_ref_oid: String,
+}
+
+impl BaseRef {
+    /// The merged pull request that it was the branch of, if it is as it was then.
+    fn merged(self) -> Option<MergedBase> {
+        let merged = self.associated_pull_requests.nodes.into_iter().next()?;
+        (merged.head_ref_oid == self.target.oid).then_some(MergedBase {
+            number: merged.number,
+            into: merged.base_ref_name,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -367,22 +456,16 @@ impl Gh {
     pub(super) fn reviewable(&self, repo: &HostedRepo) -> Result<Vec<Reviewable>> {
         let found: Found = self.graphql_of_stacks(
             &repo.web_domain,
-            "stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
-          pullRequest { number }
-        }
-        stack { number baseRefName size } stackEntry { position }",
+            STACK_FIELDS,
             |stack_fields| {
+                let fields = node_fields(stack_fields);
                 format!(
                     "query($owner: String!, $repo: String!) {{
   repository(owner: $owner, name: $repo) {{
     defaultBranchRef {{ name }}
     pullRequests(first: 50, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
       nodes {{
-        {NODE_FIELDS} id body baseRefName baseRefOid headRefOid mergeable
-        baseRef {{ target {{ oid }} }}
-        autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
-        author {{ login }}
-        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
+        {fields}
       }}
     }}
   }}
@@ -393,43 +476,7 @@ impl Gh {
         )?;
         let default_branch = found.repository.default_branch_ref.map(|it| it.name);
         let nodes = found.repository.pull_requests.nodes.into_iter();
-        let mut pull_requests: Vec<_> = nodes
-            .map(|node| Reviewable {
-                repo: repo.clone(),
-                id: node.id,
-                summary: node.pull_request.into(),
-                author: login(node.author),
-                body: node.body,
-                base_ref_name: node.base_ref_name,
-                based_on: None,
-                stack: node
-                    .stack
-                    .zip(node.stack_entry)
-                    .map(|(stack, own)| StackEntry {
-                        number: stack.number,
-                        base: stack.base_ref_name,
-                        position: own.position,
-                        size: stack.size,
-                    }),
-                base_tip: node
-                    .base_ref
-                    .map_or_else(|| node.base_ref_oid.clone(), |base| base.target.oid),
-                base: node.base_ref_oid,
-                head: node.head_ref_oid,
-                conflicts: match node.mergeable {
-                    MergeableState::Conflicting => Some(true),
-                    MergeableState::Mergeable => Some(false),
-                    MergeableState::Unknown => None,
-                },
-                auto_merge: node.auto_merge_request.is_some()
-                    || node.stack_auto_merge_request.is_some(),
-                pending: node
-                    .reviews
-                    .nodes
-                    .first()
-                    .map_or(0, |review| review.comments.total_count),
-            })
-            .collect();
+        let mut pull_requests: Vec<_> = nodes.map(|node| node.into_reviewable(repo)).collect();
         let branches: HashMap<_, _> = pull_requests
             .iter()
             .filter(|it| !it.is_from_fork())
@@ -446,6 +493,76 @@ impl Gh {
             }
         }
         Ok(pull_requests)
+    }
+
+    /// What `pull_request` builds on now, however long ago that was updated.
+    pub(super) fn builds_on(&self, pull_request: &Reviewable) -> Result<BuildsOn> {
+        #[derive(Deserialize)]
+        struct Data {
+            node: Asked,
+        }
+        #[derive(Deserialize)]
+        struct Asked {
+            #[serde(flatten)]
+            node: Node,
+            base: Option<Base>,
+            repository: Defaults,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            #[serde(flatten)]
+            branch: BaseRef,
+            open: Nodes<Node>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Defaults {
+            default_branch_ref: Option<Branch>,
+        }
+        let repo = &pull_request.repo;
+        let Data { node: asked } = self.graphql_of_stacks(
+            &repo.web_domain,
+            STACK_FIELDS,
+            |stack_fields| {
+                let fields = node_fields(stack_fields);
+                format!(
+                    "query($id: ID!) {{
+  node(id: $id) {{ ... on PullRequest {{
+    {fields}
+    repository {{ defaultBranchRef {{ name }} }}
+    base: baseRef {{
+      {BASE_REF_FIELDS}
+      open: associatedPullRequests(first: 10, states: OPEN) {{ nodes {{ {fields} }} }}
+    }}
+  }} }}
+}}"
+                )
+            },
+            &[("id", &pull_request.id)],
+        )?;
+        let pull_request = asked.node.into_reviewable(repo);
+        let number = pull_request.summary.number;
+        match pull_request.summary.state {
+            State::Open | State::Draft => {}
+            State::Merged => bail!("#{number} is already merged"),
+            State::Closed => bail!("#{number} is closed"),
+        }
+        let default_branch = asked.repository.default_branch_ref.map(|it| it.name);
+        // One that brings the default branch into a release isn't what the others wait for.
+        let base =
+            (asked.base).filter(|_| Some(&pull_request.base_ref_name) != default_branch.as_ref());
+        let (open, merged) = base.map_or_else(Default::default, |base| {
+            let open = (base.open.nodes.into_iter())
+                .map(|node| node.into_reviewable(repo))
+                .filter(|it| !it.is_from_fork())
+                .collect();
+            (open, base.branch.merged())
+        });
+        Ok(BuildsOn {
+            pull_request,
+            open,
+            merged,
+        })
     }
 
     /// The answer to the query that `query` makes with `stack_fields`, which ask about stacks, or
@@ -716,23 +833,6 @@ impl Gh {
         }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
-        struct BaseRef {
-            target: Commit,
-            associated_pull_requests: Nodes<MergedFrom>,
-        }
-        #[derive(Deserialize)]
-        struct Commit {
-            oid: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct MergedFrom {
-            number: u64,
-            base_ref_name: String,
-            head_ref_oid: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
         struct Allowed {
             default_branch_ref: Option<Branch>,
             merge_commit_allowed: bool,
@@ -752,10 +852,7 @@ impl Gh {
   node(id: $id) {{ ... on PullRequest {{
     state isDraft baseRefName headRefOid mergeStateStatus isMergeQueueEnabled isInMergeQueue
     baseRef {{
-      target {{ oid }}
-      associatedPullRequests(
-        first: 1, states: MERGED, orderBy: {{field: CREATED_AT, direction: DESC}}
-      ) {{ nodes {{ number baseRefName headRefOid }} }}
+      {BASE_REF_FIELDS}
     }}
     autoMergeRequest {{ pullRequest {{ number }} }}
     viewerCanEnableAutoMerge viewerCanDisableAutoMerge
@@ -821,13 +918,7 @@ impl Gh {
         let base_merged = node
             .base_ref
             .filter(|_| stack.is_none() && Some(&base) != default_branch.as_ref())
-            .and_then(|branch| {
-                let merged = branch.associated_pull_requests.nodes.into_iter().next()?;
-                (merged.head_ref_oid == branch.target.oid).then_some(MergedBase {
-                    number: merged.number,
-                    into: merged.base_ref_name,
-                })
-            });
+            .and_then(BaseRef::merged);
         let has_queue = node.is_merge_queue_enabled;
         ensure!(
             !node.is_in_merge_queue,
@@ -1380,7 +1471,7 @@ mod tests {
     use super::*;
     use crate::Provider;
     use crate::github::fake_gh;
-    use crate::pull_request::{Checks, PullRequest, StackTop, State, ThreadState};
+    use crate::pull_request::{Checks, PullRequest, StackTop, ThreadState};
 
     #[test]
     fn lists_the_open_pull_requests() -> Result<()> {
@@ -1515,6 +1606,54 @@ JSON"#,
         };
         let stacks: Vec<_> = found.into_iter().filter_map(|it| it.stack).collect();
         assert_eq!(stacks, [entry(2), entry(1)]);
+        Ok(())
+    }
+
+    #[test]
+    fn finds_what_a_pull_request_builds_on_now() -> Result<()> {
+        let node = |number: u64, state: &str, owner: &str, base: &str| {
+            serde_json::json!({
+                "id": "PR", "number": number, "title": "", "headRefName": "head", "state": state,
+                "isDraft": false, "url": "", "headRef": null,
+                "headRepositoryOwner": {"login": owner}, "body": "", "baseRefName": base,
+                "baseRefOid": "", "baseRef": null, "headRefOid": "", "author": null,
+                "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []},
+            })
+        };
+        let builds_on = |state: &str, base: &str, merged_head: &str| {
+            let dir = tempfile::tempdir()?;
+            let mut asked = node(2, state, "me", base);
+            asked["repository"] = serde_json::json!({"defaultBranchRef": {"name": "main"}});
+            asked["base"] = serde_json::json!({
+                "target": {"oid": "tip"},
+                "associatedPullRequests": {"nodes": [
+                    {"number": 7, "baseRefName": "main", "headRefOid": merged_head}
+                ]},
+                "open": {"nodes": [node(1, "OPEN", "me", "main"), node(3, "OPEN", "fork", "main")]},
+            });
+            let answer = serde_json::json!({"data": {"node": asked}});
+            let gh = fake_gh(dir.path(), &format!("cat <<'JSON'\n{answer}\nJSON"))?;
+            let found = gh.builds_on(&reviewed()?)?;
+            let open: Vec<_> = found.open.iter().map(|it| it.summary.number).collect();
+            let merged = found.merged.map(|it| it.number);
+            anyhow::Ok((found.pull_request.base_ref_name, open, merged))
+        };
+        assert_eq!(
+            builds_on("OPEN", "topic", "tip")?,
+            ("topic".into(), vec![1], Some(7)),
+            "but not one from a fork"
+        );
+        assert_eq!(
+            builds_on("OPEN", "topic", "older")?,
+            ("topic".into(), vec![1], None),
+            "as its branch went on"
+        );
+        assert_eq!(
+            builds_on("OPEN", "main", "tip")?,
+            ("main".into(), vec![], None)
+        );
+        let merged = builds_on("MERGED", "topic", "tip").map_err(|error| error.to_string());
+        assert_eq!(merged, Err("#2 is already merged".into()));
         Ok(())
     }
 
