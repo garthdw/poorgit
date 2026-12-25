@@ -1256,7 +1256,6 @@ impl Shared {
         });
     }
 
-    /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
     /// Brings the branches that `git.autoForwardBranches` says to their upstreams, just fetched.
     fn auto_forward(&self) -> anyhow::Result<()> {
         let git = self.git();
@@ -1270,6 +1269,7 @@ impl Shared {
         })
     }
 
+    /// Fetches in the background, then refreshes. Does nothing if the last is still under way.
     fn fetch_in_background(self: &Arc<Self>) {
         let Some(stopper) = self.background_fetch.start() else {
             return;
@@ -1278,14 +1278,16 @@ impl Shared {
         // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
         std::thread::spawn(move || {
             let command = lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all);
-            shared.background_fetch.run(command, &stopper);
+            if shared.background_fetch.run(command, &stopper) {
+                // After one that failed, offline say, theirs would fail too, and be logged each time.
+                #[cfg(feature = "pull-requests")]
+                shared.wants_pull_requests();
+            }
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {
                 if let Err(error) = shared.auto_forward() {
                     poorgit_git::command_log::log(Logged::Command(format!("{error:#}")));
                 }
-                #[cfg(feature = "pull-requests")]
-                shared.wants_pull_requests();
                 shared.refresh_now();
             }
         });
