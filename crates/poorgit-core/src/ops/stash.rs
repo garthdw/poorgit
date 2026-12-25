@@ -1,7 +1,8 @@
 //! Stashing changes and applying, popping, dropping or renaming stash entries.
 
-use anyhow::Result;
 use poorgit_git::{DiscardLoss, Repo, StashKind, loses_more};
+
+use crate::staging::LossFailure;
 
 /// A change to the stash, its entries by the hash of their commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,21 +46,20 @@ pub fn stash_label(kind: StashKind) -> &'static str {
     }
 }
 
-/// Does `op`, unless it would lose more than is `accepted`, in which case it returns what it
-/// would lose without running `started`.
+/// Does `op`, unless it would lose more than is `accepted`, without running `started`.
 pub fn change_stash(
     repo: &Repo,
     op: &StashOp,
     accepted: &[DiscardLoss],
     started: impl FnOnce(),
-) -> Result<Vec<DiscardLoss>> {
+) -> Result<(), LossFailure> {
     let losses = match op {
         StashOp::Push { kind, .. } => repo.stash_push_losses(*kind)?,
         StashOp::Apply(hash) | StashOp::Pop(hash) => repo.stash_losses(repo.stash_index(hash)?)?,
         StashOp::Drop(_) | StashOp::Rename { .. } => Vec::new(),
     };
     if loses_more(&losses, accepted) {
-        return Ok(losses);
+        return Err(LossFailure::Losing(losses));
     }
     started();
     match op {
@@ -69,5 +69,5 @@ pub fn change_stash(
         StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
         StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
     }?;
-    Ok(Vec::new())
+    Ok(())
 }

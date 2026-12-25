@@ -129,7 +129,8 @@ impl Branches {
     /// What is checked out once `change` is made with these checked out.
     fn after(self, change: &Change) -> Self {
         match change {
-            Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
+            Change::Checkout(Checkout { op, .. }) => self.after(&Change::Branch(op.as_branch_op())),
+            Change::Branch(op) => match op {
                 BranchOp::Checkout(name)
                 | BranchOp::ForceCheckout(name)
                 | BranchOp::Create { name, .. } => Self::only([name]),
@@ -197,7 +198,10 @@ impl Touched {
             | Change::Submodule(_)
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
-            Change::Branch(op) | Change::Checkout(Checkout { op, .. }) => match op {
+            Change::Checkout(Checkout { op, .. }) => {
+                Self::by(&Change::Branch(op.as_branch_op()), checked_out)
+            }
+            Change::Branch(op) => match op {
                 BranchOp::Checkout(_)
                 | BranchOp::ForceCheckout(_)
                 | BranchOp::CheckoutPrevious => working_tree(),

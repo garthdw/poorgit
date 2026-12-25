@@ -3946,10 +3946,12 @@ diff --git a/file1 b/file1
         assert_eq!(accepted, &[]);
         app.update(Message::Core(Event::Discarded {
             op: op.clone(),
-            result: Ok(vec![DiscardLoss::Lines {
-                paths: vec!["file1".into()],
-                patch: "the patch".into(),
-            }]),
+            result: Err(poorgit_core::LossFailure::Losing(vec![
+                DiscardLoss::Lines {
+                    paths: vec!["file1".into()],
+                    patch: "the patch".into(),
+                },
+            ])),
         }));
         match app.popups.shown() {
             Some(Popup::Confirm { title, prompt, .. }) => (title.clone(), prompt.clone()),
@@ -3993,7 +3995,7 @@ diff --git a/file1 b/file1
         assert_eq!(key(&mut app, "d"), [], "the diff on screen is out of date");
         let discarded = Message::Core(Event::Discarded {
             op: op.clone(),
-            result: Ok(Vec::new()),
+            result: Ok(()),
         });
         assert_eq!(app.update(discarded), []);
         let renders = snapshot(&mut app, vec![file(b" M", "file1")]);
@@ -4022,7 +4024,7 @@ diff --git a/file1 b/file1
         };
         app.update(Message::Core(Event::Discarded {
             op: op.clone(),
-            result: Err("it failed".into()),
+            result: Err(poorgit_core::LossFailure::Failed("it failed".into())),
         }));
         assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
         key(&mut app, "<esc>");
@@ -4042,7 +4044,7 @@ diff --git a/file1 b/file1
         };
         app.update(Message::Core(Event::Discarded {
             op: op.clone(),
-            result: Ok(Vec::new()),
+            result: Ok(()),
         }));
         snapshot(&mut app, Vec::new());
         let renders = snapshot(&mut app, vec![file(b" M", "file1")]);

@@ -2755,7 +2755,7 @@ mod tests {
 
         app.marked_base = Some("c1".into());
         let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            operation: Some(Operation::Rebase),
+            stop: Some(stopped_at(Operation::Rebase)),
             ..empty_snapshot(Vec::new())
         })))));
         assert!(!effects.contains(&check("c1")), "aborting gives it back");
@@ -3028,7 +3028,7 @@ mod tests {
         assert_eq!(shown_status(&app), None, "shown on the worktree instead");
         app.update(Message::Core(Event::Discarded {
             op: remove,
-            result: Ok(Vec::new()),
+            result: Ok(()),
         }));
         assert_eq!(app.operation_on(&linked), None);
     }
@@ -3305,7 +3305,6 @@ mod tests {
         refresh_during(&mut app, vec![file(b"UU", "a")], Some(Operation::Merge));
         key(&mut app, "a");
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            operation: Some(Operation::Rebase),
             stop: Some(stopped_at(Operation::Rebase)),
             aborted_merge: Some("Merge branch 'topic'".into()),
             ..empty_snapshot(Vec::new())
@@ -4364,7 +4363,6 @@ mod tests {
         ))));
         assert_eq!(confirm_title(&app), Some("Continue"));
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            operation: Some(Operation::Rebase),
             stop: Some(Stop {
                 at: "edit".into(),
                 ..stopped_at(Operation::Rebase)

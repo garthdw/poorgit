@@ -57,7 +57,6 @@ pub fn empty_snapshot(files: Vec<File>) -> Snapshot {
         stash: Vec::new(),
         reflog: Vec::new(),
         tags: Vec::new(),
-        operation: None,
         stop: None,
         rebased_branch: None,
         aborted_merge: None,
@@ -2190,7 +2189,6 @@ pub(super) fn refresh_during(
     operation: Option<Operation>,
 ) -> Vec<Effect> {
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-        operation,
         stop: operation.map(stopped_at),
         ..empty_snapshot(files)
     })))))

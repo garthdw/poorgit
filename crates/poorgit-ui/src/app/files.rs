@@ -2,8 +2,8 @@
 
 use poorgit_core::choices::{DiscardChoices, Nested, UnmarkedConflict};
 use poorgit_core::{
-    Change, Command, DiffRange, DiscardOp, FileVersion, OfDiff, Snapshot, StashOp, WantedOrder,
-    stash_label,
+    Change, Command, DiffRange, DiscardOp, FileVersion, LossFailure, OfDiff, Snapshot, StashOp,
+    WantedOrder, stash_label,
 };
 use poorgit_filetree::{FileTree, Layout, Node, Options, StatusFilter};
 use poorgit_git::bstr::BString;
@@ -42,11 +42,11 @@ impl App {
     pub(super) fn discarded(
         &mut self,
         op: DiscardOp,
-        result: Result<Vec<DiscardLoss>, String>,
+        result: Result<(), LossFailure>,
     ) -> Vec<Effect> {
         self.stop_status(discard_status(&op));
         match result {
-            Ok(losses) if losses.is_empty() => {
+            Ok(()) => {
                 if let DiscardOp::Files { files, .. } = &op {
                     let nodes = self.selected_nodes();
                     let selected = nodes.iter().flat_map(|node| node.files());
@@ -65,14 +65,14 @@ impl App {
                     self.reflog.list = ListState::default();
                 }
             }
-            Ok(losses) => {
+            Err(LossFailure::Losing(losses)) => {
                 self.confirm_losing(Confirmed::Discard {
                     op,
                     accepted: losses,
                 });
                 return vec![];
             }
-            Err(error) => {
+            Err(LossFailure::Failed(error)) => {
                 self.carry_on = None;
                 self.alert(error);
             }
@@ -83,15 +83,15 @@ impl App {
     pub(super) fn stash_done(
         &mut self,
         op: StashOp,
-        result: Result<Vec<DiscardLoss>, String>,
+        result: Result<(), LossFailure>,
     ) -> Vec<Effect> {
         self.statuses.stop(stash_status(&op));
         match result {
-            Ok(accepted) if !accepted.is_empty() => {
+            Err(LossFailure::Losing(accepted)) => {
                 self.confirm_losing(Confirmed::Stash { op, accepted });
                 return vec![];
             }
-            Ok(_) => match op {
+            Ok(()) => match op {
                 StashOp::Apply(_) | StashOp::Pop(_)
                     if self.config.gui.switch_to_files_after_stash_apply =>
                 {
@@ -101,7 +101,7 @@ impl App {
                 StashOp::Rename { .. } => self.stash.list = ListState::default(),
                 _ => {}
             },
-            Err(error) => {
+            Err(LossFailure::Failed(error)) => {
                 self.alert(error);
             }
         }
@@ -1200,7 +1200,7 @@ mod tests {
                 hash: OLDER_STASH.into(),
                 message: "kept".into(),
             },
-            result: Ok(Vec::new()),
+            result: Ok(()),
         }));
         assert_eq!(app.stash.list.selected, 0, "the renamed entry is newest");
     }
@@ -1211,7 +1211,7 @@ mod tests {
         key(&mut app, "5");
         let effects = app.update(Message::Core(Event::StashDone {
             op: StashOp::Pop(NEWEST_STASH.into()),
-            result: Ok(Vec::new()),
+            result: Ok(()),
         }));
         assert_eq!(app.focused, Panel::Files);
         assert!(!effects.is_empty(), "the files' diff is shown");
@@ -1611,7 +1611,7 @@ mod tests {
         let would_lose = || {
             Message::Core(Event::Discarded {
                 op: op.clone(),
-                result: Ok(losses.clone()),
+                result: Err(LossFailure::Losing(losses.clone())),
             })
         };
         assert_eq!(app.update(would_lose()), [Effect::GiveTimeToRead(1)]);
@@ -1725,7 +1725,9 @@ mod tests {
         let popup = app.popups.shown().cloned();
         assert!(matches!(popup, Some(Popup::CommitMessage(_))), "{popup:?}");
         let would_lose = |app: &mut App| {
-            let result = Ok(vec![DiscardLoss::History("nested".into())]);
+            let result = Err(LossFailure::Losing(vec![DiscardLoss::History(
+                "nested".into(),
+            )]));
             app.update(Message::Core(Event::Discarded {
                 op: op.clone(),
                 result,
@@ -1802,7 +1804,9 @@ mod tests {
         };
         assert_eq!(key(&mut app, "x"), [discard(op.clone())]);
 
-        let would_lose = Ok(vec![DiscardLoss::Changes("dir/sub/b".into())]);
+        let would_lose = Err(LossFailure::Losing(vec![DiscardLoss::Changes(
+            "dir/sub/b".into(),
+        )]));
         app.update(Message::Core(Event::Discarded {
             op: op.clone(),
             result: would_lose,
@@ -1812,7 +1816,7 @@ mod tests {
         let discarded = |op: &DiscardOp| {
             Message::Core(Event::Discarded {
                 op: op.clone(),
-                result: Ok(Vec::new()),
+                result: Ok(()),
             })
         };
         app.update(discarded(&DiscardOp::Worktree("/code/linked".into())));

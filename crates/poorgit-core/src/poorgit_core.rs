@@ -1,44 +1,33 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
 
-#[cfg(feature = "agents")]
-mod agents;
-pub mod amended;
-mod background_fetch;
-mod bisect;
-mod branches;
-mod change_names;
-pub mod choices;
-mod commits;
-mod copying;
-mod diff_selection;
-mod files;
-mod files_to_open;
+mod diffs;
+mod frontend;
+mod integrations;
+mod ops;
 mod protocol;
-#[cfg(feature = "pull-requests")]
-pub mod pull_requests;
-mod queue;
-mod rebase;
-mod rebase_plan;
-mod render;
-#[cfg(feature = "reviews")]
-mod review;
-#[cfg(feature = "reviews")]
-pub mod reviews;
-pub mod rules;
 mod session;
 mod settings;
-mod shown_diff;
-mod staging;
-mod stash;
-mod submodules;
-mod sync;
-pub mod wording;
-mod workflow;
+
+use diffs::{diff_selection, files, files_to_open, render, shown_diff};
+pub use frontend::{amended, choices, rules, wording};
+#[cfg(feature = "agents")]
+use integrations::agents;
+#[cfg(feature = "pull-requests")]
+pub use integrations::pull_requests;
+#[cfg(feature = "reviews")]
+use integrations::review;
+#[cfg(feature = "reviews")]
+pub use integrations::reviews;
+use ops::{
+    bisect, branches, commits, copying, rebase, rebase_plan, staging, stash, submodules, sync,
+};
+use session::{background_fetch, queue, workflow};
 
 pub use background_fetch::FetchTimes;
 pub use bisect::BisectOp;
 pub use branches::{
-    BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CommitsOf, LeftWorktrees,
+    BranchComparison, BranchDeletion, BranchFailure, BranchOp, Checkout, CheckoutOp, CommitsOf,
+    LeftWorktrees,
 };
 pub use commits::CommitOp;
 pub use copying::TextToCopy;
@@ -59,7 +48,7 @@ pub use rules::CommitRules;
 pub use session::Session;
 pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};
-pub use staging::{DiscardOp, EntityStaging, PaneFile, SelectedLines};
+pub use staging::{DiscardOp, EntityStaging, LossFailure, PaneFile, SelectedLines};
 pub use stash::{StashOp, stash_label};
 pub use submodules::SubmoduleOp;
 pub use sync::{RemoteOp, SyncFailure, SyncOp, TagOp};
@@ -102,9 +91,7 @@ pub struct Snapshot {
     /// `HEAD`'s reflog, newest first.
     pub reflog: Vec<ReflogEntry>,
     pub tags: Vec<Tag>,
-    /// The rebase, merge or the like under way.
-    pub operation: Option<Operation>,
-    /// Where it has stopped.
+    /// Where the rebase, merge or the like under way has stopped.
     pub stop: Option<Stop>,
     /// The branch the rebase under way rebases, which `HEAD` is detached from meanwhile.
     pub rebased_branch: Option<String>,
@@ -114,6 +101,13 @@ pub struct Snapshot {
     pub bisect: Option<Bisect>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
+}
+
+impl Snapshot {
+    /// The rebase, merge or the like under way, derived from `stop`.
+    pub fn operation(&self) -> Option<Operation> {
+        self.stop.as_ref().map(|stop| stop.operation)
+    }
 }
 
 /// Commits read from the repository, with the graph worked out from them as they are read, off
@@ -291,7 +285,6 @@ pub fn read_snapshot(
             stash: repo.reflog("refs/stash")?,
             reflog: repo.reflog("HEAD")?,
             tags: repo.tags()?,
-            operation: stop.as_ref().map(|stop| stop.operation),
             stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,

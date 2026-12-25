@@ -202,7 +202,7 @@ mod tests {
             let losses = vec![DiscardLoss::Changes("lib".into())];
             app.update(Message::Core(Event::Discarded {
                 op: op.clone(),
-                result: Ok(losses.clone()),
+                result: Err(poorgit_core::LossFailure::Losing(losses.clone())),
             }));
             assert_eq!(key(&mut app, "<enter>"), sent(discard(losses)));
         }

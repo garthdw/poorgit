@@ -875,7 +875,7 @@ mod tests {
         let losses = vec![DiscardLoss::Overwritten(vec!["file1".into()])];
         let effects = app.update(Message::Core(Event::Discarded {
             op: op("file1"),
-            result: Ok(losses.clone()),
+            result: Err(poorgit_core::LossFailure::Losing(losses.clone())),
         }));
         let Some(Popup::Confirm { title, prompt, .. }) = app.popups.shown() else {
             panic!("{:?}", app.popups.shown());

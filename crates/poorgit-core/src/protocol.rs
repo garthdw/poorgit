@@ -1,5 +1,7 @@
 //! What a session and its frontend say to each other: commands one way, events the other.
 
+pub(crate) mod change_names;
+
 use std::collections::BTreeMap;
 #[cfg(feature = "reviews")]
 use std::collections::BTreeSet;
@@ -27,7 +29,7 @@ use poorgit_renderer::Update;
 use poorgit_renderer::{Consumers, ConsumersRequest};
 
 use crate::bisect::BisectOp;
-use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
+use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CheckoutOp, CommitsOf};
 use crate::commits::CommitOp;
 use crate::copying::TextToCopy;
 #[cfg(feature = "agents")]
@@ -43,7 +45,7 @@ use crate::render::{CountedDiff, DiffRequest, DiffSettings, FileLineCounts};
 use crate::review::FetchedCommits;
 #[cfg(feature = "reviews")]
 use crate::reviews;
-use crate::staging::{DiscardOp, EntityStaging, SelectedLines};
+use crate::staging::{DiscardOp, EntityStaging, LossFailure, SelectedLines};
 use crate::stash::StashOp;
 use crate::submodules::SubmoduleOp;
 use crate::sync::{RemoteOp, SyncFailure, SyncOp, TagOp};
@@ -374,7 +376,14 @@ impl Change {
                 IgnoreIn::Exclude => "Exclude file",
             },
             Self::Discard { op, .. } => op.action(),
-            Self::Branch(op) | Self::Checkout(Checkout { op, .. }) => match op {
+            Self::Checkout(Checkout { op, .. }) => match op {
+                CheckoutOp::Checkout(_)
+                | CheckoutOp::CheckoutPrevious
+                | CheckoutOp::CheckoutRemote(_) => "Checkout branch",
+                CheckoutOp::ForceCheckout(_) => "Force checkout branch",
+                CheckoutOp::Create { .. } => "Create branch",
+            },
+            Self::Branch(op) => match op {
                 BranchOp::Checkout(_)
                 | BranchOp::CheckoutPrevious
                 | BranchOp::CheckoutRemote(_) => "Checkout branch",
@@ -515,7 +524,7 @@ pub enum Event {
     /// send again as accepted; or why it failed.
     Discarded {
         op: DiscardOp,
-        result: Result<Vec<DiscardLoss>, String>,
+        result: Result<(), LossFailure>,
     },
     /// The branches were changed as `op` says, or why they weren't.
     BranchDone {
@@ -604,7 +613,7 @@ pub enum Event {
     /// the frontend may send again as accepted; or why it failed.
     StashDone {
         op: StashOp,
-        result: Result<Vec<DiscardLoss>, String>,
+        result: Result<(), LossFailure>,
     },
     /// A `Change::Bisect` finished, leaving this bisect under way if any, or why it failed.
     Bisected {
@@ -850,7 +859,7 @@ impl Event {
     pub(crate) fn is_question(&self) -> bool {
         match self {
             Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
-                matches!(result, Ok(losses) if !losses.is_empty())
+                matches!(result, Err(failure) if failure.is_question())
             }
             Self::BranchDone { result, .. } => {
                 matches!(result, Err(failure) if failure.is_question())
@@ -882,9 +891,7 @@ impl Event {
             Self::Synced { result, .. } => result.is_err(),
             Self::Rebased { result, .. } => result.is_err(),
             Self::Bisected { result, .. } => result.is_err(),
-            Self::Discarded { result, .. } | Self::StashDone { result, .. } => {
-                !matches!(result, Ok(losses) if losses.is_empty())
-            }
+            Self::Discarded { result, .. } | Self::StashDone { result, .. } => result.is_err(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Self::GithubBaseRemoteSet(result) => result.is_err(),
             _ => false,
