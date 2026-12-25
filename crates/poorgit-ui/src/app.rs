@@ -173,6 +173,8 @@ pub enum Action {
     ToggleViewed,
     ToggleFileViewed,
     NextUnviewed,
+    /// Chooses which changes of the pull request to show, such as those since a commit.
+    ChangesSince,
     /// Goes from the comment selected in the comments tab to its lines in the diff.
     GoToComment,
     Comment,
@@ -437,6 +439,7 @@ impl Action {
             Action::ToggleViewed => "Toggle viewed",
             Action::ToggleFileViewed => "Toggle file viewed",
             Action::NextUnviewed => "Go to next unviewed file",
+            Action::ChangesSince => "Show changes since",
             Action::GoToComment => "Go to the comment's lines",
             Action::Comment => "Comment",
             Action::DeleteComment => "Delete pending comment",
@@ -1449,8 +1452,9 @@ impl App {
             Message::Core(Event::ReviewCommitsFetched {
                 commits,
                 merge_base,
+                history,
             }) => {
-                self.reviews.fetched(commits, merge_base);
+                self.reviews.fetched(commits, merge_base, history);
                 if self.is_reviewing() {
                     return self.show_selected_diff();
                 }
@@ -1465,9 +1469,15 @@ impl App {
             Message::Core(Event::StackLinkLoaded { pull_request, link }) => {
                 self.stack_link_loaded(*pull_request, link);
             }
-            Message::Core(Event::ReviewFilesLoaded { commits, files }) => {
-                return self.review_files_loaded(commits, files);
+            Message::Core(Event::ReviewFilesLoaded { range, files }) => {
+                return self.review_files_loaded(range, files);
             }
+            Message::Core(Event::ReviewStartFound {
+                id,
+                commits,
+                since,
+                start,
+            }) => return self.review_start_found(&id, &commits, &since, start),
             Message::Core(Event::FilesOrdered { from, to, paths }) => {
                 return self.files_ordered((from, to), paths);
             }
@@ -1857,6 +1867,7 @@ impl App {
             Action::ToggleViewed => return self.toggle_viewed(),
             Action::ToggleFileViewed => return self.toggle_file_viewed(),
             Action::NextUnviewed => return self.select_next_unviewed(),
+            Action::ChangesSince => return self.offer_changes_since(),
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseFiles

@@ -331,18 +331,25 @@ impl Session {
             Command::FetchReviewCommits { commits, base_tip } => {
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;
-                    let merge_base = shared.reviews().and_then(|_| {
-                        (shared.commands).fetch_merge_base(
+                    let fetched = shared.reviews().and_then(|_| {
+                        let merge_base = (shared.commands).fetch_merge_base(
                             remote,
                             base,
                             head,
                             base_tip.as_deref(),
                             |credential| shared.ask_for_credential(credential),
-                        )
+                        )?;
+                        let history = shared.commands.commits_since(&merge_base, head)?;
+                        Ok((merge_base, history))
                     });
+                    let (merge_base, history) = match fetched {
+                        Ok((merge_base, history)) => (Ok(merge_base), history),
+                        Err(error) => (Err(error_text(error)), Vec::new()),
+                    };
                     Event::ReviewCommitsFetched {
                         commits,
-                        merge_base: merge_base.map_err(error_text),
+                        merge_base,
+                        history,
                     }
                 });
             }
@@ -401,17 +408,37 @@ impl Session {
                 Event::Reviewed { request, result }
             }),
             #[cfg(feature = "reviews")]
-            Command::LoadReviewFiles {
-                commits,
-                merge_base,
-            } => self.shared.run(move |shared, repo| {
+            Command::LoadReviewFiles { range } => self.shared.run(move |shared, repo| {
                 let threshold = shared.git().rename_similarity_threshold;
+                let (from, to) = &range;
                 let files = (shared.reviews())
-                    .and_then(|_| repo.changes_between(Some(&merge_base), &commits.head, threshold))
-                    .and_then(|changes| repo.mark_generated(&commits.head, changes))
+                    .and_then(|_| repo.changes_between(from.as_deref(), to, threshold))
+                    .and_then(|changes| repo.mark_generated(to, changes))
                     .map(|changes| changes.files)
                     .map_err(error_text);
-                Event::ReviewFilesLoaded { commits, files }
+                Event::ReviewFilesLoaded { range, files }
+            }),
+            #[cfg(feature = "reviews")]
+            Command::FindReviewStart {
+                id,
+                commits,
+                merge_base,
+                since,
+            } => self.shared.spawn_detached(move |shared| {
+                let find = || {
+                    shared.reviews()?;
+                    (shared.commands).fetch_since(&commits.remote, &since, |credential| {
+                        shared.ask_for_credential(credential)
+                    })?;
+                    let repo = lock(&shared.head_repo).clone();
+                    repo.diff_start(&merge_base, &since)
+                };
+                Event::ReviewStartFound {
+                    start: find().map_err(error_text),
+                    id,
+                    commits,
+                    since,
+                }
             }),
             #[cfg(feature = "reviews")]
             Command::LoadViewedFiles(pull_request) => {
@@ -3728,6 +3755,7 @@ mod tests {
             conflicts: Some(false),
             auto_merge: false,
             pending: 1,
+            reviewed: None,
         }
     }
 
@@ -4066,16 +4094,69 @@ mod tests {
             Event::ReviewCommitsFetched {
                 commits: fetched,
                 merge_base: Ok(found),
-            } if fetched == commits && found == base
+                history,
+            } if fetched == commits
+                && found == base
+                && history.iter().map(|it| it.hash.as_str()).eq([commits.head.as_str()])
         ));
+        let range = (Some(base), commits.head);
         session.send(Command::LoadReviewFiles {
-            commits: commits.clone(),
-            merge_base: base,
+            range: range.clone(),
         });
         assert!(matches!(
             next(&mut events).await?,
-            Event::ReviewFilesLoaded { commits: listed, files: Ok(files) }
-                if listed == commits && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
+            Event::ReviewFilesLoaded { range: listed, files: Ok(files) }
+                if listed == range && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "reviews")]
+    #[tokio::test]
+    async fn finds_what_changed_in_a_pull_request_since_a_commit() -> Result<()> {
+        let dir = repo_with_commits(1)?;
+        let commit = |files: &[&str], text: &str| -> Result<String> {
+            for file in files {
+                std::fs::write(dir.path().join(file), text)?;
+            }
+            git(dir.path(), &["add", "-A"])?;
+            git(dir.path(), &["commit", "-q", "-m", text])?;
+            Ok(git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned())
+        };
+        let base = commit(&["base"], "base\n")?;
+        let first = commit(&["changed", "unchanged"], "one\n")?;
+        let head = commit(&["changed"], "two\n")?;
+        let settings = Settings {
+            forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+            ..quiet()
+        };
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        let commits = reviews::Commits {
+            remote: "origin".into(),
+            base: base.clone(),
+            head: head.clone(),
+        };
+        session.send(Command::FindReviewStart {
+            id: "PR_1".into(),
+            commits,
+            merge_base: base,
+            since: first.clone(),
+        });
+        let start = match next(&mut events).await? {
+            Event::ReviewStartFound {
+                since,
+                start: Ok(start),
+                ..
+            } if since == first => start,
+            event => anyhow::bail!("{event:?}"),
+        };
+        session.send(Command::LoadReviewFiles {
+            range: (Some(start), head),
+        });
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::ReviewFilesLoaded { files: Ok(files), .. }
+                if matches!(&files[..], [file] if file.path == "changed")
         ));
         Ok(())
     }
@@ -4902,8 +4983,13 @@ mod tests {
                 change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),
             })),
             Command::LoadReviewFiles {
+                range: (Some(commits.base.clone()), commits.head.clone()),
+            },
+            Command::FindReviewStart {
+                id: pull_request.id.clone(),
                 merge_base: commits.head.clone(),
-                commits,
+                commits: commits.clone(),
+                since: commits.head.clone(),
             },
             Command::LoadViewedFiles(pull_request.clone()),
             Command::LoadImage {
@@ -4943,6 +5029,9 @@ mod tests {
                 }
                 | Event::ReviewFilesLoaded {
                     files: Err(error), ..
+                }
+                | Event::ReviewStartFound {
+                    start: Err(error), ..
                 }
                 | Event::ViewedFilesLoaded {
                     viewed: Err(error), ..

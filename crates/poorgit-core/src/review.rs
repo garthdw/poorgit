@@ -4,19 +4,44 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
 
+use poorgit_diff::DiffLine as Shown;
 #[cfg(feature = "agents")]
 use poorgit_diff::FileLines;
 use poorgit_filetree::{FileTree, Node};
-use poorgit_git::File;
 use poorgit_git::bstr::{BString, ByteSlice};
+use poorgit_git::{CommitSubject, File, short_hash};
 use poorgit_hosting::pull_request::{
-    ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
+    DiffLine, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
 #[cfg(feature = "agents")]
 use crate::reviews::place_name;
 use crate::reviews::{Commits, place_of, rows_of};
-use crate::{Command, ShownDiff, Source};
+use crate::{Command, DiffRange, ShownDiff, Source};
+
+/// Some changes of a pull request, to choose from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changes<'a> {
+    All,
+    /// Those since the user's last review, whose head this was.
+    SinceReview(&'a str),
+    /// Those of the last `count` commits, from `first` on, which come after `since`.
+    LastCommits {
+        count: u32,
+        first: &'a CommitSubject,
+        since: &'a str,
+    },
+}
+
+impl Changes<'_> {
+    /// What to give `Review::show_since` for them.
+    pub fn since(&self) -> Option<String> {
+        match *self {
+            Changes::All => None,
+            Changes::SinceReview(since) | Changes::LastCommits { since, .. } => Some(since.into()),
+        }
+    }
+}
 
 /// A pull request being reviewed: what is known of it, and what may be asked for next.
 #[derive(Debug)]
@@ -25,6 +50,12 @@ pub struct Review {
     pub commits: Commits,
     /// Where the diff of `commits` starts, once they are fetched, or why that can't be found.
     merge_base: Option<Result<String, String>>,
+    history: Vec<CommitSubject>,
+    /// The earlier head since which to show the changes, or none to show all of them.
+    since: Option<String>,
+    /// Where the diff of the changes `since` starts, once that is found.
+    since_start: Option<String>,
+    is_finding_start: bool,
     /// The `tips` whose conflicts were asked for last, and the files with them once found.
     conflicts: Option<(Commits, Option<BTreeSet<BString>>)>,
     pub threads: Option<Threads>,
@@ -34,8 +65,8 @@ pub struct Review {
     /// Whether `viewed` is to be loaded, as it is out of date, or may be.
     wants_viewed: bool,
     is_loading_viewed: bool,
-    /// The commits whose files are listed, which `commits` move on from before theirs are.
-    pub listed: Option<Commits>,
+    /// What the files listed change between, which `range` moves on from before its own are.
+    pub listed: Option<DiffRange>,
 }
 
 impl Review {
@@ -48,6 +79,10 @@ impl Review {
             },
             pull_request,
             merge_base: None,
+            history: Vec::new(),
+            since: None,
+            since_start: None,
+            is_finding_start: false,
             conflicts: None,
             threads: None,
             viewed: None,
@@ -64,18 +99,33 @@ impl Review {
         let now = Self::new(pull_request, remote);
         self.wants_viewed |= now.commits.head != self.commits.head;
         self.pull_request = now.pull_request;
-        self.merge_base.take_if(|_| now.commits != self.commits);
+        if now.commits != self.commits {
+            self.merge_base = None;
+            self.history.clear();
+            self.show_since(self.since.clone());
+        }
         self.commits = now.commits;
     }
 
-    /// Takes where the diff of `commits` starts, unless others are wanted by now, and says whether
-    /// it did.
-    pub fn fetched(&mut self, commits: &Commits, merge_base: Result<String, String>) -> bool {
+    /// Takes where the diff of `commits` starts and the `history` from there, unless others are
+    /// wanted by now, and says whether it did.
+    pub fn fetched(
+        &mut self,
+        commits: &Commits,
+        merge_base: Result<String, String>,
+        history: Vec<CommitSubject>,
+    ) -> bool {
         let is_wanted = self.commits == *commits;
         if is_wanted {
             self.merge_base = Some(merge_base);
+            self.history = history;
         }
         is_wanted
+    }
+
+    /// The pull request's commits, the newest first, or none until they are fetched.
+    pub fn history(&self) -> &[CommitSubject] {
+        &self.history
     }
 
     /// Whether to fetch the commits, as where the diff starts isn't known, nor why it can't be.
@@ -96,6 +146,94 @@ impl Review {
 
     fn merge_base(&self) -> Option<&String> {
         self.merge_base.as_ref()?.as_ref().ok()
+    }
+
+    /// Which changes there are to choose from. All the commits are only offered as all changes.
+    pub fn changes_to_show(&self) -> Vec<Changes<'_>> {
+        let reviewed = self.pull_request.reviewed.as_deref();
+        let since_review = reviewed.filter(|head| *head != self.pull_request.head);
+        let before = self.history.iter().skip(1);
+        let last_commits = (1..).zip(self.history.iter().zip(before));
+        [Changes::All]
+            .into_iter()
+            .chain(since_review.map(Changes::SinceReview))
+            .chain(
+                last_commits.map(|(count, (first, before))| Changes::LastCommits {
+                    count,
+                    first,
+                    since: &before.hash,
+                }),
+            )
+            .collect()
+    }
+
+    /// Shows only the changes since the pull request's head was the commit `since`, once
+    /// `find_start` has found where they start, or all of them.
+    pub fn show_since(&mut self, since: Option<String>) {
+        self.since = since;
+        self.since_start = None;
+        self.is_finding_start = false;
+    }
+
+    /// Asks where the changes shown start, once the commits are fetched, if that is to be found.
+    pub fn find_start(&mut self) -> Option<Command> {
+        let since = self.since.clone()?;
+        if self.since_start.is_some() || self.is_finding_start {
+            return None;
+        }
+        let merge_base = self.merge_base()?.clone();
+        self.is_finding_start = true;
+        Some(Command::FindReviewStart {
+            id: self.pull_request.id.clone(),
+            commits: self.commits.clone(),
+            merge_base,
+            since,
+        })
+    }
+
+    /// Takes where the changes `since` start, unless others are wanted by now. All of them are
+    /// shown if that can't be found, and the error is given.
+    pub fn start_found(
+        &mut self,
+        commits: &Commits,
+        since: &str,
+        start: Result<String, String>,
+    ) -> Result<(), String> {
+        if self.commits != *commits || self.since.as_deref() != Some(since) {
+            return Ok(());
+        }
+        self.is_finding_start = false;
+        match start {
+            Ok(start) => {
+                self.since_start = Some(start);
+                Ok(())
+            }
+            Err(error) => {
+                self.show_since(None);
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether the changes shown are still to be fetched or found.
+    pub fn awaits_changes(&self) -> bool {
+        self.start().is_none() && self.merge_base_error().is_none()
+    }
+
+    /// Which changes are shown, to follow the pull request's name, or nothing for all of them.
+    pub fn since_label(&self) -> String {
+        match &self.since {
+            None => String::new(),
+            Some(hash) => format!(" since {}", short_hash(hash)),
+        }
+    }
+
+    /// Where the changes shown start, once that is known.
+    fn start(&self) -> Option<&String> {
+        match &self.since {
+            None => self.merge_base(),
+            Some(_) => self.since_start.as_ref(),
+        }
     }
 
     /// What merging it now would merge. `commits` may start from an older one than the branch it
@@ -135,20 +273,24 @@ impl Review {
         files.as_ref().filter(|_| is_current)
     }
 
-    /// The whole diff, once the commits are fetched.
+    /// The diff of the changes shown, once where they start is known.
     pub fn source(&self) -> Option<Source> {
         Some(Source::CommitRange {
             first: self.commits.base.clone(),
-            parent: Some(self.merge_base()?.clone()),
+            parent: Some(self.start()?.clone()),
             last: self.commits.head.clone(),
         })
     }
 
-    /// Lists the files, once the commits are fetched.
+    /// The commits that the changes shown are between, once they are known.
+    pub fn range(&self) -> Option<DiffRange> {
+        self.source()?.range()
+    }
+
+    /// Lists the files that the changes shown are to, once where those start is known.
     pub fn load_files(&self) -> Option<Command> {
         Some(Command::LoadReviewFiles {
-            commits: self.commits.clone(),
-            merge_base: self.merge_base()?.clone(),
+            range: self.range()?,
         })
     }
 
@@ -217,7 +359,7 @@ impl Review {
         files: impl IntoIterator<Item = &'a File>,
         is_viewed: bool,
     ) -> Result<Command, String> {
-        if self.listed.as_ref() != Some(&self.commits) {
+        if self.listed.is_none() || self.listed != self.range() {
             return Err("The pull request's latest files are still being loaded".into());
         }
         let viewed = self
@@ -306,7 +448,7 @@ impl Review {
         if !self.is_diff(&shown.request.source) {
             return Vec::new();
         }
-        let threads = self.threads_at_head().iter();
+        let threads = self.threads_on(&shown.request.source).into_iter();
         threads
             .filter_map(|thread| {
                 let rows = rows_of(thread, shown.lines())?;
@@ -315,12 +457,35 @@ impl Review {
             .collect()
     }
 
-    /// The threads on the diff, if those known are of the same commit.
-    pub fn threads_at_head(&self) -> &[Thread] {
-        match &self.threads {
-            Some(threads) if threads.head == self.pull_request.head => &threads.threads,
-            _ => &[],
+    /// The threads on the diff `source`, if those known are of the same commit. One on deleted
+    /// lines is only on the whole diff, as the old lines of another are numbered otherwise.
+    pub fn threads_on(&self, source: &Source) -> Vec<&Thread> {
+        let threads = self.threads.as_ref();
+        let threads = threads.filter(|threads| threads.head == self.pull_request.head);
+        let threads = threads.into_iter().flat_map(|threads| &threads.threads);
+        threads
+            .filter(|thread| self.is_whole_diff(source) || !is_on_old_lines(&thread.place))
+            .collect()
+    }
+
+    /// Whether `source` is all that the pull request changes, or all it changes in some files.
+    fn is_whole_diff(&self, source: &Source) -> bool {
+        matches!(source, Source::CommitRange { parent, .. } if parent.as_ref() == self.merge_base())
+    }
+
+    /// Where a comment on the rows of the diff `source` that show `lines` goes, as
+    /// `reviews::place_of` has it, or why it can't go there.
+    pub fn place_of(
+        &self,
+        source: &Source,
+        lines: &[&Shown],
+        of_blocks: bool,
+    ) -> Result<Place, &'static str> {
+        let place = place_of(lines, of_blocks)?;
+        if !self.is_whole_diff(source) && is_on_old_lines(&place) {
+            return Err("Show all changes to comment on deleted lines");
         }
+        Ok(place)
     }
 
     /// Whether `source` is the diff of this pull request, or of some of its files.
@@ -369,7 +534,7 @@ impl Review {
         if !self.is_diff(&shown.request.source) {
             return Err("The diff shown isn't the pull request's".into());
         }
-        let place = place_of(&shown.lines_of(rows), false)?;
+        let place = self.place_of(&shown.request.source, &shown.lines_of(rows), false)?;
         Ok(self.change(ReviewChange::Comment { place, body }))
     }
 
@@ -380,6 +545,13 @@ impl Review {
     pub fn submit(&self, verdict: Verdict, summary: String) -> Command {
         self.change(ReviewChange::Submit { verdict, summary })
     }
+}
+
+fn is_on_old_lines(place: &Place) -> bool {
+    matches!(
+        place.lines,
+        Some((DiffLine::Old(_), _) | (_, DiffLine::Old(_)))
+    )
 }
 
 /// The comments of `thread` quoted, for an agent to tell them from the user's own `text`.
@@ -413,7 +585,7 @@ mod tests {
 
     use poorgit_filetree::Options;
     use poorgit_git::DiffSide;
-    use poorgit_hosting::pull_request::{self, Comment, Place, PullRequest, State};
+    use poorgit_hosting::pull_request::{self, Comment, PullRequest, State};
     use poorgit_hosting::{HostedRepo, Provider};
     use poorgit_renderer::Update;
     use pretty_assertions::assert_eq;
@@ -509,6 +681,7 @@ mod tests {
             auto_merge: false,
             head: "head".into(),
             pending: 0,
+            reviewed: None,
         };
         let mut review = Review::new(pull_request, "origin".into());
         let thread = |id: &str, line, is_outdated| Thread {
@@ -540,6 +713,10 @@ mod tests {
         review
     }
 
+    fn fetch(review: &mut Review) {
+        review.fetched(&review.commits.clone(), Ok("start".into()), Vec::new());
+    }
+
     #[test]
     fn finds_the_files_that_conflict_until_either_branch_moves() {
         let mut review = review();
@@ -556,7 +733,7 @@ mod tests {
         };
         let load = Some(Command::LoadReviewConflicts(tips.clone()));
         assert_eq!(review.load_conflicts(), None, "its commits come first");
-        review.fetched(&review.commits.clone(), Ok("start".into()));
+        fetch(&mut review);
         assert_eq!(review.load_conflicts(), load);
         assert_eq!(review.load_conflicts(), None, "asked already");
         review.conflicts_loaded(&tips, None);
@@ -587,16 +764,16 @@ mod tests {
             head: "older".into(),
             ..commits.clone()
         };
-        assert!(!review.fetched(&others, Ok("start".into())));
+        assert!(!review.fetched(&others, Ok("start".into()), Vec::new()));
         assert!(review.wants_commits());
-        assert!(review.fetched(&commits, Err("offline".into())));
+        assert!(review.fetched(&commits, Err("offline".into()), Vec::new()));
         assert_eq!(review.merge_base_error(), Some("offline"));
         assert!(!review.wants_commits(), "until it is retried");
         review.retry_commits();
         assert!(review.wants_commits());
         assert_eq!(review.load_files(), None);
 
-        review.fetched(&commits, Ok("start".into()));
+        review.fetched(&commits, Ok("start".into()), Vec::new());
         review.retry_commits();
         let same = review.pull_request.clone();
         review.reopen(same.clone(), "origin".into());
@@ -614,8 +791,104 @@ mod tests {
     }
 
     #[test]
+    fn offers_the_changes_since_the_last_review_and_of_the_last_commits() {
+        let mut review = review();
+        let commit = |hash: &str| CommitSubject {
+            hash: hash.into(),
+            subject: format!("Commit {hash}"),
+        };
+        let history = ["head", "second", "first"].map(commit).to_vec();
+        review.fetched(&review.commits.clone(), Ok("start".into()), history.clone());
+        let last = |count: u32, first: usize| Changes::LastCommits {
+            count,
+            first: &history[first],
+            since: &history[first + 1].hash,
+        };
+        assert_eq!(
+            review.changes_to_show(),
+            [Changes::All, last(1, 0), last(2, 1)]
+        );
+        for (reviewed, is_offered) in [("head", false), ("second", true)] {
+            review.pull_request.reviewed = Some(reviewed.into());
+            let offered = review.changes_to_show();
+            assert_eq!(
+                offered.contains(&Changes::SinceReview(reviewed)),
+                is_offered,
+                "{reviewed}"
+            );
+        }
+    }
+
+    #[test]
+    fn shows_the_changes_since_a_commit_once_it_knows_where_they_start() -> Result<(), String> {
+        let mut review = review();
+        let commits = review.commits.clone();
+        let since = "0123456789";
+        review.show_since(Some(since.into()));
+        assert_eq!(review.since_label(), " since 01234567");
+        assert_eq!(review.find_start(), None, "its commits come first");
+        fetch(&mut review);
+        let find = Command::FindReviewStart {
+            id: review.pull_request.id.clone(),
+            commits: commits.clone(),
+            merge_base: "start".into(),
+            since: since.into(),
+        };
+        assert_eq!(review.find_start(), Some(find));
+        assert_eq!(review.find_start(), None, "asked already");
+        assert!(review.awaits_changes());
+        assert_eq!(review.range(), None, "rather than all of them");
+
+        review.start_found(&commits, "other", Ok("other".into()))?;
+        assert_eq!(review.range(), None, "of changes no longer wanted");
+        review.start_found(&commits, since, Ok("seen".into()))?;
+        assert_eq!(review.range(), Some((Some("seen".into()), "head".into())));
+        assert_eq!(review.find_start(), None);
+
+        let pushed = Reviewable {
+            head: "newer".into(),
+            ..review.pull_request.clone()
+        };
+        review.reopen(pushed, "origin".into());
+        assert_eq!(review.since_label(), " since 01234567");
+        review.start_found(&commits, since, Ok("seen".into()))?;
+        assert_eq!(review.range(), None, "of the older head");
+        fetch(&mut review);
+        assert!(review.find_start().is_some());
+        let commits = review.commits.clone();
+        let failed = review.start_found(&commits, since, Err("offline".into()));
+        assert_eq!(failed, Err("offline".into()));
+        let all = Some((Some("start".into()), "newer".into()));
+        assert_eq!((review.since_label().as_str(), review.range()), ("", all));
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_deleted_lines_out_of_comments_on_only_some_changes() -> Result<(), String> {
+        let mut review = review();
+        fetch(&mut review);
+        let some = rendering(
+            Source::CommitRange {
+                first: "base".into(),
+                parent: Some("seen".into()),
+                last: "head".into(),
+            },
+            None,
+        );
+        let threads = review.thread_rows(&some).into_iter();
+        assert_eq!(threads.map(|(id, _)| id).collect::<Vec<_>>(), ["added"]);
+        let refused = Err("Show all changes to comment on deleted lines".into());
+        assert_eq!(review.comment(&some, 6..=6, "Why?".into()), refused);
+        assert_eq!(review.comment(&some, 6..=7, "Why?".into()), refused);
+        review.comment(&some, 7..=7, "Why?".into())?;
+        review.comment(&review_rendering(), 6..=6, "Why?".into())?;
+        Ok(())
+    }
+
+    #[test]
     fn places_threads_only_on_their_pull_requests_diff() {
-        let review = review();
+        let mut review = review();
+        fetch(&mut review);
         assert_eq!(
             review.thread_rows(&review_rendering()),
             [("deleted", 6..7), ("added", 7..8)]
@@ -642,7 +915,8 @@ mod tests {
 
     #[test]
     fn comments_in_a_review_on_the_lines_of_the_rows() -> Result<(), String> {
-        let review = review();
+        let mut review = review();
+        fetch(&mut review);
         let command = review.comment(&review_rendering(), 6..=7, "Why?".into())?;
         let Command::Review(request) = command else {
             return Err("not a review".into());
@@ -670,7 +944,8 @@ mod tests {
     fn asks_again_for_viewed_files_that_may_lack_a_mark() -> Result<(), String> {
         let files = [file("a.rs")];
         let mut review = review();
-        review.listed = Some(review.commits.clone());
+        fetch(&mut review);
+        review.listed = review.range();
         let unviewed = || BTreeMap::from([("a.rs".to_owned(), ViewedState::Unviewed)]);
         assert!(review.mark(&files, true).is_err(), "not loaded yet");
         review.load_viewed();
@@ -772,7 +1047,8 @@ mod tests {
     fn marks_no_file_viewed_at_a_head_whose_files_arent_listed() -> Result<(), String> {
         let files = [file("a.rs")];
         let mut review = review();
-        review.listed = Some(review.commits.clone());
+        fetch(&mut review);
+        review.listed = review.range();
         review.load_viewed();
         let unviewed = BTreeMap::from([("a.rs".to_owned(), ViewedState::Unviewed)]);
         review.viewed_loaded(Some(unviewed));

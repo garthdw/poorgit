@@ -47,7 +47,7 @@ In the diff of a pushed commit, `G` opens the pull request at the selected line.
 
 With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 50 most recently updated open pull requests. Press `3` to focus the branches panel, then `[` to switch to the tab.
 
-Select a pull request to see its description, and the branch it goes into, such as `my-fix → main`. For one in a stack, the next line gives its position there and the branch that the stack goes into. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
+Select a pull request to see its description, and the branch it goes into, such as `my-fix → main`. For one in a stack, the next line gives its position there and the branch that the stack goes into. Its commits are listed under the description, the newest first. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
 poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do videos and SVG images in any terminal. Click an image or its description to open it in the browser.
 
@@ -104,6 +104,20 @@ In a file's diff, press `<space>` once you have read it. poorgit marks it as vie
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
 With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of the whole pull request is in dependency order too, unless you chose another view. The diff of a directory is always in path order.
+
+### See only what changed since
+
+When new commits arrive after you have reviewed a pull request, press `W` to choose which changes to show:
+
+| Key | Changes |
+|-----|---------|
+| `a` | All of them. |
+| `r` | Those since your last review, if there are commits after it. |
+| `1` to `9` | Those of the last commits, such as `2` for the last two. Select a menu item for more. |
+
+The files list then holds only the files with such changes, and the titles say which changes they are, such as `#7 since 1945cf7e`. Changes that a rebase or a merge of the base branch brought are left out, which needs git 2.40 or later. A file where they conflict with the pull request's may still show some.
+
+To comment on a deleted line, show all changes first.
 
 ### Comment on it
 

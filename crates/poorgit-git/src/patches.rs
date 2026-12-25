@@ -496,7 +496,7 @@ impl Repo {
     }
 
     /// Writes `object`, a commit as `git cat-file` prints it, giving its hash.
-    fn write_commit(&self, object: &str) -> Result<String> {
+    pub(crate) fn write_commit(&self, object: &str) -> Result<String> {
         let hash = self
             .writing(&["hash-object", "-t", "commit", "-w", "--stdin"])
             .stdout_given(object)?;

@@ -572,7 +572,7 @@ impl App {
                 let shown = self.commit_files.as_ref()?;
                 Some((shown.parent.clone(), shown.hash.clone()))
             }
-            View::ReviewFiles => self.reviews.review()?.source()?.range(),
+            View::ReviewFiles => self.reviews.review()?.range(),
             _ => None,
         }
     }

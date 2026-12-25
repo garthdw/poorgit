@@ -794,6 +794,7 @@ impl App {
                 pull_request,
                 change: ReviewChange::ChangeBase(base),
             }),
+            Chosen::ShowChanges { id, since } => self.show_changes(&id, since),
             Chosen::PickPullRequestRemote { from } => self.pick_pull_request_remote(from),
             Chosen::PickPullRequestBranch { from, remote } => {
                 self.pick_pull_request_branch(from, &remote)

@@ -1522,11 +1522,12 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::ReviewCommitsFetched {
             commits,
             merge_base,
+            history,
         } => {
             let Some(review) = &mut guard.review else {
                 return Answer::default();
             };
-            if !review.fetched(&commits, merge_base.clone()) {
+            if !review.fetched(&commits, merge_base.clone(), history) {
                 return Answer::default();
             }
             match merge_base {
@@ -1556,16 +1557,16 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 Err(error) => failed(error),
             }
         }
-        Event::ReviewFilesLoaded { commits, files } => {
+        Event::ReviewFilesLoaded { range, files } => {
             let state = &mut *guard;
-            let review = state.review.as_mut().filter(|it| it.commits == commits);
+            let review = (state.review.as_mut()).filter(|it| it.range().as_ref() == Some(&range));
             let (Some(review), Some(commit_files)) = (review, &mut state.commit_files) else {
                 return Answer::default();
             };
             match files {
                 Ok(files) => {
                     commit_files.tree.set_files(files);
-                    review.listed = Some(commits);
+                    review.listed = Some(range);
                     Answer {
                         event: guard.commit_files_loaded(),
                         ..Answer::default()

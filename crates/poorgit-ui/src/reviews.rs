@@ -4,12 +4,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 pub use poorgit_core::reviews::{
-    Commits, Item, Loaded, Mark, can_stack, code_of, items, place_name, place_of, rows_of,
+    Commits, Item, Loaded, Mark, can_stack, code_of, items, place_name, rows_of,
 };
-use poorgit_core::{Command, Review};
+use poorgit_core::{Command, DiffRange, Review};
 use poorgit_filetree::{FileTree, Options};
-use poorgit_git::File;
 use poorgit_git::bstr::BString;
+use poorgit_git::{CommitSubject, File};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
 use crate::list::{ListState, Listed, rebuild_tree};
@@ -44,7 +44,7 @@ pub struct Files {
     is_open: bool,
     pub tree: FileTree,
     pub list: ListState,
-    listing: Option<Commits>,
+    listing: Option<DiffRange>,
 }
 
 impl Files {
@@ -258,6 +258,11 @@ impl Reviews {
         Some(&self.selected_known()?.review)
     }
 
+    /// Which changes of the selected pull request are shown, as `Review::since_label` has it.
+    pub fn since_label(&self) -> String {
+        self.review().map(Review::since_label).unwrap_or_default()
+    }
+
     /// The review of pull request `id`, if it is still in the list.
     pub fn review_mut(&mut self, id: &str) -> Option<&mut Review> {
         Some(&mut self.known.get_mut(id)?.review)
@@ -282,6 +287,12 @@ impl Reviews {
         };
         self.is_fetching = true;
         Some(fetch)
+    }
+
+    /// Asks where the changes shown of the selected pull request start, if that is to be found.
+    pub fn find_start(&mut self) -> Option<Command> {
+        let id = &self.list.selected()?.id;
+        self.known.get_mut(id)?.review.find_start()
     }
 
     /// Asks for the threads of the selected pull request, if they aren't up to date.
@@ -409,15 +420,15 @@ impl Reviews {
     }
 
     /// Asks for the files of the pull request whose files are open, if those listed are of other
-    /// commits.
+    /// changes than it shows.
     pub fn list_files(&mut self) -> Option<Command> {
         let (files, review) = self.files_in_review()?;
-        let commits = Some(&review.commits);
-        if review.listed.as_ref() == commits || files.listing.as_ref() == commits {
+        let range = review.range();
+        if review.listed == range || files.listing == range {
             return None;
         }
         let load = review.load_files()?;
-        files.listing = commits.cloned();
+        files.listing = range;
         Some(load)
     }
 
@@ -430,24 +441,25 @@ impl Reviews {
         self.list_files()
     }
 
-    /// Takes the files listed between `commits`, or closes them if they couldn't be, unless others
-    /// are wanted by now.
-    pub fn files_listed(&mut self, commits: Commits, listed: Option<Vec<File>>) {
+    /// Takes the files listed in `range`, or closes them if they couldn't be, unless others are
+    /// wanted by now, and says whether it did.
+    pub fn files_listed(&mut self, range: DiffRange, listed: Option<Vec<File>>) -> bool {
         let files = self.files.as_mut();
-        let Some(files) = files.filter(|files| files.listing.as_ref() == Some(&commits)) else {
-            return;
+        let Some(files) = files.filter(|files| files.listing.as_ref() == Some(&range)) else {
+            return false;
         };
         files.listing = None;
         let Some(listed) = listed else {
             files.is_open = false;
-            return;
+            return true;
         };
         rebuild_tree(&mut files.tree, &mut files.list, |tree| {
             tree.set_files(listed);
         });
         if let Some(known) = self.known.get_mut(&files.of) {
-            known.review.listed = Some(commits);
+            known.review.listed = Some(range);
         }
+        true
     }
 
     /// Asks which of the files open are viewed, if that may have changed.
@@ -463,10 +475,17 @@ impl Reviews {
         }
     }
 
-    pub fn fetched(&mut self, commits: Commits, merge_base: Result<String, String>) {
+    pub fn fetched(
+        &mut self,
+        commits: Commits,
+        merge_base: Result<String, String>,
+        history: Vec<CommitSubject>,
+    ) {
         self.is_fetching = false;
         for known in self.known.values_mut() {
-            known.review.fetched(&commits, merge_base.clone());
+            known
+                .review
+                .fetched(&commits, merge_base.clone(), history.clone());
         }
     }
 

@@ -249,10 +249,14 @@ impl Server {
             Event::ReviewCommitsFetched {
                 commits,
                 merge_base,
+                history,
             } => {
                 let mut replies = Vec::new();
                 for open in self.reviews.values_mut() {
-                    if !open.review.fetched(&commits, merge_base.clone()) {
+                    if !open
+                        .review
+                        .fetched(&commits, merge_base.clone(), history.clone())
+                    {
                         continue;
                     }
                     if let Err(error) = &merge_base {
@@ -272,10 +276,10 @@ impl Server {
                 }
                 replies
             }
-            Event::ReviewFilesLoaded { commits, files } => {
+            Event::ReviewFilesLoaded { range, files } => {
                 let opened = self.reviews.values_mut();
                 opened
-                    .filter(|open| open.review.commits == commits)
+                    .filter(|open| open.review.range().as_ref() == Some(&range))
                     .flat_map(|open| match &files {
                         Ok(files) => {
                             open.files = Some(files.clone());

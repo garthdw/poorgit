@@ -14,9 +14,9 @@ use poorgit_diff::{CustomPatch, FileInPatch};
 use poorgit_filetree::Layout;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, FastForwardPreference,
-    File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote, RemoteTip, Reset, Stop,
-    Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
+    Branch, Commit as GitCommit, CommitChanges, CommitStatus, CommitSubject, DiffSide,
+    FastForwardPreference, File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote,
+    RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
 };
 use poorgit_hosting::forge::{Fetched, HostedRemote};
 use poorgit_hosting::pull_request::{Comment, PullRequest, ReviewRequest, Reviewable, ViewedState};
@@ -1186,6 +1186,7 @@ pub(super) fn reviewable(app: &App, number: u64) -> Reviewable {
         conflicts: Some(false),
         auto_merge: false,
         pending: 0,
+        reviewed: None,
     }
 }
 
@@ -1226,6 +1227,12 @@ pub(super) fn review_commits_fetched(
     app.update(Message::Core(Event::ReviewCommitsFetched {
         commits: review_commits(number),
         merge_base: merge_base.map(Into::into).map_err(Into::into),
+        history: [format!("head{number}"), "second".into(), "first".into()]
+            .map(|hash| CommitSubject {
+                subject: format!("Commit {hash}"),
+                hash,
+            })
+            .to_vec(),
     }))
 }
 
@@ -1277,8 +1284,7 @@ pub(super) fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
         key(&mut app, "<enter>"),
         [
             Effect::Core(Command::LoadReviewFiles {
-                commits: review_commits(7),
-                merge_base: "start".into()
+                range: (Some("start".into()), "head7".into()),
             }),
             Effect::Core(Command::LoadViewedFiles(Box::new(reviewable(&app, 7)))),
         ],
@@ -1297,7 +1303,7 @@ pub(super) fn app_with_review_files(viewed: &[(&str, ViewedState)]) -> App {
 pub(super) fn review_files_loaded(app: &mut App, number: u64) -> Vec<Effect> {
     let files = ["README.md", "src/a.rs", "src/b.rs", "test.rs"];
     app.update(Message::Core(Event::ReviewFilesLoaded {
-        commits: review_commits(number),
+        range: (Some("start".into()), format!("head{number}")),
         files: Ok(files.map(|path| file(b"M ", path)).to_vec()),
     }))
 }

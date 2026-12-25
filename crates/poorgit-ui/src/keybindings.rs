@@ -424,6 +424,8 @@ pub struct BranchesKeys {
     pub stack_pull_request: Keybinding,
     /// Selects the next file of a pull request that the user has yet to view.
     pub next_unviewed_file: Keybinding,
+    /// Chooses which changes of a pull request to show, such as those since a commit.
+    pub show_changes_since: Keybinding,
 }
 
 impl Default for BranchesKeys {
@@ -448,6 +450,7 @@ impl Default for BranchesKeys {
             merge_pull_request: keys(&["m"]),
             stack_pull_request: keys(&["s"]),
             next_unviewed_file: keys(&["u"]),
+            show_changes_since: keys(&["W"]),
         }
     }
 }
