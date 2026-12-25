@@ -64,7 +64,7 @@ impl ResetPlan {
 impl Repo {
     /// How to do `reset`. It never deletes a repository in this one, nor a linked worktree.
     pub fn plan_reset(&self, reset: &Reset) -> Result<ResetPlan> {
-        let status = self.git_stdout(&STATUS)?;
+        let status = self.reading(&STATUS).stdout()?;
         let index = self.repo.index_or_empty()?;
         let (submodules, files): (Vec<File>, Vec<File>) =
             parse_porcelain(&status)?.into_iter().partition(|file| {
@@ -207,9 +207,10 @@ impl Repo {
         let mut patch = tempfile::NamedTempFile::new().context("couldn't make a file")?;
         let patch_path = patch.path().display().to_string();
         let output = format!("--output={patch_path}");
-        self.git_stdout(&[&STAGED[..], &PATCH, &["--diff-filter=d", &output, "--"]].concat())?;
+        self.reading(&[&STAGED[..], &PATCH, &["--diff-filter=d", &output, "--"]].concat())
+            .stdout()?;
         let deleted = ["--name-only", "-z", "--diff-filter=D", "--"];
-        let deleted = self.git_stdout(&[&STAGED[..], &deleted].concat())?;
+        let deleted = self.reading(&[&STAGED[..], &deleted].concat()).stdout()?;
         // git refuses to put back a file that is still there, as `git rm --cached` leaves it. Its
         // deletion is only staged, so there is nothing to put back.
         let mut gone = Vec::new();
@@ -218,19 +219,23 @@ impl Repo {
                 gone.push(path);
             }
         }
-        let gone = self.git_on_paths(&[&STAGED[..], &PATCH, &["--"]].concat(), &gone)?;
+        let gone = self.git_on_paths(
+            self.reading(&[&STAGED[..], &PATCH, &["--"]].concat()),
+            &gone,
+        )?;
         patch.as_file_mut().seek(SeekFrom::End(0))?;
         patch.write_all(&gone)?;
         patch.flush()?;
         // git takes an empty patch for an error.
         if patch.as_file().metadata()?.len() > 0 {
-            self.git_stdout(&[
+            self.writing(&[
                 "apply",
                 "--reverse",
                 "--whitespace=nowarn",
                 "--no-ignore-whitespace",
                 &patch_path,
-            ])?;
+            ])
+            .stdout()?;
         }
         self.reset("HEAD", ResetMode::Mixed, None)
     }
@@ -250,7 +255,7 @@ impl Repo {
         // `submodule.recurse` would have it lose the changes in submodules.
         let reset = ["reset", "--no-recurse-submodules", mode, to, "--"];
         let action = reflog_action.map(|action| ("GIT_REFLOG_ACTION", action));
-        self.git_stdout_with(&reset, action.as_slice())?;
+        self.writing(&reset).with_env(action.as_slice()).stdout()?;
         Ok(())
     }
 
@@ -272,7 +277,8 @@ impl Repo {
                 );
             }
         }
-        let untracked = self.git_on_paths(&["ls-files", "-z", "--others", "--"], &places)?;
+        let untracked =
+            self.git_on_paths(self.reading(&["ls-files", "-z", "--others", "--"]), &places)?;
         let untracked: Vec<BString> = nul_separated(&untracked).map(BString::from).collect();
         let mut overwritten = self.changed_from(to, &untracked)?;
         overwritten.extend(self.hidden_edits()?);
@@ -333,10 +339,12 @@ impl Repo {
             "--",
         ];
         let (committed, differing) = with_temporary_index(|env| {
-            self.git_stdout_with(&["read-tree", commit], env)?;
+            self.reading(&["read-tree", commit])
+                .with_env(env)
+                .stdout()?;
             Ok((
-                self.git_on_paths_with(&["ls-files", "-z", "--"], paths, env)?,
-                self.git_on_paths_with(&diff, paths, env)?,
+                self.git_on_paths(self.reading(&["ls-files", "-z", "--"]).with_env(env), paths)?,
+                self.git_on_paths(self.reading(&diff).with_env(env), paths)?,
             ))
         })?;
         let committed: BTreeSet<&[u8]> = nul_separated(&committed).collect();
@@ -454,7 +462,7 @@ mod tests {
     fn outcome(repo: &Repo, reset: &Reset) -> Result<(Vec<DiscardLoss>, Vec<String>)> {
         let plan = repo.plan_reset(reset)?;
         repo.carry_out_reset(&plan)?;
-        let status = repo.git_stdout(&["status", "--porcelain"])?;
+        let status = repo.reading(&["status", "--porcelain"]).stdout()?;
         let status = status.lines().map(|line| line.to_str_lossy().into_owned());
         Ok((plan.losses, status.collect()))
     }
@@ -548,7 +556,7 @@ mod tests {
         let script = "echo staged > kept; echo staged > added; git add .; echo unstaged > kept";
         let (dir, repo) = repo_after(script)?;
         assert!(outcome(&repo, &Reset::Staged).is_err());
-        let left = repo.git_stdout(&["status", "--porcelain"])?;
+        let left = repo.reading(&["status", "--porcelain"]).stdout()?;
         assert_eq!(left.as_bstr(), "A  added\nMM kept\n");
         assert!(dir.path().join("added").exists());
         Ok(())

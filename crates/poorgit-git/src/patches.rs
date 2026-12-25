@@ -276,7 +276,7 @@ impl Repo {
                     &options.plain(),
                 )?;
                 crate::only_files(&mut command, &paths)?;
-                let output = self.git_stdout(&command.args)?;
+                let output = command.stdout()?;
                 String::from_utf8(output)
                     .context("can't build a patch from a diff that isn't UTF-8")
             })
@@ -292,21 +292,23 @@ impl Repo {
             args.push("--reverse");
         }
         args.push("-");
-        self.git_with_stdin(&args, patch, &ENGLISH)?;
+        self.writing(&args).with_env(&ENGLISH).stdout_given(patch)?;
         Ok(())
     }
 
     /// The diff from `HEAD` to commit `hash`, to apply as a patch.
     pub fn diff_head_to(&self, hash: &str) -> Result<String> {
         let range = format!("HEAD..{hash}");
-        let output = self.git_stdout(&[
-            "-c",
-            "diff.noprefix=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-color",
-            range.as_ref(),
-        ])?;
+        let output = self
+            .reading(&[
+                "-c",
+                "diff.noprefix=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+                range.as_ref(),
+            ])
+            .stdout()?;
         String::from_utf8(output).context("can't move a patch whose diff isn't UTF-8")
     }
 
@@ -319,7 +321,7 @@ impl Repo {
             .first_parent(hash)?
             .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
-        let object = self.git_stdout(&["cat-file", "commit", hash])?;
+        let object = self.reading(&["cat-file", "commit", hash]).stdout()?;
         let object = object.to_str_lossy();
         let parent = self.write_commit(&with_header(&object, "tree", &tree))?;
         self.write_commit(&with_header(&object, "parent", &parent))
@@ -329,9 +331,9 @@ impl Repo {
     /// index, made without touching the repository's own.
     pub(crate) fn changed_tree(&self, from: &str, args: &[&str], input: &str) -> Result<String> {
         with_temporary_index(|env| {
-            self.git_stdout_with(&["read-tree", from], env)?;
-            self.git_with_stdin(args, input, env)?;
-            let tree = self.git_stdout_with(&["write-tree"], env)?;
+            self.reading(&["read-tree", from]).with_env(env).stdout()?;
+            self.writing(args).with_env(env).stdout_given(input)?;
+            let tree = self.writing(&["write-tree"]).with_env(env).stdout()?;
             Ok(tree.to_str_lossy().trim().to_owned())
         })
     }
@@ -403,7 +405,9 @@ impl Repo {
             PatchStep::Stash(message) => {
                 if self.has_changes_to_tracked_files()? {
                     self.stash_tracked(message)?;
-                    let stashed = self.git_stdout(&["rev-parse", "--verify", "refs/stash"])?;
+                    let stashed = self
+                        .reading(&["rev-parse", "--verify", "refs/stash"])
+                        .stdout()?;
                     let stashed = stashed.to_str()?.trim();
                     for step in later {
                         if let PatchStep::StashPop(entry) = step {
@@ -477,14 +481,15 @@ impl Repo {
                 }
                 if *onto == Some(self.head_hash()?) {
                     // As a rebase commits, without the hooks that could refuse it.
-                    self.git_stdout(&[
+                    self.writing(&[
                         "commit",
                         "--no-verify",
                         "--allow-empty",
                         "--allow-empty-message",
                         "-C",
                         hash,
-                    ])?;
+                    ])
+                    .stdout()?;
                 }
             }
         }
@@ -493,11 +498,9 @@ impl Repo {
 
     /// Writes `object`, a commit as `git cat-file` prints it, giving its hash.
     fn write_commit(&self, object: &str) -> Result<String> {
-        let hash = self.git_with_stdin(
-            &["hash-object", "-t", "commit", "-w", "--stdin"],
-            object,
-            &[],
-        )?;
+        let hash = self
+            .writing(&["hash-object", "-t", "commit", "-w", "--stdin"])
+            .stdout_given(object)?;
         Ok(hash.to_str_lossy().trim().to_owned())
     }
 }

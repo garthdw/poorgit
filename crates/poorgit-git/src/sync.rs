@@ -231,7 +231,7 @@ impl Repo {
             args.push("--all");
         }
         args.push("--no-write-fetch-head");
-        GitCommand::new(&self.workdir, &args)
+        GitCommand::writing(&self.workdir, &args)
     }
 
     /// `git pull` that doesn't stop for a merge message or a rebase's todo list, from `upstream`
@@ -250,7 +250,7 @@ impl Repo {
         if let Some(upstream) = upstream {
             args.extend(["--set-upstream", &upstream.remote, &upstream.branch]);
         }
-        GitCommand::new(&self.workdir, args)
+        GitCommand::writing(&self.workdir, args)
     }
 
     /// How a pull went, given what it printed: `Diverged` if it has to be told more. Fails too
@@ -281,20 +281,21 @@ impl Repo {
         };
         // Empty for a submodule's, which isn't in this repository.
         let find = ["rev-parse", "--verify", "--quiet", hash];
-        let stashed = self.git_with(&find, &[])?.stdout;
+        let stashed = self.reading(&find).output()?.stdout;
         let stashed = stashed.to_str()?.trim();
         if stashed.is_empty() {
             return Ok(());
         }
         // git keeps it itself if it conflicted.
-        let entries = self.git_stdout(&["stash", "list", "--format=%H"])?;
+        let entries = self.reading(&["stash", "list", "--format=%H"]).stdout()?;
         if entries.lines().any(|entry| entry == stashed.as_bytes())
             || self.only_staged_in(stashed)?.is_empty()
         {
             return Ok(());
         }
         let message = "Staged before pulling";
-        self.git_stdout(&["stash", "store", "-m", message, stashed])?;
+        self.writing(&["stash", "store", "-m", message, stashed])
+            .stdout()?;
         bail!("Some staged changes are now only in the stash, as '{message}'.")
     }
 
@@ -350,10 +351,10 @@ impl Repo {
             ]);
         }
         Ok(Push {
-            command: GitCommand::new(&self.workdir, args),
+            command: GitCommand::writing(&self.workdir, args),
             find_tip: to.or_else(|| Some(lease?.of.clone())).map(|to| {
                 let args = ["ls-remote", &to.remote, &to.branch];
-                let command = GitCommand::new(&self.workdir, args);
+                let command = GitCommand::reading(&self.workdir, args);
                 (to, command)
             }),
         })
@@ -464,7 +465,7 @@ impl Repo {
             "--get-regexp",
             r"^remote\..*\.gh-resolved$",
         ];
-        let output = self.git(&args)?;
+        let output = self.reading(&args).output()?;
         // git exits with 1 when no key matches.
         if output.status.code() == Some(1) {
             return Ok(None);
@@ -603,7 +604,9 @@ impl Repo {
             bail!("Cannot move commits from a detached head");
         };
         let upstream = format!("{branch}@{{upstream}}^{{commit}}");
-        let upstream = self.git_line(&["rev-parse", "--verify", "--quiet", &upstream]);
+        let upstream = self
+            .reading(&["rev-parse", "--verify", "--quiet", &upstream])
+            .line();
         let (Ok(upstream), Some(head)) = (upstream, self.head_id()?) else {
             bail!("Cannot move commits from a branch that has no upstream branch");
         };
@@ -619,7 +622,7 @@ impl Repo {
         let mut args = vec!["rev-list", "--first-parent", "--reverse", "HEAD"];
         args.extend(excluded.iter().map(String::as_str));
         args.push("--");
-        let hashes = self.git_stdout(&args)?;
+        let hashes = self.reading(&args).stdout()?;
         ensure!(
             head != upstream && (base.is_none() || !hashes.trim().is_empty()),
             "There are no unpushed commits to move to a new branch"
@@ -685,7 +688,7 @@ impl Repo {
                         )
                     });
                 let args = ["fetch", "--no-write-fetch-head", remote].map(String::from);
-                GitCommand::new(&self.workdir, args.into_iter().chain(refspecs))
+                GitCommand::writing(&self.workdir, args.into_iter().chain(refspecs))
             })
             .collect()
     }
@@ -701,7 +704,7 @@ impl Repo {
                     .filter(|branch| branch.remote == *remote)
                     .map(|branch| format!("refs/heads/{}", branch.branch));
                 let args = ["push", remote, "--delete"].map(String::from);
-                GitCommand::new(&self.workdir, args.into_iter().chain(refs))
+                GitCommand::writing(&self.workdir, args.into_iter().chain(refs))
             })
             .collect()
     }
@@ -776,15 +779,16 @@ impl Repo {
         match &fast_forward.worktree {
             // A branch checked out nowhere is nothing but a ref to move.
             None => {
-                let old = self.git_stdout(&["rev-parse", branch_ref.as_ref()])?;
-                self.git_stdout(&[
+                let old = self.reading(&["rev-parse", branch_ref.as_ref()]).stdout()?;
+                self.writing(&[
                     "update-ref".as_ref(),
                     "-m".as_ref(),
                     "poorgit: update to upstream branch".as_ref(),
                     branch_ref.as_ref(),
                     upstream.as_ref(),
                     old.trim().to_os_str()?,
-                ])?;
+                ])
+                .stdout()?;
             }
             // One checked out moves its worktree's files with it.
             Some(worktree) => {
@@ -796,7 +800,7 @@ impl Repo {
                     args.extend(["reset", "--keep"]);
                 }
                 args.push(&upstream);
-                GitCommand::new(worktree, args).run()?;
+                GitCommand::writing(worktree, args).run()?;
             }
         }
         Ok(())
@@ -820,13 +824,16 @@ impl Repo {
                 .map(|value| format!("^{value}")),
         );
         args.push("--".into());
-        Ok(!self.git_stdout(&args)?.trim().is_empty())
+        Ok(!self.reading(&args).stdout()?.trim().is_empty())
     }
 
     /// The values `reference` had before its current one, as far back as its reflog goes, as
     /// lazygit's `previousUpstreamValues`; none without a reflog.
     fn previous_values(&self, reference: &str) -> Vec<String> {
-        let Ok(log) = self.git_stdout(&["reflog", "show", "--format=%H", reference]) else {
+        let Ok(log) = self
+            .reading(&["reflog", "show", "--format=%H", reference])
+            .stdout()
+        else {
             return Vec::new();
         };
         // Each entry is a value the ref was updated to.
@@ -837,12 +844,15 @@ impl Repo {
             .collect();
         // The value before the oldest entry can only be named by counting back to it, and is
         // missing where that entry created the ref.
-        if let Ok(before) = self.git_stdout(&[
-            "rev-parse",
-            "-q",
-            "--verify",
-            format!("{reference}@{{{}}}", values.len()).as_str(),
-        ]) {
+        if let Ok(before) = self
+            .reading(&[
+                "rev-parse",
+                "-q",
+                "--verify",
+                format!("{reference}@{{{}}}", values.len()).as_str(),
+            ])
+            .stdout()
+        {
             values.push(before.trim().to_str_lossy().into_owned());
         }
         values
@@ -851,12 +861,14 @@ impl Repo {
     /// Whether tracked files, in the working tree or the index, differ from `HEAD`, leaving out
     /// submodules, as lazygit's `HasChangesToTrackedFiles`.
     pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
-        let status = self.git_stdout(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules",
-        ])?;
+        let status = self
+            .reading(&[
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules",
+            ])
+            .stdout()?;
         Ok(!status.trim().is_empty())
     }
 }
@@ -928,7 +940,7 @@ impl GitCommand {
         let mut writer = pty.take_writer()?;
         let mut watcher = PromptWatcher::default();
         let mut output = Vec::new();
-        let mut log = command_log::Output::new(&self.args, self.logged);
+        let mut log = command_log::Output::new(self.logged);
         // A program that asks without turning the terminal's echo off prints what is typed.
         let mut secrets = Vec::new();
         let mut buffer = [0; 4096];
@@ -1017,15 +1029,16 @@ impl Commands {
         ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<()> {
         let args = ["fetch", "--no-write-fetch-head", "--no-tags", remote];
-        GitCommand::new(self.workdir(), args.into_iter().chain(commits))
+        GitCommand::writing(self.workdir(), args.into_iter().chain(commits))
             .run_with_credentials(ask)?;
         Ok(())
     }
 
     fn conflicts(&self, base: &str, head: &str) -> Result<BTreeSet<BString>> {
         let args = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
-        let command = GitCommand::new(self.workdir(), args.into_iter().chain(["-z", base, head]));
-        let output = command.std_command().output()?;
+        let command =
+            GitCommand::reading(self.workdir(), args.into_iter().chain(["-z", base, head]));
+        let output = command.output()?;
         // git exits with 1 for conflicts, but for a commit it lacks too, then without a tree.
         let has_merged = output.status.code() == Some(1) && !output.stdout.is_empty();
         let merged = if has_merged {
@@ -1039,7 +1052,7 @@ impl Commands {
     }
 
     fn merge_base(&self, base: &str, head: &str) -> Result<String> {
-        let found = GitCommand::new(self.workdir(), ["merge-base", base, head]).read()?;
+        let found = GitCommand::reading(self.workdir(), ["merge-base", base, head]).stdout()?;
         Ok(found.to_str()?.trim().to_owned())
     }
 }

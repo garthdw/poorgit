@@ -1,7 +1,7 @@
 //! Discarding changes in the working tree, as lazygit's files panel does.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -197,7 +197,7 @@ impl Repo {
         let is_sparse = self.repo.config_snapshot().boolean("core.sparseCheckout") == Some(true);
         if is_sparse && !absent.is_empty() {
             let check = ["sparse-checkout", "check-rules", "-z"];
-            let included = self.git_with_stdin(&check, &absent.join("\0"), &[])?;
+            let included = self.reading(&check).stdout_given(&absent.join("\0"))?;
             let included: Vec<&[u8]> = nul_separated(&included).collect();
             absent.retain(|path| !included.contains(&path.as_bytes()));
             skipped.extend(absent.into_iter().map(BString::from));
@@ -349,7 +349,7 @@ impl Repo {
     pub fn carry_out(&self, plan: &DiscardPlan) -> Result<()> {
         // Before what `reset` puts back, which may be a directory in place of one of them.
         self.remove_from_index(&plan.unstage)?;
-        self.git_on_paths(&["reset", "--"], &plan.reset)?;
+        self.git_on_paths(self.writing(&["reset", "--"]), &plan.reset)?;
         for path in &plan.delete {
             let removed = if is_directory(path) {
                 std::fs::remove_dir_all(path)
@@ -363,7 +363,7 @@ impl Repo {
                 remove_empty_parents(path, directory)?;
             }
         }
-        self.git_on_paths(&["checkout", "--"], &plan.restore)?;
+        self.git_on_paths(self.writing(&["checkout", "--"]), &plan.restore)?;
         Ok(())
     }
 
@@ -379,7 +379,7 @@ impl Repo {
             "--no-ignore-whitespace",
             "-",
         ];
-        self.git_with_stdin(&args, patch, &[])?;
+        self.writing(&args).stdout_given(patch)?;
         self.remove_from_index(new)
     }
 
@@ -418,7 +418,10 @@ impl Repo {
             &["--ignored".as_ref(), "--".as_ref(), directory.as_os_str()],
         ]
         .concat();
-        let status = self.git_stdout_with(&args, &[("GIT_LITERAL_PATHSPECS", "1")])?;
+        let status = self
+            .reading(&args)
+            .with_env(&[("GIT_LITERAL_PATHSPECS", "1")])
+            .stdout()?;
         losses.extend(ignored(&status));
         Ok(())
     }
@@ -453,7 +456,7 @@ impl Repo {
             self.find_prunable_losses(&git_dir, &path, losses)?;
         }
         let changes = GitCommand::reading_repository(worktree, CHANGES.map(OsStr::new))
-            .read()
+            .stdout()
             .with_context(|| format!("couldn't check {path}"))?;
         if !changes.is_empty() {
             losses.push(DiscardLoss::Changes(path));
@@ -477,7 +480,7 @@ impl Repo {
             &COMMITS_ON_NO_BRANCH.map(OsStr::new)[..],
         ]
         .concat();
-        if !self.git_stdout_with(&args, &[])?.is_empty() {
+        if !self.reading(&args).stdout()?.is_empty() {
             losses.push(DiscardLoss::Commits(path.into()));
         }
         Ok(())
@@ -610,12 +613,15 @@ impl Repo {
         // One not checked out has no changes to keep, and git there would stash this repository's.
         let git_dir = submodule.join(".git");
         if exists(&git_dir) && self.file_above(&git_dir).is_none() {
-            GitCommand::new(&submodule, ["stash", "--include-untracked"]).run()?;
+            GitCommand::writing(&submodule, ["stash", "--include-untracked"]).run()?;
         }
         if !self.modes_in_head(&[path])?.is_empty() {
-            self.git_on_paths(&["reset", "--"], &[path])?;
+            self.git_on_paths(self.writing(&["reset", "--"]), &[path])?;
         }
-        self.git_on_paths(&["submodule", "update", "--init", "--force", "--"], &[path])?;
+        self.git_on_paths(
+            self.writing(&["submodule", "update", "--init", "--force", "--"]),
+            &[path],
+        )?;
         Ok(())
     }
 
@@ -627,7 +633,7 @@ impl Repo {
         if paths.is_empty() || !self.has_commits()? {
             return Ok(BTreeMap::new());
         }
-        let entries = self.git_on_paths(&["ls-tree", "-z", "HEAD", "--"], paths)?;
+        let entries = self.git_on_paths(self.reading(&["ls-tree", "-z", "HEAD", "--"]), paths)?;
         Ok(nul_separated(&entries)
             .filter_map(|entry| {
                 let (entry, path) = entry.split_once_str("\t")?;
@@ -637,24 +643,14 @@ impl Repo {
             .collect())
     }
 
-    /// Runs git with `args`, the last being `--`, then `paths`, unless there are none, giving its
-    /// stdout. The paths are taken literally: as a pattern, `[id].ts` would be `i.ts` too. Those
-    /// that don't fit in the arguments of one command are given in a file, or for a command that
-    /// takes none and does the same for each path, to several.
+    /// What `command`, whose last argument is `--`, prints for `paths`, unless there are none. The
+    /// paths are taken literally: as a pattern, `[id].ts` would be `i.ts` too. Those that don't fit
+    /// in the arguments of one command are given in a file, or for a command that takes none and
+    /// does the same for each path, to several.
     pub(crate) fn git_on_paths(
         &self,
-        args: &[&str],
+        command: GitCommand,
         paths: &[impl AsRef<BStr>],
-    ) -> Result<Vec<u8>> {
-        self.git_on_paths_with(args, paths, &[])
-    }
-
-    /// As `git_on_paths`, with environment variables `env` set.
-    pub(crate) fn git_on_paths_with(
-        &self,
-        args: &[&str],
-        paths: &[impl AsRef<BStr>],
-        env: &[(&str, &str)],
     ) -> Result<Vec<u8>> {
         if paths.is_empty() {
             return Ok(Vec::new());
@@ -663,7 +659,8 @@ impl Repo {
             .iter()
             .map(|path| gix::path::from_bstr(path.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
-        let literally = [&[("GIT_LITERAL_PATHSPECS", "1")], env].concat();
+        let command = command.with_env(&[("GIT_LITERAL_PATHSPECS", "1")]);
+        let args = &command.args;
         let as_spelled = as_spelled(args, &paths, self.composes_accents());
         let mut batches = vec![Vec::new()];
         let mut size = 0;
@@ -677,7 +674,12 @@ impl Repo {
             size += length;
             batches.last_mut().context("no batch")?.push(path);
         }
-        if batches.len() > 1 && matches!(args, ["add" | "checkout" | "reset" | "rm", ..]) {
+        let takes_file = ["add", "checkout", "reset", "rm"].map(OsStr::new);
+        if batches.len() > 1
+            && args
+                .first()
+                .is_some_and(|name| takes_file.contains(&&**name))
+        {
             let mut file = tempfile::NamedTempFile::new().context("couldn't make a file")?;
             for path in &paths {
                 file.write_all(path.as_os_str().as_encoded_bytes())?;
@@ -685,15 +687,18 @@ impl Repo {
             }
             file.flush()?;
             let from_file = format!("--pathspec-from-file={}", file.path().display());
-            let args = args.iter().copied().filter(|arg| *arg != "--");
-            let args: Vec<&str> = args.chain([&*from_file, "--pathspec-file-nul"]).collect();
-            return self.git_stdout_with(&args, &literally);
+            let args = args
+                .iter()
+                .map(OsString::as_os_str)
+                .filter(|arg| *arg != "--");
+            let from_file = [&*from_file, "--pathspec-file-nul"].map(OsStr::new);
+            return command.with_args(args.chain(from_file)).stdout();
         }
         let mut output = Vec::new();
         for batch in batches {
-            let options = as_spelled.iter().chain(args);
-            let args: Vec<&OsStr> = options.map(OsStr::new).chain(batch).collect();
-            output.extend(self.git_stdout_with(&args, &literally)?);
+            let options = as_spelled.iter().map(OsStr::new);
+            let options = options.chain(args.iter().map(OsString::as_os_str));
+            output.extend(command.with_args(options.chain(batch)).stdout()?);
         }
         Ok(output)
     }
@@ -1506,7 +1511,7 @@ mod tests {
                 assert_eq!(statuses(&repo)?.concat(), left, "{script}");
                 discard(&repo, Discards::All, &repo.status(50)?, &[])?;
                 assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
-                let skipped = repo.git_stdout(&["ls-files", "-t", "out/b"])?;
+                let skipped = repo.reading(&["ls-files", "-t", "out/b"]).stdout()?;
                 assert_eq!(skipped.as_bstr(), "S out/b\n", "{script}");
                 assert!(!dir.path().join("out/b").exists(), "{script}");
             }

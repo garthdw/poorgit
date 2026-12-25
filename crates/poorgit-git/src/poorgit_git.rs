@@ -345,7 +345,7 @@ impl IndexCopy {
         let copy = Self {
             directory: tempfile::tempdir().context("couldn't make a directory")?,
         };
-        let index = GitCommand::new(workdir, ["rev-parse", "--git-path", "index"]).read()?;
+        let index = GitCommand::reading(workdir, ["rev-parse", "--git-path", "index"]).stdout()?;
         let index = workdir.join(gix::path::from_bstr(index.trim_end().as_bstr())?);
         // A repository without commits may have no index yet, which git starts afresh.
         if index.is_file() {
@@ -404,7 +404,8 @@ pub struct GitCommand {
     pub env: Vec<(String, String)>,
     /// What runs once a lock another git process held stops it.
     pub on_lock_error: LockRecovery,
-    /// Whether it goes in the command log, as all but a background fetch's do.
+    /// Whether it goes in the command log, as what changes something does, but for a background
+    /// fetch.
     pub logged: bool,
     /// Whether `run` logs what it prints as it prints it, as lazygit's `StreamOutput` does for
     /// a commit, whose hooks can take a while.
@@ -412,7 +413,17 @@ pub struct GitCommand {
 }
 
 impl GitCommand {
-    fn new(workdir: &Path, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
+    /// A command that only reads, or changes nothing but an index of its own. It isn't logged: it
+    /// says nothing about what poorgit did, and a refresh would bury the rest under such commands.
+    fn reading(workdir: &Path, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
+        Self {
+            logged: false,
+            ..Self::writing(workdir, args)
+        }
+    }
+
+    /// A command that changes something, for the command log to show.
+    fn writing(workdir: &Path, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
         Self {
             workdir: workdir.to_owned(),
             args: args.into_iter().map(Into::into).collect(),
@@ -430,14 +441,66 @@ impl GitCommand {
         directory: &Path,
         args: impl IntoIterator<Item = impl Into<OsString>>,
     ) -> Self {
-        let mut command = Self::new(directory, ["--no-optional-locks", "--work-tree=."]);
+        let mut command = Self::reading(directory, ["--no-optional-locks", "--work-tree=."]);
         command.args.extend(args.into_iter().map(Into::into));
         command
     }
 
+    fn with_env(mut self, env: &[(&str, &str)]) -> Self {
+        let env = env
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        self.env.extend(env);
+        self
+    }
+
+    /// What the command prints and how it exits, once no lock stops it (`on_lock_error`).
+    fn output(&self) -> Result<Output> {
+        self.output_given("")
+    }
+
     /// What the command prints, failing unless it succeeds.
-    fn read(&self) -> Result<Vec<u8>> {
-        check_output(&self.args, self.std_command().output()?)
+    fn stdout(&self) -> Result<Vec<u8>> {
+        self.stdout_given("")
+    }
+
+    /// The line the command prints, failing unless it succeeds.
+    fn line(&self) -> Result<String> {
+        Ok(self.stdout()?.to_str_lossy().trim().to_owned())
+    }
+
+    /// As `stdout`, with `input` on the command's stdin.
+    fn stdout_given(&self, input: &str) -> Result<Vec<u8>> {
+        check_output(&self.args, self.output_given(input)?)
+    }
+
+    fn output_given(&self, input: &str) -> Result<Output> {
+        self.log();
+        lock_errors::retrying(
+            self,
+            |command| command.output_once(input),
+            |result| match result {
+                Ok(output) if !output.status.success() => {
+                    Some(output.stderr.to_str_lossy().into_owned())
+                }
+                _ => None,
+            },
+        )
+    }
+
+    fn output_once(&self, input: &str) -> Result<Output> {
+        let couldnt_run = || format!("couldn't run {}", self.display());
+        let mut child = self
+            .std_command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(couldnt_run)?;
+        let mut stdin = child.stdin.take().context("git has no stdin")?;
+        stdin.write_all(input.as_bytes())?;
+        drop(stdin);
+        child.wait_with_output().with_context(couldnt_run)
     }
 
     /// Another command, `args`, in the same working tree and environment, recovering as this
@@ -469,10 +532,12 @@ impl GitCommand {
     /// a lock (`on_lock_error`).
     pub fn run(&self) -> Result<()> {
         self.log();
-        lock_errors::retrying(self, GitCommand::run_once)
+        lock_errors::retrying(self, GitCommand::run_once, |result| {
+            result.as_ref().err().map(|error| format!("{error:#}"))
+        })
     }
 
-    /// Logs the command to the command log, unless it only reads or isn't `logged`.
+    /// Logs the command to the command log, if it is `logged`.
     pub fn log(&self) {
         if self.logged {
             command_log::command(&self.args);
@@ -490,7 +555,7 @@ impl GitCommand {
             .spawn()
             .with_context(|| format!("couldn't run {}", self.display()))?;
         let mut output = Vec::new();
-        let mut log = command_log::Output::new(&self.args, self.logged && self.streams_output);
+        let mut log = command_log::Output::new(self.logged && self.streams_output);
         let mut buffer = [0; 4096];
         loop {
             let read = match std::io::Read::read(&mut reader, &mut buffer) {
@@ -692,7 +757,9 @@ impl Repo {
     /// Boolean setting `key`, false if it isn't set. Asked of git rather than gix, so that it is
     /// the answer of the git that commits.
     fn config_flag(&self, key: &str) -> Result<bool> {
-        let output = self.git(&["config", "--type=bool", "--get", key])?;
+        let output = self
+            .reading(&["config", "--type=bool", "--get", key])
+            .output()?;
         // git config exits with 1 for a setting that isn't set.
         match output.status.code() {
             Some(0) => Ok(output.stdout.trim() == b"true"),
@@ -716,7 +783,7 @@ impl Repo {
         }
         GitCommand {
             streams_output: true,
-            ..GitCommand::new(&self.workdir, &args)
+            ..GitCommand::writing(&self.workdir, &args)
         }
     }
 
@@ -731,14 +798,14 @@ impl Repo {
         ];
         GitCommand {
             streams_output: true,
-            ..GitCommand::new(&self.workdir, args)
+            ..GitCommand::writing(&self.workdir, args)
         }
     }
 
     /// Whether git runs a hook for `event`, from the hooks directory or the config, as `git
     /// hook list` finds them.
     pub fn has_hook(&self, event: &str) -> Result<bool> {
-        let output = self.git(&["hook", "list", event])?;
+        let output = self.reading(&["hook", "list", event]).output()?;
         match output.status.code() {
             Some(0) => Ok(true),
             // None found.
@@ -746,7 +813,7 @@ impl Repo {
             // git before `hook list` runs only the hooks directory's, and those executable.
             _ => {
                 let path = format!("hooks/{event}");
-                let path = self.git_stdout(&["rev-parse", "--git-path", &path])?;
+                let path = self.reading(&["rev-parse", "--git-path", &path]).stdout()?;
                 let path = self.workdir.join(path.trim().to_path()?);
                 Ok(poorgit_platform::is_executable(&path))
             }
@@ -776,7 +843,7 @@ impl Repo {
                 vec!["-m".into(), with_co_author(&message, author)]
             }
         };
-        Ok(GitCommand::new(
+        Ok(GitCommand::writing(
             &self.workdir,
             keep.iter().map(ToString::to_string).chain(args),
         ))
@@ -798,17 +865,16 @@ impl Repo {
             args.push("--no-verify");
         }
         args.extend(editing(message));
-        GitCommand::new(&self.workdir, args)
+        GitCommand::writing(&self.workdir, args)
     }
 
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
     /// tracked files around it.
     fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
         self.with_auto_stash(&undo::stash_message(to), || {
-            self.git_stdout_with(
-                &["checkout", "--no-overwrite-ignore", to, "--"],
-                &[("GIT_REFLOG_ACTION", reflog_action)],
-            )?;
+            self.writing(&["checkout", "--no-overwrite-ignore", to, "--"])
+                .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
+                .stdout()?;
             Ok(())
         })
     }
@@ -879,7 +945,7 @@ impl Repo {
             "--no-overwrite-ignore"
         };
         let args = [&["checkout", ignored], args].concat();
-        let Err(error) = self.git_stdout_with(&args, &ENGLISH) else {
+        let Err(error) = self.writing(&args).with_env(&ENGLISH).stdout() else {
             return Ok(());
         };
         let said = format!("{error:#}");
@@ -908,20 +974,23 @@ impl Repo {
     /// Whether `name` names a commit, as a branch, tag or hash does.
     pub fn resolves(&self, name: &str) -> bool {
         let commit = format!("{name}^{{commit}}");
-        self.git_stdout(&[
+        self.reading(&[
             "rev-parse",
             "--verify",
             "--quiet",
             "--end-of-options",
             &commit,
         ])
+        .stdout()
         .is_ok()
     }
 
     /// Checks out what was checked out before, as lazygit's `CheckoutPreviousRef`: by its name
     /// if it was a local branch, so that `HEAD` is on it, else detached at it, as `-` does.
     pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<()> {
-        let previous = self.git_stdout(&["rev-parse", "--symbolic-full-name", "@{-1}"]);
+        let previous = self
+            .reading(&["rev-parse", "--symbolic-full-name", "@{-1}"])
+            .stdout();
         match previous
             .as_deref()
             .map(|name| name.trim().strip_prefix(b"refs/heads/"))
@@ -996,7 +1065,7 @@ impl Repo {
             args.extend(at);
             args.extend(["-m", message]);
         }
-        GitCommand::new(&self.workdir, args)
+        GitCommand::writing(&self.workdir, args)
     }
 
     pub fn delete_tag(&self, name: &str) -> Result<()> {
@@ -1014,19 +1083,20 @@ impl Repo {
     /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
     pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
         if name != new_name {
-            self.git_stdout(&["remote", "rename", name, new_name])?;
+            self.writing(&["remote", "rename", name, new_name])
+                .stdout()?;
         }
         self.run_git(&["remote", "set-url", new_name, url])
     }
 
     /// `git fetch` of `remote` alone.
     pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
-        GitCommand::new(&self.workdir, ["fetch", "--no-write-fetch-head", remote])
+        GitCommand::writing(&self.workdir, ["fetch", "--no-write-fetch-head", remote])
     }
 
     /// `git push` of tag `name` to `remote`.
     pub fn push_tag_command(&self, remote: &str, name: &str) -> GitCommand {
-        GitCommand::new(&self.workdir, ["push", remote, "tag", name])
+        GitCommand::writing(&self.workdir, ["push", remote, "tag", name])
     }
 
     /// Stashes the changes to tracked files as `message`, failing where that would lose anything.
@@ -1060,7 +1130,7 @@ impl Repo {
         let mut overwritten = self.overwritten_by_reset("HEAD")?;
         if takes_untracked {
             let untracked = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
-            let untracked = self.git_on_paths(&untracked, &overwritten)?;
+            let untracked = self.git_on_paths(self.reading(&untracked), &overwritten)?;
             let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
             overwritten.retain(|path| !stashed.contains(path.as_slice()));
         }
@@ -1090,13 +1160,15 @@ impl Repo {
     /// create` leaves the files alone, but can't take untracked ones, so they are added to what
     /// it makes.
     fn stash_snapshot(&self, message: &str) -> Result<()> {
-        let untracked = self.git_stdout(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let untracked = self
+            .reading(&["ls-files", "-z", "--others", "--exclude-standard"])
+            .stdout()?;
         // Those that end so are repositories, which git doesn't stash either.
         let untracked: Vec<&BStr> = discard::nul_separated(&untracked)
             .filter(|path| !path.ends_with(b"/"))
             .map(BStr::new)
             .collect();
-        let tracked = self.git_line(&["stash", "create"])?;
+        let tracked = self.writing(&["stash", "create"]).line()?;
         let (tree, index) = if tracked.is_empty() {
             if untracked.is_empty() {
                 bail!("There are no changes to stash");
@@ -1112,8 +1184,11 @@ impl Repo {
             None
         } else {
             let tree = with_temporary_index(|env| {
-                self.git_on_paths_with(&["add", "--sparse", "--"], &untracked, env)?;
-                self.git_stdout_with(&["write-tree"], env)
+                self.git_on_paths(
+                    self.writing(&["add", "--sparse", "--"]).with_env(env),
+                    &untracked,
+                )?;
+                self.writing(&["write-tree"]).with_env(env).stdout()
             })?;
             Some(tree.to_str_lossy().trim().to_owned())
         };
@@ -1124,7 +1199,7 @@ impl Repo {
     /// they can't be told from the unstaged ones.
     fn stash_staged(&self, message: &str) -> Result<()> {
         let plan = self.plan_reset(&Reset::Staged)?;
-        let index = self.git_line(&["write-tree"])?;
+        let index = self.writing(&["write-tree"]).line()?;
         self.store_stash("HEAD", &index, &index, None, message)?;
         let Err(error) = self.carry_out_reset(&plan) else {
             return Ok(());
@@ -1141,8 +1216,8 @@ impl Repo {
         if plan.losses().is_empty() {
             bail!("There are no unstaged changes to stash");
         }
-        let changes = self.git_line(&["stash", "create"])?;
-        let index = self.git_line(&["write-tree"])?;
+        let changes = self.writing(&["stash", "create"]).line()?;
+        let index = self.writing(&["write-tree"]).line()?;
         let base = self.commit_tree(&index, &["HEAD"], "staged changes")?;
         let tree = format!("{changes}^{{tree}}");
         self.store_stash(&base, &tree, &index, None, message)?;
@@ -1165,7 +1240,9 @@ impl Repo {
             Head::Branch(name) => name,
             Head::Detached(_) => "(no branch)".into(),
         };
-        let at = self.git_line(&["log", "-1", "--no-show-signature", "--format=%h %s"])?;
+        let at = self
+            .reading(&["log", "-1", "--no-show-signature", "--format=%h %s"])
+            .line()?;
         let at = format!("{branch}: {at}");
         let message = match message.trim() {
             "" => format!("WIP on {at}"),
@@ -1185,11 +1262,8 @@ impl Repo {
     fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
         let parents = parents.iter().flat_map(|parent| ["-p", *parent]);
         let args = ["commit-tree", tree, "-m", message].into_iter();
-        self.git_line(&args.chain(parents).collect::<Vec<_>>())
-    }
-
-    fn git_line(&self, args: &[&str]) -> Result<String> {
-        Ok(self.git_stdout(args)?.to_str_lossy().trim().to_owned())
+        self.writing(&args.chain(parents).collect::<Vec<_>>())
+            .line()
     }
 
     /// The index of the stash entry of commit `hash`, which changes as others come and go.
@@ -1217,7 +1291,7 @@ impl Repo {
     /// Gives stash entry `index` a new message, as lazygit does: dropped, then stored again with
     /// it, which makes it the newest.
     pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
-        let hash = self.git_line(&["rev-parse", &stash_ref(index)])?;
+        let hash = self.reading(&["rev-parse", &stash_ref(index)]).line()?;
         self.stash_drop(index)?;
         let mut args = vec!["stash", "store"];
         let message = message.trim();
@@ -1249,16 +1323,18 @@ impl Repo {
     /// The files of the index whose changes in the working tree aren't staged, leaving out those
     /// with conflicts and submodules.
     pub fn unstaged_files(&self) -> Result<Vec<BString>> {
-        let changed = self.git_stdout(&[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules",
-            // Lists a file with conflicts once, as unmerged, for the filter to leave out.
-            "-0",
-            "--diff-filter=u",
-        ])?;
+        let changed = self
+            .reading(&[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules",
+                // Lists a file with conflicts once, as unmerged, for the filter to leave out.
+                "-0",
+                "--diff-filter=u",
+            ])
+            .stdout()?;
         Ok(discard::nul_separated(&changed)
             .map(BString::from)
             .collect())
@@ -1377,13 +1453,15 @@ impl Repo {
             || "all".to_owned(),
             |value| value.to_str_lossy().into_owned(),
         );
-        let output = self.git_stdout(&[
-            "status",
-            "--porcelain",
-            "-z",
-            format!("--untracked-files={untracked_files}").as_str(),
-            format!("--find-renames={rename_threshold}%").as_str(),
-        ])?;
+        let output = self
+            .reading(&[
+                "status",
+                "--porcelain",
+                "-z",
+                format!("--untracked-files={untracked_files}").as_str(),
+                format!("--find-renames={rename_threshold}%").as_str(),
+            ])
+            .stdout()?;
         parse_porcelain(&output)
     }
 
@@ -1411,24 +1489,28 @@ impl Repo {
         let mut git_dir_arg = OsString::from("--git-dir=");
         git_dir_arg.push(git_dir.canonicalize()?);
         let git_dir_arg = git_dir_arg.as_os_str();
-        let branch = self.git(&[
-            git_dir_arg,
-            "symbolic-ref".as_ref(),
-            "-q".as_ref(),
-            "HEAD".as_ref(),
-        ])?;
+        let branch = self
+            .reading(&[
+                git_dir_arg,
+                "symbolic-ref".as_ref(),
+                "-q".as_ref(),
+                "HEAD".as_ref(),
+            ])
+            .output()?;
         if branch.status.success() {
             let name = branch.stdout.trim();
             // `--short` would leave `heads/` before a name that a tag shares.
             let name = name.strip_prefix(b"refs/heads/").unwrap_or(name);
             return Ok(Head::Branch(name.to_str_lossy().into_owned()));
         }
-        let id = self.git_stdout(&[
-            git_dir_arg,
-            "rev-parse".as_ref(),
-            "--short".as_ref(),
-            "HEAD".as_ref(),
-        ])?;
+        let id = self
+            .reading(&[
+                git_dir_arg,
+                "rev-parse".as_ref(),
+                "--short".as_ref(),
+                "HEAD".as_ref(),
+            ])
+            .stdout()?;
         Ok(Head::Detached(id.to_str_lossy().trim().to_owned()))
     }
 
@@ -1449,12 +1531,14 @@ impl Repo {
     /// What `name`, a ref outside `refs/` such as `HEAD`, points at. Unlike `git rev-parse`,
     /// `git for-each-ref` tells a missing ref from a failure.
     fn cli_root_ref(&self, name: &str) -> Result<Option<gix::ObjectId>> {
-        let output = self.git_stdout(&[
-            "for-each-ref",
-            "--include-root-refs",
-            "--format=%(objectname)",
-            name,
-        ])?;
+        let output = self
+            .reading(&[
+                "for-each-ref",
+                "--include-root-refs",
+                "--format=%(objectname)",
+                name,
+            ])
+            .stdout()?;
         let id = output.trim();
         (!id.is_empty())
             .then(|| gix::ObjectId::from_hex(id).with_context(|| format!("no id for {name}")))
@@ -1476,7 +1560,7 @@ impl Repo {
         if side != DiffSide::Untracked {
             only_files(&mut command, paths)?;
         }
-        let output = self.git(&command.args)?;
+        let output = command.output()?;
         // `--no-index` exits with 1 when the files differ, as an untracked file does from nothing.
         let differs = side == DiffSide::Untracked && output.status.code() == Some(1);
         if !output.status.success() && !differs {
@@ -1491,13 +1575,13 @@ impl Repo {
 
     /// The names of the tags at commit `hash`, a line each.
     pub fn tags_at(&self, hash: &str) -> Result<String> {
-        self.git_line(&["tag", "--points-at", hash])
+        self.reading(&["tag", "--points-at", hash]).line()
     }
 
     /// What `git show` prints of commit `hash`, to copy.
     pub fn shown_commit(&self, hash: &str) -> Result<String> {
         let args = ["show", "--no-color", "--no-ext-diff", hash, "--"];
-        Ok(self.git_stdout(&args)?.to_str_lossy().into_owned())
+        Ok(self.reading(&args).stdout()?.to_str_lossy().into_owned())
     }
 
     /// The diff of the changes to tracked files at `paths`, or to all of them without any, to
@@ -1525,7 +1609,7 @@ impl Repo {
         args.push("--");
         let everything = [BString::from(".")];
         let paths = if paths.is_empty() { &everything } else { paths };
-        let diff = self.git_on_paths(&args, paths)?;
+        let diff = self.git_on_paths(self.reading(&args), paths)?;
         Ok(diff.to_str_lossy().into_owned())
     }
 
@@ -1543,7 +1627,7 @@ impl Repo {
             args.push("--reverse");
         }
         args.push("-");
-        self.git_with_stdin(&args, patch, &[])?;
+        self.writing(&args).stdout_given(patch)?;
         Ok(())
     }
 
@@ -1551,7 +1635,7 @@ impl Repo {
         if self.repo.index_or_empty()?.entry_by_path(path).is_some() {
             return self.stage_indexed(&[path]);
         }
-        self.git_on_paths(&["add", "--"], &[path])?;
+        self.git_on_paths(self.writing(&["add", "--"]), &[path])?;
         Ok(())
     }
 
@@ -1569,7 +1653,7 @@ impl Repo {
         // `git add` refuses a path under a link, which can have taken its directory's place.
         self.remove_from_index(&gone)?;
         // `--update` keeps git from adding what is in a directory that took a file's place.
-        self.git_on_paths(&["add", "--update", "--"], &others)?;
+        self.git_on_paths(self.writing(&["add", "--update", "--"]), &others)?;
         Ok(())
     }
 
@@ -1590,7 +1674,7 @@ impl Repo {
             }
         }
         self.remove_from_index(&new)?;
-        self.git_on_paths(&["reset", "--"], &committed)?;
+        self.git_on_paths(self.writing(&["reset", "--"]), &committed)?;
         Ok(())
     }
 
@@ -1598,70 +1682,27 @@ impl Repo {
     /// one of them, which `git reset` would put back. Unlike `git rm`, this works outside a sparse
     /// checkout, and while `.gitmodules` has changes.
     fn remove_from_index(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
-        self.git_on_paths(&["update-index", "--force-remove", "--"], paths)?;
+        self.git_on_paths(
+            self.writing(&["update-index", "--force-remove", "--"]),
+            paths,
+        )?;
         Ok(())
     }
 
-    /// Runs git in the working tree.
-    fn git(&self, args: &[impl AsRef<OsStr>]) -> Result<Output> {
-        self.git_with(args, &[])
+    /// A git command in the working tree that only reads.
+    fn reading(&self, args: &[impl AsRef<OsStr>]) -> GitCommand {
+        GitCommand::reading(&self.workdir, args.iter().map(AsRef::as_ref))
     }
 
-    /// Runs git in the working tree with environment variables `env` set.
-    fn git_with(&self, args: &[impl AsRef<OsStr>], env: &[(&str, &str)]) -> Result<Output> {
-        command_log::command(args);
-        lock_errors::retrying_output(|| {
-            poorgit_platform::command(git_program())
-                .current_dir(&self.workdir)
-                .args(args)
-                .envs(env.iter().copied())
-                .output()
-                .with_context(|| format!("couldn't run git {}", display_args(args)))
-        })
+    /// A git command in the working tree that changes something.
+    fn writing(&self, args: &[impl AsRef<OsStr>]) -> GitCommand {
+        GitCommand::writing(&self.workdir, args.iter().map(AsRef::as_ref))
     }
 
-    /// Runs git in the working tree for what it does rather than what it prints, failing unless it
-    /// succeeds.
+    /// Runs git in the working tree for what it changes rather than what it prints.
     fn run_git(&self, args: &[impl AsRef<OsStr>]) -> Result<()> {
-        self.git_stdout(args)?;
+        self.writing(args).stdout()?;
         Ok(())
-    }
-
-    /// Runs git in the working tree, failing unless it succeeds.
-    fn git_stdout(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>> {
-        self.git_stdout_with(args, &[])
-    }
-
-    /// Runs git with environment variables `env` set, failing unless it succeeds.
-    fn git_stdout_with(&self, args: &[impl AsRef<OsStr>], env: &[(&str, &str)]) -> Result<Vec<u8>> {
-        let output = self.git_with(args, env)?;
-        check_output(args, output)
-    }
-
-    /// Runs git with `input` on its stdin and `env` set, failing with what it printed unless it
-    /// succeeds, and giving its stdout.
-    fn git_with_stdin(
-        &self,
-        args: &[impl AsRef<OsStr>],
-        input: &str,
-        env: &[(&str, &str)],
-    ) -> Result<Vec<u8>> {
-        command_log::command(args);
-        let mut child = poorgit_platform::command(git_program())
-            .current_dir(&self.workdir)
-            .args(args)
-            .envs(env.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("couldn't run git {}", display_args(args)))?;
-        child
-            .stdin
-            .take()
-            .context("git has no stdin")?
-            .write_all(input.as_bytes())?;
-        check_output(args, child.wait_with_output()?)
     }
 }
 
@@ -1683,7 +1724,7 @@ fn repository_in(directory: &Path) -> Result<[PathBuf; 2]> {
         "--git-dir",
         "--git-common-dir",
     ];
-    let dirs = GitCommand::reading_repository(directory, args).read()?;
+    let dirs = GitCommand::reading_repository(directory, args).stdout()?;
     let [found, common_dir] = dirs.lines().collect::<Vec<_>>()[..] else {
         bail!("git gave no git dir for {}", directory.display());
     };
@@ -1727,8 +1768,8 @@ impl Commands {
     /// git's `core.editor` as its config files set it. gix would fold `$GIT_EDITOR` in, which
     /// lazygit only turns to when `core.editor` is unset.
     pub fn core_editor(&self) -> Option<String> {
-        let command = GitCommand::new(&self.workdir, ["config", "--get", "core.editor"]);
-        let editor = command.read().ok()?;
+        let command = GitCommand::reading(&self.workdir, ["config", "--get", "core.editor"]);
+        let editor = command.stdout().ok()?;
         Some(editor.to_str_lossy().trim().to_owned()).filter(|editor| !editor.is_empty())
     }
 
@@ -1754,10 +1795,10 @@ impl Commands {
         .to_vec();
         args.extend(commit.map(OsString::from));
         args.extend(["--".into(), path.into()]);
-        let mut command = GitCommand::new(worktree, args);
+        let mut command = GitCommand::reading(worktree, args);
         // It overrides `--unified`.
         command.env.push(("GIT_DIFF_OPTS".into(), String::new()));
-        Ok(command.read()?.to_str_lossy().into_owned())
+        Ok(command.stdout()?.to_str_lossy().into_owned())
     }
 
     /// The `git diff` that shows `paths`: a file or directory, or a renamed file's new and
@@ -1804,7 +1845,7 @@ impl Commands {
         let args = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
         let listed = self
             .command_on_paths(args.map(OsString::from).to_vec(), &directories)?
-            .read()?;
+            .stdout()?;
         let untracked: Vec<&BStr> = listed
             .split_str("\0")
             .filter(|path| !path.is_empty())
@@ -1825,7 +1866,7 @@ impl Commands {
         let args = ["add", "--intent-to-add", "--"];
         let mut intend = self.command_on_paths(args.map(OsString::from).to_vec(), &untracked)?;
         intend.env.push(index_file.clone());
-        intend.read()?;
+        intend.stdout()?;
         command.env.push(index_file);
         Ok((command, Some(index)))
     }
@@ -1930,12 +1971,12 @@ impl Commands {
             color_arg(options),
             stash_ref(index).into(),
         ]);
-        GitCommand::new(&self.workdir, args)
+        GitCommand::reading(&self.workdir, args)
     }
 
     /// The log of `branch` that lazygit's default `git.branchLogCmd` shows.
     pub fn branch_log_command(&self, branch: &str) -> GitCommand {
-        GitCommand::new(
+        GitCommand::reading(
             &self.workdir,
             [
                 "log",
@@ -1972,7 +2013,7 @@ impl Commands {
         } else {
             args.extend(paths);
         }
-        Ok(GitCommand::new(&self.workdir, args))
+        Ok(GitCommand::reading(&self.workdir, args))
     }
 }
 
@@ -4446,7 +4487,7 @@ mod tests {
     fn answers_a_question_for_credentials() -> Result<()> {
         let scratch = Scratch::new(&[])?;
         let asks = |answer: &'static str| {
-            let command = GitCommand::new(
+            let command = GitCommand::writing(
                 scratch.path(),
                 [
                     "-c",
@@ -4476,7 +4517,7 @@ mod tests {
                 .is_some_and(|error| !error.contains("guess")),
             "the terminal's echo of the password is left out: {error:?}"
         );
-        let refused = GitCommand::new(
+        let refused = GitCommand::writing(
             scratch.path(),
             ["-c", "alias.ask=!printf 'Password: '; read secret", "ask"],
         )
@@ -5538,7 +5579,8 @@ mod tests {
         repo.checkout_previous(&[])?;
         assert!(
             Repo::open(clone.path())?
-                .git_stdout(&["symbolic-ref", "-q", "HEAD"])
+                .reading(&["symbolic-ref", "-q", "HEAD"])
+                .stdout()
                 .is_err(),
             "detached at what was checked out before"
         );
@@ -5778,7 +5820,9 @@ mod tests {
     }
 
     fn subjects(dir: &Path, rev: &str) -> Result<Vec<String>> {
-        let log = Repo::open(dir)?.git_stdout(&["log", "--format=%s", rev])?;
+        let log = Repo::open(dir)?
+            .reading(&["log", "--format=%s", rev])
+            .stdout()?;
         Ok(log
             .lines()
             .map(|line| line.to_str_lossy().into_owned())
@@ -5786,7 +5830,9 @@ mod tests {
     }
 
     fn head_name(dir: &Path) -> Result<String> {
-        let name = Repo::open(dir)?.git_stdout(&["symbolic-ref", "--short", "HEAD"])?;
+        let name = Repo::open(dir)?
+            .reading(&["symbolic-ref", "--short", "HEAD"])
+            .stdout()?;
         Ok(name.trim().to_str_lossy().into_owned())
     }
 
@@ -5969,7 +6015,9 @@ mod tests {
         local.git(&["add", "a"])?;
         local.write("a", "changed\n")?;
         fast_forward(&Repo::open(local.path())?, &["feature"])?;
-        let staged = Repo::open(local.path())?.git_stdout(&["show", ":a"])?;
+        let staged = Repo::open(local.path())?
+            .reading(&["show", ":a"])
+            .stdout()?;
         assert_eq!(staged, b"staged\n");
         assert_eq!(subjects(local.path(), "HEAD")?, ["three", "two", "one"]);
         assert_eq!(head_name(local.path())?, "feature");
