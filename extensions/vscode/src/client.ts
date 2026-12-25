@@ -3,7 +3,56 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 /** Matches `VERSION` in `apps/poorgit-json/src/protocol.rs`, whose types these restate. */
 const PROTOCOL_VERSION = 1;
 
+export interface Initialized {
+  renderers: string[];
+  canOrderFiles: boolean;
+}
+
+/** What to ask for once it is initialized. `Event`s tell of what comes of it. */
+export type Command =
+  | { method: "loadPullRequests" }
+  | { method: "openPullRequest"; params: { id: string } }
+  | { method: "loadPullRequestLineCounts"; params: { id: string } }
+  | { method: "layOutCommitFiles"; params: { layout: "flat" | "ordered" } }
+  | { method: "diffCommit"; params: { of: ChangesOf; hash: string; parent: string | null; view: DiffView } }
+  | { method: "diffCommitFile"; params: { of: ChangesOf; hash: string; path: Path; view: DiffView } }
+  | { method: "stopDiff"; params: { slot: number } };
+
+export type Event =
+  | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
+  | { method: "baseRemoteNeeded"; params: { remotes: string[] } }
+  | { method: "pullRequestReady"; params: { id: string } & Commits }
+  | { method: "commitFilesLoaded"; params: { of: ChangesOf } & ChangedFiles }
+  | { method: "threadsLoaded"; params: { pullRequest: string } & Conversation }
+  | { method: "rendered"; params: DiffUpdate }
+  | { method: "diffOrderReady"; params: { id: number } }
+  | { method: "renderNotice"; params: { message: string } }
+  | { method: "failed"; params: { of: FailureOf | null; message: string } };
+
+export type ChangesOf =
+  | { kind: "commit"; hash: string }
+  | { kind: "branch"; name: string }
+  | { kind: "pullRequest"; id: string };
+
+export type FailureOf = { kind: "changes"; of: ChangesOf } | { kind: "diff"; id: number };
+
+/** To give back as it came: one that isn't UTF-8 is its bytes. `displayPath` is for the user. */
+export type Path = string | number[];
+
+export interface DiffView {
+  /** Where it is shown, in place of the diff that was there. */
+  slot: number;
+  /** What its updates name it by. */
+  id: number;
+  /** An index into `Initialized.renderers`, or null for git's own diff. */
+  renderer: number | null;
+  columns: number;
+  rows: number;
+  rowsWanted: number;
+}
+
 export interface PullRequest {
+  id: string;
   number: number;
   title: string;
   author: string;
@@ -19,18 +68,30 @@ export interface PullRequest {
   stack: { base: string; position: number; size: number } | null;
 }
 
-export interface OpenedPullRequest {
+/** What the diff of a pull request is between. */
+export interface Commits {
+  head: string;
+  mergeBase: string;
+}
+
+export interface ChangedFiles {
   files: ChangedFile[];
-  threads: Thread[];
-  remarks: Remark[];
-  added: number;
-  deleted: number;
+  /** Whether they are in the order asked for with `ordered`, and not by path until it is known. */
+  isOrdered: boolean;
 }
 
 export interface ChangedFile {
-  path: string;
+  path: Path;
+  displayPath: string;
   previousPath: string | null;
   status: string;
+  /** Null for a binary file, or until they are counted. */
+  lineCounts: { added: number; deleted: number } | null;
+}
+
+export interface Conversation {
+  threads: Thread[];
+  remarks: Remark[];
 }
 
 export interface Thread {
@@ -52,9 +113,19 @@ export interface Remark extends Comment {
   kind: string;
 }
 
-export interface Diff {
+export interface DiffUpdate {
+  id: number;
+  /** The row that `rows` go in from, in place of those there. */
+  from: number;
   rows: Row[];
-  threads: { thread: string; firstRow: number; lastRow: number }[];
+  done: boolean;
+  threads: ThreadRows[];
+}
+
+export interface ThreadRows {
+  thread: string;
+  firstRow: number;
+  lastRow: number;
 }
 
 export interface Row {
@@ -76,22 +147,21 @@ export interface Style {
   underline?: boolean;
 }
 
-interface Call {
-  resolve(result: unknown): void;
-  reject(error: Error): void;
-}
-
 /** A `poorgit-json` that serves one repository. */
 export class Client {
   private readonly process: ChildProcessWithoutNullStreams;
-  private readonly calls = new Map<number, Call>();
-  private nextId = 1;
-  private failure: Error | undefined;
+  private readonly initialized = Promise.withResolvers<Initialized>();
 
-  constructor(program: string, log: (text: string) => void) {
+  /** `onStopped` is told why it stopped, unless `dispose` had it stop. */
+  constructor(
+    program: string,
+    log: (text: string) => void,
+    private readonly onEvent: (event: Event) => void,
+    private onStopped: (failure: Error) => void,
+  ) {
     this.process = spawn(program);
-    this.process.on("error", (error) => this.stop(new Error(`Couldn't run ${program}: ${error.message}`)));
-    this.process.on("exit", (code, signal) => this.stop(new Error(`${program} stopped (${signal ?? code})`)));
+    this.process.on("error", (error) => this.stopped(new Error(`Couldn't run ${program}: ${error.message}`)));
+    this.process.on("exit", (code, signal) => this.stopped(new Error(`${program} stopped (${signal ?? code})`)));
     // `exit` tells why it can't be written to.
     this.process.stdin.on("error", (error) => log(`writing to ${program}: ${error.message}`));
     this.process.stderr.setEncoding("utf8").on("data", log);
@@ -107,60 +177,38 @@ export class Client {
     });
   }
 
-  initialize(repository: string, isDark: boolean): Promise<{ canOrderFiles: boolean }> {
-    return this.call("initialize", { protocolVersion: PROTOCOL_VERSION, repository, isDark });
+  initialize(repository: string, isDark: boolean): Promise<Initialized> {
+    const params = { protocolVersion: PROTOCOL_VERSION, repository, isDark };
+    this.write({ id: 1, method: "initialize", params });
+    return this.initialized.promise;
   }
 
-  pullRequests(): Promise<PullRequest[]> {
-    return this.call("pullRequests");
-  }
-
-  openPullRequest(number: number): Promise<OpenedPullRequest> {
-    return this.call("openPullRequest", { number });
-  }
-
-  /** The files of a pull request that is open, in the order to read them in. */
-  orderFiles(pullRequest: number): Promise<ChangedFile[]> {
-    return this.call("orderFiles", { pullRequest });
-  }
-
-  /** The diff of a file, or all of a pull request's, `inOrder` if `orderFiles` has answered. */
-  diff(pullRequest: number, path: string | undefined, inOrder: boolean, columns: number): Promise<Diff> {
-    return this.call("diff", { pullRequest, path, inOrder, columns });
+  send(command: Command): void {
+    this.write(command);
   }
 
   dispose(): void {
-    this.stop(new Error("poorgit was refreshed or closed"));
+    this.onStopped = () => {};
     this.process.stdin.end();
   }
 
-  private call<T>(method: string, params?: object): Promise<T> {
-    if (this.failure) {
-      return Promise.reject(this.failure);
-    }
-    const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.calls.set(id, { resolve: (result) => resolve(result as T), reject });
-      this.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
+  private write(message: object): void {
+    this.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   }
 
   private receive(line: string): void {
-    const { id, result, error } = JSON.parse(line);
-    const call = this.calls.get(id);
-    this.calls.delete(id);
-    if (error) {
-      call?.reject(new Error(error.message));
+    const message = JSON.parse(line);
+    if (message.method) {
+      this.onEvent(message);
+    } else if (message.error) {
+      this.initialized.reject(new Error(message.error.message));
     } else {
-      call?.resolve(result);
+      this.initialized.resolve(message.result);
     }
   }
 
-  private stop(failure: Error): void {
-    this.failure ??= failure;
-    for (const call of this.calls.values()) {
-      call.reject(this.failure);
-    }
-    this.calls.clear();
+  private stopped(failure: Error): void {
+    this.initialized.reject(failure);
+    this.onStopped(failure);
   }
 }

@@ -1,16 +1,9 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import {
-  type ChangedFile,
-  Client,
-  type Comment,
-  type Diff,
-  type OpenedPullRequest,
-  type PullRequest,
-  type Thread,
-} from "./client";
+import type { ChangedFile, Comment, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
+import { type Diff, Reviews } from "./reviews";
 
 const DIFF = "poorgit-diff";
 const DESCRIPTION = "poorgit-description";
@@ -18,8 +11,6 @@ const COMMENTS = "poorgit-comments";
 
 /** Whether files are in dependency order: `dependency` or `path`, or unset where only by path. */
 const FILE_ORDER = "poorgit.fileOrder";
-/** How long the files wait for their order before they are listed by path. */
-const ORDER_WAIT_MS = 400;
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
@@ -52,12 +43,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const orderFiles = (byDependency: boolean) => {
     reviews.byDependency = byDependency;
     showOrder();
-    tree.changed.fire();
     diffs.reorder();
   };
+  const descriptions = new PageDocuments((number) => description(reviews, number));
+  reviews.onFilesChanged = (number) => {
+    tree.changed.fire();
+    descriptions.reload(number);
+  };
+  reviews.onOrderReady = (diff) => diffs.reload(diff);
   const providers = {
     [DIFF]: diffs,
-    [DESCRIPTION]: new PageDocuments((number, changed) => description(reviews, number, changed)),
+    [DESCRIPTION]: descriptions,
     [COMMENTS]: new PageDocuments((number) => comments(reviews, number)),
   };
   context.subscriptions.push(
@@ -87,121 +83,6 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
   );
-}
-
-/** What is known of the pull requests of the first folder open, each loaded once until `reset`. */
-class Reviews implements vscode.Disposable {
-  private client: Promise<Client> | undefined;
-  private listed: Promise<PullRequest[]> | undefined;
-  private readonly opened = new Map<number, Promise<OpenedPullRequest>>();
-  private readonly loadedReviews = new Map<number, OpenedPullRequest>();
-  private readonly ordered = new Map<number, Promise<ChangedFile[]>>();
-  private canOrder = false;
-  /** Whether files are to be in dependency order, where a diff renderer gives it. */
-  byDependency = true;
-  onCanOrder: (canOrder: boolean) => void = () => {};
-
-  constructor(
-    private readonly extensionPath: string,
-    private readonly log: vscode.LogOutputChannel,
-  ) {}
-
-  list(): Promise<PullRequest[]> {
-    this.listed ??= this.start().then((client) => client.pullRequests());
-    return this.listed;
-  }
-
-  open(number: number): Promise<OpenedPullRequest> {
-    let opened = this.opened.get(number);
-    if (!opened) {
-      // `poorgit-json` opens only what it has listed.
-      opened = this.list().then(async () => (await this.start()).openPullRequest(number));
-      this.opened.set(number, opened);
-      opened.then(
-        (loaded) => {
-          if (this.opened.get(number) === opened) {
-            this.loadedReviews.set(number, loaded);
-          }
-        },
-        () => {}, // Whoever asked for it is told why it failed.
-      );
-    }
-    return opened;
-  }
-
-  /** What `open` gives, if it is loaded by now. */
-  loaded(number: number): OpenedPullRequest | undefined {
-    return this.loadedReviews.get(number);
-  }
-
-  /** The files in dependency order, or nothing where no diff renderer gives it. */
-  async inOrder(number: number): Promise<ChangedFile[] | undefined> {
-    await this.open(number);
-    if (!this.canOrder) {
-      return undefined;
-    }
-    let ordered = this.ordered.get(number);
-    if (!ordered) {
-      ordered = (await this.start()).orderFiles(number);
-      this.ordered.set(number, ordered);
-    }
-    return ordered.catch((error) => {
-      this.log.error(`ordering the files of #${number}: ${error}`);
-      return undefined;
-    });
-  }
-
-  /** The diff of `file`, or of all the files in the order they are listed in. */
-  async diff(number: number, file: string | undefined): Promise<Diff> {
-    await this.open(number);
-    const inOrder = !file && this.byDependency && (await this.inOrder(number)) !== undefined;
-    const columns = vscode.workspace.getConfiguration("poorgit").get("diffColumns", 120);
-    return (await this.start()).diff(number, file, inOrder, columns);
-  }
-
-  /** Forgets everything, and has the next request start `poorgit-json` again. */
-  reset(): void {
-    this.client?.then(
-      (client) => client.dispose(),
-      () => {}, // Whoever asked for it was told why it failed.
-    );
-    this.client = undefined;
-    this.listed = undefined;
-    this.opened.clear();
-    this.loadedReviews.clear();
-    this.ordered.clear();
-  }
-
-  dispose(): void {
-    this.reset();
-  }
-
-  private start(): Promise<Client> {
-    this.client ??= this.connect();
-    return this.client;
-  }
-
-  private async connect(): Promise<Client> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) {
-      throw new Error("Open a folder to see its pull requests");
-    }
-    const program =
-      vscode.workspace.getConfiguration("poorgit").get<string>("cliPath") ||
-      path.join(this.extensionPath, "../../target/debug/poorgit-json");
-    const client = new Client(program, (text) => this.log.info(text.trimEnd()));
-    const theme = vscode.window.activeColorTheme.kind;
-    const isDark = theme === vscode.ColorThemeKind.Dark || theme === vscode.ColorThemeKind.HighContrast;
-    try {
-      const { canOrderFiles } = await client.initialize(folder.uri.fsPath, isDark);
-      this.canOrder = canOrderFiles;
-      this.onCanOrder(canOrderFiles);
-    } catch (error) {
-      client.dispose();
-      throw error;
-    }
-    return client;
-  }
 }
 
 class PullRequestTree implements vscode.TreeDataProvider<Node> {
@@ -244,29 +125,13 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       return [];
     }
     const { number } = parent;
-    const { files: byPath, threads } = await this.reviews.open(number);
-    const files = (this.reviews.byDependency && (await this.ordered(parent))) || byPath;
+    const { files, threads } = await this.reviews.files(number);
     return files.map((file) => ({
       kind: "file",
       number,
       file,
-      threads: threads.filter((thread) => thread.path === file.path).length,
+      threads: threads.filter((thread) => thread.path === file.displayPath).length,
     }));
-  }
-
-  /** The files in order, or nothing if that takes long, which lists them again once it is known. */
-  private async ordered(node: FilesNode): Promise<ChangedFile[] | undefined> {
-    const ordered = this.reviews.inOrder(node.number);
-    const late = Symbol();
-    const first = await Promise.race([
-      ordered,
-      new Promise<typeof late>((resolve) => setTimeout(() => resolve(late), ORDER_WAIT_MS)),
-    ]);
-    if (first !== late) {
-      return first;
-    }
-    ordered.then((files) => files && this.changed.fire(node));
-    return undefined;
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
@@ -300,11 +165,12 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       }
       case "file": {
         const { file, number, threads } = node;
-        const item = new vscode.TreeItem(path.posix.basename(file.path));
+        const { displayPath, previousPath } = file;
+        const item = new vscode.TreeItem(path.posix.basename(displayPath));
         // Not a file's URI, which would show the state of the one in the working tree.
-        item.resourceUri = vscode.Uri.from({ scheme: DIFF, path: `/${file.path}` });
+        item.resourceUri = vscode.Uri.from({ scheme: DIFF, path: `/${displayPath}` });
         item.iconPath = vscode.ThemeIcon.File;
-        const directory = path.posix.dirname(file.path);
+        const directory = path.posix.dirname(displayPath);
         item.description = [
           directory !== "." && directory,
           file.status,
@@ -312,8 +178,8 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         ]
           .filter(Boolean)
           .join(" · ");
-        item.tooltip = file.previousPath ? `${file.previousPath} → ${file.path}` : file.path;
-        item.command = showDiff(number, file.path);
+        item.tooltip = previousPath ? `${previousPath} → ${displayPath}` : displayPath;
+        item.command = showDiff(number, displayPath);
         return item;
       }
     }
@@ -359,6 +225,9 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
   private readonly controller = vscode.comments.createCommentController("poorgit", "Pull request review");
   /** By URI, for the documents open. */
   private readonly shown = new Map<string, ShownDiff>();
+  /** Where `poorgit-json` keeps the diff of each document, by URI. */
+  private readonly slots = new Map<string, number>();
+  private nextSlot = 0;
   private readonly subscriptions = [
     vscode.window.onDidChangeVisibleTextEditors((editors) => editors.forEach((editor) => this.decorate(editor))),
     vscode.workspace.onDidOpenTextDocument((document) => this.placeThreads(document)),
@@ -370,7 +239,7 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
         }
       }
     }),
-    vscode.workspace.onDidCloseTextDocument(({ uri }) => this.forget(uri)),
+    vscode.workspace.onDidCloseTextDocument(({ uri }) => this.close(uri)),
   ];
 
   constructor(private readonly reviews: Reviews) {}
@@ -384,10 +253,21 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
     }
   }
 
+  /** Has the diff with this ID read again, if it is still shown. */
+  reload(id: number): void {
+    for (const [uri, { diff }] of this.shown) {
+      if (diff.id === id) {
+        this.changed.fire(vscode.Uri.parse(uri));
+      }
+    }
+  }
+
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const { number, file } = shownBy(uri);
+    const slot = this.slots.get(uri.toString()) ?? this.nextSlot++;
+    this.slots.set(uri.toString(), slot);
     const [diff, { threads }] = await Promise.all([
-      this.reviews.diff(number, file),
+      this.reviews.diff(slot, number, file),
       this.reviews.open(number),
     ]);
     this.forget(uri);
@@ -446,6 +326,15 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
     }
   }
 
+  private close(uri: vscode.Uri): void {
+    this.forget(uri);
+    const slot = this.slots.get(uri.toString());
+    if (slot !== undefined) {
+      this.slots.delete(uri.toString());
+      this.reviews.stopDiff(slot);
+    }
+  }
+
   private forget(uri: vscode.Uri): void {
     const shown = this.shown.get(uri.toString());
     shown?.placed?.forEach((thread) => thread.dispose());
@@ -457,28 +346,38 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
 class PageDocuments implements vscode.TextDocumentContentProvider {
   readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
+  /** By pull request, those asked for: one isn't among the open documents until it has its text. */
+  private readonly asked = new Map<number, vscode.Uri>();
 
-  constructor(private readonly write: (number: number, changed: () => void) => Promise<string>) {}
+  constructor(private readonly write: (number: number) => Promise<string>) {}
 
   provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
-    return this.write(Number(uri.query), () => this.changed.fire(uri));
+    const number = Number(uri.query);
+    this.asked.set(number, uri);
+    return this.write(number);
+  }
+
+  /** Has the page about a pull request read again, if there is one. */
+  reload(number: number): void {
+    const uri = this.asked.get(number);
+    if (uri) {
+      this.changed.fire(uri);
+    }
   }
 }
 
-/** Laid out as `description_rows` in `poorgit-ui`. The lines are counted later, and then `changed`. */
-async function description(reviews: Reviews, number: number, changed: () => void): Promise<string> {
-  const pullRequest = (await reviews.list()).find((it) => it.number === number);
+/** Laid out as `description_rows` in `poorgit-ui`. It is to be read again once the lines are counted. */
+async function description(reviews: Reviews, number: number): Promise<string> {
+  const pullRequest = await reviews.find(number);
   if (!pullRequest) {
     return `Pull request #${number} is no longer open.`;
   }
-  const loaded = reviews.loaded(number);
-  if (!loaded) {
-    reviews.open(number).then(changed, () => {}); // The list of its files says why it failed.
-  }
+  reviews.open(number).catch(() => {}); // The list of its files says why it failed.
+  const lines = reviews.lineCounts(pullRequest);
   const { title, author, headBranch, baseBranch, basedOn, stack, checks, hasConflicts, autoMerge } = pullRequest;
   const by = [
     `<b>${escapeHtml(author || DELETED)}</b>`,
-    loaded && `${colored("green", `+${loaded.added}`)} ${colored("red", `-${loaded.deleted}`)}`,
+    lines && `${colored("green", `+${lines.added}`)} ${colored("red", `-${lines.deleted}`)}`,
     faint(`${headBranch} → ${baseBranch}${basedOn === null ? "" : ` (#${basedOn})`}`),
   ];
   const place = stack && `<b>${stack.position} of ${stack.size}</b> in a stack into <b>${escapeHtml(stack.base)}</b>`;

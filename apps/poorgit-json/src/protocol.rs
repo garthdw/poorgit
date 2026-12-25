@@ -1,52 +1,18 @@
 //! The messages, which `docs/contributing/internals/json-cli.md` describes and
-//! `extensions/vscode/src/client.ts` restates in TypeScript.
+//! `extensions/vscode/src/client.ts` restates in TypeScript. Those the extension uses of the
+//! bridge's commands and events are here, by the same names.
 
-use libghostty_vt::style::{Style as TermStyle, StyleColor, Underline};
-use poorgit_core::FileLineCounts;
-use poorgit_git::File;
-use poorgit_hosting::pull_request::{
-    self, Checks, RemarkKind, Reviewable, State, ThreadState, Threads, place_name,
-};
-use poorgit_term::Row as TermRow;
+use poorgit_bridge::{BridgeCommand, BridgeEvent};
+use poorgit_filetree::Layout;
+use poorgit_git::LineCounts;
+use poorgit_git::bstr::{BString, ByteSlice as _};
+use poorgit_hosting::pull_request::{Checks, RemarkKind, ThreadState};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// Raised by a change that an older frontend would misread.
 pub const VERSION: u32 = 1;
 
-#[derive(Debug, Deserialize)]
-pub struct Call {
-    pub id: Value,
-    #[serde(flatten)]
-    pub method: Method,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "method", content = "params", rename_all = "camelCase")]
-pub enum Method {
-    Initialize(Initialize),
-    PullRequests,
-    #[serde(rename_all = "camelCase")]
-    OpenPullRequest {
-        number: u64,
-    },
-    #[serde(rename_all = "camelCase")]
-    OrderFiles {
-        pull_request: u64,
-    },
-    #[serde(rename_all = "camelCase")]
-    Diff {
-        pull_request: u64,
-        /// The file to give the diff of, or none for the whole diff.
-        path: Option<String>,
-        /// Whether the files of the whole diff are in the order of `Method::OrderFiles`, which has to have been
-        /// answered: without it, a diff doesn't wait long for the order before it goes by path.
-        in_order: bool,
-        /// How wide the diff is laid out.
-        columns: u16,
-    },
-}
-
+/// The parameters of `initialize`, which comes first and is the only message that is answered.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Initialize {
@@ -60,13 +26,301 @@ pub struct Initialize {
 #[serde(rename_all = "camelCase")]
 pub struct Initialized {
     pub protocol_version: u32,
-    /// Whether a diff renderer gives an order for `Method::OrderFiles`.
+    /// The names of the diff renderers, which `DiffView` picks from.
+    pub renderers: Vec<String>,
+    /// Whether a diff renderer gives an order for `FileLayout::Ordered`.
     pub can_order_files: bool,
+}
+
+/// What the frontend asks for once it is initialized. `Event`s tell of what comes of it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "camelCase")]
+pub enum Command {
+    LoadPullRequests,
+    OpenPullRequest {
+        id: String,
+    },
+    LoadPullRequestLineCounts {
+        id: String,
+    },
+    LayOutCommitFiles {
+        layout: FileLayout,
+    },
+    DiffCommit {
+        of: ChangesOf,
+        hash: String,
+        parent: Option<String>,
+        view: DiffView,
+    },
+    DiffCommitFile {
+        of: ChangesOf,
+        hash: String,
+        path: Path,
+        view: DiffView,
+    },
+    StopDiff {
+        slot: u32,
+    },
+}
+
+impl From<Command> for BridgeCommand {
+    fn from(command: Command) -> Self {
+        match command {
+            Command::LoadPullRequests => Self::LoadPullRequests,
+            Command::OpenPullRequest { id } => Self::OpenPullRequest { id },
+            Command::LoadPullRequestLineCounts { id } => Self::LoadPullRequestLineCounts { id },
+            Command::LayOutCommitFiles { layout } => Self::LayOutCommitFiles {
+                layout: match layout {
+                    FileLayout::Flat => Layout::Flat,
+                    FileLayout::Ordered => Layout::Ordered,
+                },
+            },
+            Command::DiffCommit {
+                of,
+                hash,
+                parent,
+                view,
+            } => Self::DiffCommit {
+                of: of.into(),
+                hash,
+                parent,
+                view: view.into(),
+            },
+            Command::DiffCommitFile {
+                of,
+                hash,
+                path,
+                view,
+            } => Self::DiffCommitFile {
+                of: of.into(),
+                hash,
+                path: path.into(),
+                view: view.into(),
+            },
+            Command::StopDiff { slot } => Self::StopDiff { slot },
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileLayout {
+    /// By path.
+    Flat,
+    Ordered,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChangesOf {
+    Commit { hash: String },
+    Branch { name: String },
+    PullRequest { id: String },
+}
+
+impl From<ChangesOf> for poorgit_bridge::ChangesOf {
+    fn from(of: ChangesOf) -> Self {
+        match of {
+            ChangesOf::Commit { hash } => Self::Commit { hash },
+            ChangesOf::Branch { name } => Self::Branch { name },
+            ChangesOf::PullRequest { id } => Self::PullRequest { id },
+        }
+    }
+}
+
+impl From<poorgit_bridge::ChangesOf> for ChangesOf {
+    fn from(of: poorgit_bridge::ChangesOf) -> Self {
+        match of {
+            poorgit_bridge::ChangesOf::Commit { hash } => Self::Commit { hash },
+            poorgit_bridge::ChangesOf::Branch { name } => Self::Branch { name },
+            poorgit_bridge::ChangesOf::PullRequest { id } => Self::PullRequest { id },
+        }
+    }
+}
+
+/// A path to give back as it came, as one that isn't UTF-8 can't be text.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Path {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl From<Path> for BString {
+    fn from(path: Path) -> Self {
+        match path {
+            Path::Text(path) => path.into(),
+            Path::Bytes(path) => path.into(),
+        }
+    }
+}
+
+impl From<BString> for Path {
+    fn from(path: BString) -> Self {
+        match path.to_str() {
+            Ok(text) => Self::Text(text.to_owned()),
+            Err(_) => Self::Bytes(path.into()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffView {
+    pub slot: u32,
+    pub id: u32,
+    pub renderer: Option<u32>,
+    pub columns: u16,
+    pub rows: u16,
+    pub rows_wanted: u32,
+}
+
+impl From<DiffView> for poorgit_bridge::DiffView {
+    fn from(view: DiffView) -> Self {
+        Self {
+            slot: view.slot,
+            id: view.id,
+            renderer: view.renderer,
+            columns: view.columns,
+            rows: view.rows,
+            rows_wanted: view.rows_wanted,
+            hides_generated: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "method",
+    content = "params",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Event {
+    PullRequestsLoaded {
+        pull_requests: Vec<PullRequest>,
+        problem: Option<String>,
+    },
+    BaseRemoteNeeded {
+        remotes: Vec<String>,
+    },
+    PullRequestReady {
+        id: String,
+        head: String,
+        merge_base: String,
+    },
+    CommitFilesLoaded {
+        of: ChangesOf,
+        is_ordered: bool,
+        files: Vec<ChangedFile>,
+    },
+    ThreadsLoaded {
+        pull_request: String,
+        threads: Vec<Thread>,
+        /// The oldest first.
+        remarks: Vec<Remark>,
+    },
+    Rendered {
+        id: u32,
+        /// The row that `rows` go in from, in place of those there.
+        from: u32,
+        rows: Vec<Row>,
+        done: bool,
+        threads: Vec<ThreadRows>,
+    },
+    DiffOrderReady {
+        id: u32,
+    },
+    RenderNotice {
+        message: String,
+    },
+    Failed {
+        /// `None` for what the frontend doesn't wait for.
+        of: Option<FailureOf>,
+        message: String,
+    },
+}
+
+impl Event {
+    /// The message for `event`, or `None` for one that the extension has no use for yet.
+    pub fn from_bridge(event: BridgeEvent) -> Option<Self> {
+        Some(match event {
+            BridgeEvent::PullRequestsLoaded {
+                pull_requests,
+                problem,
+            } => Self::PullRequestsLoaded {
+                pull_requests: pull_requests.into_iter().map(Into::into).collect(),
+                problem,
+            },
+            BridgeEvent::BaseRemoteNeeded { remotes } => Self::BaseRemoteNeeded { remotes },
+            BridgeEvent::PullRequestReady {
+                id,
+                head,
+                merge_base,
+            } => Self::PullRequestReady {
+                id,
+                head,
+                merge_base,
+            },
+            BridgeEvent::CommitFilesLoaded { files } => Self::CommitFilesLoaded {
+                of: files.of.into(),
+                is_ordered: files.is_ordered,
+                files: files.rows.into_iter().map(Into::into).collect(),
+            },
+            BridgeEvent::ThreadsLoaded {
+                pull_request,
+                threads,
+                remarks,
+                ..
+            } => Self::ThreadsLoaded {
+                pull_request,
+                threads: threads.into_iter().map(Into::into).collect(),
+                remarks: remarks.into_iter().map(Into::into).collect(),
+            },
+            BridgeEvent::Rendered { update } => Self::Rendered {
+                id: update.id,
+                from: update.from,
+                rows: update.rows.into_iter().map(Into::into).collect(),
+                done: update.done,
+                threads: update.threads.into_iter().map(Into::into).collect(),
+            },
+            BridgeEvent::DiffOrderReady { id } => Self::DiffOrderReady { id },
+            BridgeEvent::RenderNotice { message } => Self::RenderNotice { message },
+            BridgeEvent::Failed { of, message } => Self::Failed {
+                of: of.map(Into::into),
+                message,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// What couldn't be loaded.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FailureOf {
+    Changes {
+        of: ChangesOf,
+    },
+    /// The diff with this id.
+    Diff {
+        id: u32,
+    },
+}
+
+impl From<poorgit_bridge::FailureOf> for FailureOf {
+    fn from(of: poorgit_bridge::FailureOf) -> Self {
+        match of {
+            poorgit_bridge::FailureOf::Changes { of } => Self::Changes { of: of.into() },
+            poorgit_bridge::FailureOf::Diff { id } => Self::Diff { id },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequest {
+    pub id: String,
     pub number: u64,
     pub title: String,
     /// Empty once the account is deleted.
@@ -85,37 +339,37 @@ pub struct PullRequest {
     /// The number of the open pull request whose branch it goes into, unless they are in a stack
     /// together.
     pub based_on: Option<u64>,
-    pub stack: Option<StackEntry>,
+    pub stack: Option<StackPlace>,
 }
 
 /// The place of a pull request in a stack.
 #[derive(Debug, Serialize)]
-pub struct StackEntry {
+pub struct StackPlace {
     /// The branch that the stack goes into.
     pub base: String,
     /// From 1, the lowest.
-    pub position: usize,
-    pub size: usize,
+    pub position: u32,
+    pub size: u32,
 }
 
-impl From<&Reviewable> for PullRequest {
-    fn from(pull_request: &Reviewable) -> Self {
-        let summary = &pull_request.summary;
+impl From<poorgit_bridge::PullRequestRow> for PullRequest {
+    fn from(pull_request: poorgit_bridge::PullRequestRow) -> Self {
         Self {
-            number: summary.number,
-            title: summary.title.clone(),
-            author: pull_request.author.clone(),
-            body: pull_request.body.clone(),
-            head_branch: summary.head_ref_name.clone(),
-            base_branch: pull_request.base_ref_name.clone(),
-            url: summary.url.clone(),
-            is_draft: summary.state == State::Draft,
-            checks: summary.checks,
-            has_conflicts: pull_request.conflicts == Some(true),
+            id: pull_request.id,
+            number: pull_request.number,
+            title: pull_request.title,
+            author: pull_request.author,
+            body: pull_request.body,
+            head_branch: pull_request.head_branch,
+            base_branch: pull_request.base_branch,
+            url: pull_request.url,
+            is_draft: pull_request.is_draft,
+            checks: pull_request.checks,
+            has_conflicts: pull_request.has_conflicts,
             auto_merge: pull_request.auto_merge,
             based_on: pull_request.based_on,
-            stack: pull_request.stack.as_ref().map(|stack| StackEntry {
-                base: stack.base.clone(),
+            stack: pull_request.stack.map(|stack| StackPlace {
+                base: stack.base,
                 position: stack.position,
                 size: stack.size,
             }),
@@ -125,46 +379,31 @@ impl From<&Reviewable> for PullRequest {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenedPullRequest {
-    pub files: Vec<ChangedFile>,
-    pub threads: Vec<Thread>,
-    /// The oldest first.
-    pub remarks: Vec<Remark>,
-    /// How many lines it adds in all its files, and deletes.
+pub struct ChangedFile {
+    pub path: Path,
+    pub display_path: String,
+    pub previous_path: Option<String>,
+    /// As git names it, such as `M`.
+    pub status: String,
+    /// `None` for a binary file, or until they are counted.
+    pub line_counts: Option<Lines>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Lines {
     pub added: u64,
     pub deleted: u64,
 }
 
-impl OpenedPullRequest {
-    pub fn new(files: &[File], threads: &Threads, counts: &FileLineCounts) -> Self {
-        let counts = counts.values().flatten();
+impl From<poorgit_bridge::CommitFileRow> for ChangedFile {
+    fn from(file: poorgit_bridge::CommitFileRow) -> Self {
         Self {
-            files: files.iter().map(Into::into).collect(),
-            threads: threads.threads.iter().map(Into::into).collect(),
-            remarks: threads.remarks.iter().map(Into::into).collect(),
-            added: counts.clone().map(|file| file.added).sum(),
-            deleted: counts.map(|file| file.deleted).sum(),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangedFile {
-    pub path: String,
-    pub previous_path: Option<String>,
-    /// As git names it, such as `M`.
-    pub status: String,
-}
-
-impl From<&File> for ChangedFile {
-    fn from(file: &File) -> Self {
-        Self {
-            path: file.path.to_string(),
-            previous_path: file.previous_path.as_ref().map(ToString::to_string),
-            status: String::from_utf8_lossy(&file.short_status)
-                .trim()
-                .to_owned(),
+            path: file.path.into(),
+            display_path: file.display_path,
+            previous_path: file.previous_path,
+            status: file.status,
+            line_counts: (file.line_counts)
+                .map(|LineCounts { added, deleted }| Lines { added, deleted }),
         }
     }
 }
@@ -173,6 +412,7 @@ impl From<&File> for ChangedFile {
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
+    /// As `ChangedFile::display_path` has it.
     pub path: String,
     /// Where it is, as GitHub names lines, such as `src/a.rs R9-R10`.
     pub place: String,
@@ -183,25 +423,24 @@ pub struct Thread {
     pub comments: Vec<Comment>,
 }
 
-impl From<&pull_request::Thread> for Thread {
-    fn from(thread: &pull_request::Thread) -> Self {
+impl From<poorgit_bridge::ReviewThread> for Thread {
+    fn from(thread: poorgit_bridge::ReviewThread) -> Self {
+        let comments = thread.comments.into_iter();
         Self {
-            id: thread.id.clone(),
-            path: thread.place.path.clone(),
-            place: place_name(&thread.place),
-            state: match thread.state() {
+            id: thread.id,
+            path: thread.path,
+            place: thread.place,
+            state: match thread.state {
                 ThreadState::Resolved => "resolved",
                 ThreadState::Open => "open",
                 ThreadState::Pending => "pending",
             },
             is_outdated: thread.is_outdated,
-            comments: thread
-                .comments
-                .iter()
+            comments: comments
                 .map(|comment| Comment {
-                    author: comment.author.clone(),
+                    author: comment.author,
                     created: comment.created,
-                    body: comment.body.clone(),
+                    body: comment.body,
                 })
                 .collect(),
         }
@@ -226,13 +465,13 @@ pub struct Remark {
     pub kind: &'static str,
 }
 
-impl From<&pull_request::Remark> for Remark {
-    fn from(remark: &pull_request::Remark) -> Self {
+impl From<poorgit_bridge::ReviewRemark> for Remark {
+    fn from(remark: poorgit_bridge::ReviewRemark) -> Self {
         Self {
             comment: Comment {
-                author: remark.author.clone(),
+                author: remark.author,
                 created: remark.created,
-                body: remark.body.clone(),
+                body: remark.body,
             },
             kind: match remark.kind {
                 RemarkKind::Comment | RemarkKind::Commented => "commented",
@@ -244,19 +483,23 @@ impl From<&pull_request::Remark> for Remark {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct Diff {
-    pub rows: Vec<Row>,
-    pub threads: Vec<ThreadRows>,
-}
-
 /// The rows of a diff, from the first to the last, that a thread is on.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRows {
     pub thread: String,
-    pub first_row: usize,
-    pub last_row: usize,
+    pub first_row: u32,
+    pub last_row: u32,
+}
+
+impl From<poorgit_bridge::ThreadRows> for ThreadRows {
+    fn from(rows: poorgit_bridge::ThreadRows) -> Self {
+        Self {
+            thread: rows.thread,
+            first_row: rows.first_row,
+            last_row: rows.last_row,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -268,17 +511,21 @@ pub struct Row {
     pub rest: Option<Style>,
 }
 
-impl From<&TermRow> for Row {
-    fn from(row: &TermRow) -> Self {
+impl From<poorgit_bridge::DiffRow> for Row {
+    fn from(row: poorgit_bridge::DiffRow) -> Self {
+        // It has one line, as diffs aren't wrapped.
+        let (spans, rest) = (row.lines.into_iter().next())
+            .map(|line| (line.spans, line.rest_style))
+            .unwrap_or_default();
         Self {
-            spans: row
-                .line(0)
-                .map(|(text, format)| Span {
-                    text: text.to_owned(),
-                    style: format.style.into(),
+            spans: spans
+                .into_iter()
+                .map(|span| Span {
+                    text: span.text,
+                    style: span.style.into(),
                 })
                 .collect(),
-            rest: row.rest(0).map(Into::into),
+            rest: rest.map(Into::into),
         }
     }
 }
@@ -315,17 +562,17 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
-impl From<TermStyle> for Style {
-    fn from(style: TermStyle) -> Self {
+impl From<poorgit_bridge::Style> for Style {
+    fn from(style: poorgit_bridge::Style) -> Self {
         Self {
-            foreground: color(style.fg_color),
-            background: color(style.bg_color),
+            foreground: color(style.fg),
+            background: color(style.bg),
             bold: style.bold,
             italic: style.italic,
             faint: style.faint,
             inverse: style.inverse,
             strikethrough: style.strikethrough,
-            underline: style.underline != Underline::None,
+            underline: style.underline,
         }
     }
 }
@@ -339,13 +586,33 @@ pub enum Color {
     Rgb(String),
 }
 
-fn color(color: StyleColor) -> Option<Color> {
+fn color(color: poorgit_bridge::Color) -> Option<Color> {
     match color {
-        StyleColor::None => None,
-        StyleColor::Palette(index) => Some(Color::Palette(index.0)),
-        StyleColor::Rgb(rgb) => Some(Color::Rgb(format!(
-            "#{:02x}{:02x}{:02x}",
-            rgb.r, rgb.g, rgb.b
-        ))),
+        poorgit_bridge::Color::Default => None,
+        poorgit_bridge::Color::Palette { index } => Some(Color::Palette(index)),
+        poorgit_bridge::Color::Rgb { r, g, b } => {
+            Some(Color::Rgb(format!("#{r:02x}{g:02x}{b:02x}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Result;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn takes_a_path_back_as_it_was() -> Result<()> {
+        for (path, sent) in [
+            ("a b".into(), json!("a b")),
+            (BString::from(b"caf\xe9"), json!([99, 97, 102, 233])),
+        ] {
+            assert_eq!(json!(Path::from(path.clone())), sent);
+            assert_eq!(BString::from(serde_json::from_value::<Path>(sent)?), path);
+        }
+        Ok(())
     }
 }
