@@ -43,6 +43,9 @@ fn refresh(c: &mut Criterion) {
     group.bench_function("commits", |b| {
         b.iter(|| repo.commits(&refs, COMMIT_LIMIT, &main_branches()))
     });
+    group.bench_function("all_commits", |b| {
+        b.iter(|| repo.commits(&refs, usize::MAX, &main_branches()))
+    });
     group.bench_function("branches", |b| b.iter(|| repo.branches(&refs)));
     group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));
     group.bench_function("tags", |b| b.iter(|| repo.tags()));

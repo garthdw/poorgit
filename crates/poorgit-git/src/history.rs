@@ -1,6 +1,8 @@
 //! Commits and the refs that point at them, read with gix, as lazygit's commit loader has them.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::PoisonError;
 
 use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
@@ -53,6 +55,38 @@ pub enum LogFilter {
     Path(BString),
     /// Those whose author, as `Name <email>`, doesn't contain this, in any case.
     Author(String),
+}
+
+/// What a commit object holds of a `Commit`. The rest depends on the refs.
+#[derive(Clone)]
+struct CommitContent {
+    parents: Vec<String>,
+    author_name: String,
+    author_email: String,
+    timestamp: i64,
+    subject: String,
+}
+
+impl CommitContent {
+    fn decode(commit: &gix::Commit<'_>) -> Result<Self> {
+        let author = commit.author()?;
+        Ok(Self {
+            parents: commit.parent_ids().map(|id| id.to_string()).collect(),
+            author_name: author.name.to_str_lossy().into_owned(),
+            author_email: author.email.to_str_lossy().into_owned(),
+            timestamp: author.time()?.seconds,
+            subject: commit.message()?.summary().to_str_lossy().into_owned(),
+        })
+    }
+}
+
+/// The commits decoded so far, since decoding is most of what reading a long history takes.
+#[derive(Default)]
+pub(crate) struct DecodedCommits {
+    contents: HashMap<ObjectId, CommitContent>,
+    /// The objects that `git replace` had others stand in for: all that can change what an id
+    /// gives.
+    replacements: Vec<(ObjectId, ObjectId)>,
 }
 
 /// A commit to list, with its `renamed_paths`.
@@ -785,17 +819,36 @@ impl Repo {
         for names in tags.values_mut() {
             names.sort();
         }
+        let mut decoded = (self.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
+        let replacements: Vec<_> = self.repo.objects.store_ref().replacements().collect();
+        if decoded.replacements != replacements {
+            *decoded = DecodedCommits {
+                contents: HashMap::new(),
+                replacements,
+            };
+        }
         let mut commits = Vec::with_capacity(listed.len());
         for (id, renamed_paths) in listed {
-            let commit = self.repo.find_commit(id)?;
-            let author = commit.author()?;
+            let content = match decoded.contents.entry(id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    entry.insert(CommitContent::decode(&self.repo.find_commit(id)?)?)
+                }
+            };
+            let CommitContent {
+                parents,
+                author_name,
+                author_email,
+                timestamp,
+                subject,
+            } = content.clone();
             commits.push(Commit {
                 hash: id.to_string(),
-                parents: commit.parent_ids().map(|id| id.to_string()).collect(),
-                author_name: author.name.to_str_lossy().into_owned(),
-                author_email: author.email.to_str_lossy().into_owned(),
-                timestamp: author.time()?.seconds,
-                subject: commit.message()?.summary().to_str_lossy().into_owned(),
+                parents,
+                author_name,
+                author_email,
+                timestamp,
+                subject,
                 tags: tags.get(&id).cloned().unwrap_or_default(),
                 status: statuses.of(&id),
                 action: None,
@@ -1689,6 +1742,60 @@ mod tests {
         assert_eq!(unmerged("refs/heads/topic", "refs/tags/v1")?, ["two"]);
         assert!(unmerged("refs/tags/v1", "refs/heads/topic")?.is_empty());
         assert!(unmerged("refs/heads/topic", "refs/heads/gone").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_a_commit_once_however_often_the_repository_is_reopened() -> Result<()> {
+        let dir = crate::test_support::repo_with_commits(2)?;
+        let mut repo = Repo::open(dir.path())?;
+        let subjects = |repo: &Repo| -> Result<Vec<String>> {
+            let commits = repo.commits(&repo.refs()?, 300, &[])?;
+            Ok(commits.into_iter().map(|commit| commit.subject).collect())
+        };
+        assert_eq!(subjects(&repo)?, ["2", "1"]);
+        let mut decoded = (repo.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
+        for content in decoded.contents.values_mut() {
+            content.subject.push_str(" kept");
+        }
+        drop(decoded);
+        crate::test_support::git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "3"])?;
+        repo.reopen()?;
+        assert_eq!(subjects(&repo)?, ["3", "2 kept", "1 kept"]);
+        Ok(())
+    }
+
+    #[test]
+    fn lists_commits_decoded_before_as_a_repository_just_opened_does() -> Result<()> {
+        let dir = crate::test_support::repo_with_commits(4)?;
+        let path = dir.path();
+        let mut repo = Repo::open(path)?;
+        let mains = ["trunk".to_owned()];
+        let mut before = repo.commits(&repo.refs()?, 300, &mains)?;
+        for args in [
+            &["tag", "v1", "HEAD~1"][..],
+            &["branch", "trunk", "HEAD~3"],
+            &["branch", "base", "HEAD~2"],
+            &["branch", "-q", "--set-upstream-to=base"],
+            &["commit", "-q", "--allow-empty", "-m", "new"],
+            &["commit", "-q", "--allow-empty", "--amend", "-m", "amended"],
+            &["replace", "HEAD~1", "HEAD~2"],
+            &["replace", "-d", "HEAD~1"],
+            &["reset", "-q", "--hard", "HEAD~2"],
+        ] {
+            crate::test_support::git(path, args)?;
+            repo.reopen()?;
+            let commits = repo.commits(&repo.refs()?, 300, &mains)?;
+            let fresh = Repo::open(path)?;
+            assert_eq!(
+                commits,
+                fresh.commits(&fresh.refs()?, 300, &mains)?,
+                "{args:?}"
+            );
+            // `base` alone is neither the upstream nor a main branch.
+            assert_eq!(commits == before, args == ["branch", "base", "HEAD~2"]);
+            before = commits;
+        }
         Ok(())
     }
 

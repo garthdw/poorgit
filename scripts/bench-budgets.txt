@@ -4,7 +4,8 @@
 refresh/snapshot     25
 refresh/status       20
 refresh/refs          6
-refresh/commits       5
+refresh/commits       3
+refresh/all_commits  20
 refresh/branches      8
 refresh/remotes       8
 refresh/tags          8

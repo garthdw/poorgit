@@ -26,7 +26,7 @@ tracking its main branch and thousands of commits behind it. Delete it to make i
 
 | Benchmark | Crate | What it measures |
 | --- | --- | --- |
-| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, the status beside the rest, as the core's `read_snapshot` does every `refresher.refreshInterval` |
+| `refresh/*` | `poorgit-git` | Each read a refresh makes, and `refresh/snapshot`: all of them, the status beside the rest, as the core's `read_snapshot` does every `refresher.refreshInterval`. The commits are already decoded, as in every refresh but the first |
 | `render/large_diff` | `poorgit-renderer` | Rendering the diff of twenty commits through the pty and libghostty to its last row, as reading to the bottom of a diff does |
 | `graph/*` | `poorgit-graph` | The pipes of the commit graph of every commit, which a refresh works out, and drawing the rows a frame shows at the bottom of them |
 | `stage/line` | `poorgit-ui` | Staging one line of the largest changed file: its diff, the patch, and `git apply --cached` |
@@ -128,6 +128,8 @@ files 171 ms. The times below are from when each was fixed; [Results](#results) 
   first commit, 187 ms for branches that the two walks take 6 ms for.
 - The renderer rebuilt every row of the terminal after each read from the pty, which made reading
   a diff quadratic: 6,500 rows took 5.5 s. It builds only the rows new since the last read (68 ms).
+- Decoding took 141 ms of the 148 ms that reading all 40k commits did. `Repo` keeps what it has
+  decoded when it is reopened. A refresh with every commit loaded took 164 ms, now 35 ms.
 - Each frame read what every row of the focused diff stands for, to name the select toggle, and a
   render read to its end drew a frame per update. The rows read are kept until the rendering
   changes, and the event loop handles every message waiting before it draws.

@@ -157,6 +157,8 @@ Each frontend keeps the trees of files that it shows and gives them what the eve
 
 After any command that may have changed the repository, the session sends its event and then refreshes, so a frontend doesn't have to ask. A failure counts too, because it may have done part of its work. A discard, stash or rebase that is held back to ask about what it would lose changed nothing, so no refresh follows it. `Event::changed_repository` decides this in one place.
 
+Each refresh walks the history again, and works out each commit's status and tags and the graph from the refs as they are then. Only commits not read before are decoded: `Repo` keeps the contents of the others by id (`DecodedCommits`), which only `git replace` can change.
+
 ## Workflows
 
 Some operations go on over several commands and refreshes. The session sees them through itself, in its `Workflow`, so that every frontend behaves alike:
