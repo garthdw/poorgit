@@ -169,13 +169,15 @@ fn rebases_from_the_root_to_edit_the_first_commit() -> Result<()> {
 /// A repository whose commits `a` to `d`, oldest first, each add a file of their own, so that
 /// they can be reordered.
 fn independent_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
-    let dir = tempfile::tempdir()?;
-    git(dir.path(), &["init", "-q", "-b", "main"])?;
-    for name in ["a", "b", "c", "d"] {
-        std::fs::write(dir.path().join(name), format!("{name}\n"))?;
-        git(dir.path(), &["add", name])?;
-        git(dir.path(), &["commit", "-q", "-m", name])?;
-    }
+    let dir = seed_repo("rebase:independent_commits", |path| {
+        git(path, &["init", "-q", "-b", "main"])?;
+        for name in ["a", "b", "c", "d"] {
+            std::fs::write(path.join(name), format!("{name}\n"))?;
+            git(path, &["add", name])?;
+            git(path, &["commit", "-q", "-m", name])?;
+        }
+        Ok(())
+    })?;
     let repo = Repo::open(dir.path())?;
     let hashes = repo
         .commits(&repo.refs()?, 10, &[])?
@@ -560,12 +562,15 @@ struct Rewritten {
 impl Rewritten {
     fn new() -> Result<Self> {
         isolate();
-        let dir = tempfile::tempdir()?;
-        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        let dir = seed_repo("rebase:rewritten", |path| {
+            git(path, &["init", "-q", "-b", "main"])?;
+            std::fs::write(path.join("file"), "base")?;
+            git(path, &["add", "file"])?;
+            git(path, &["commit", "-q", "-m", "base"])?;
+            Ok(())
+        })?;
         let repo = Repo::open(dir.path())?;
-        let rewritten = Self { dir, repo };
-        rewritten.commit("base")?;
-        Ok(rewritten)
+        Ok(Self { dir, repo })
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -1091,7 +1096,7 @@ fn write(dir: &Path, files: &[(&str, &str)]) -> Result<()> {
 fn commit_all(dir: &Path, name: &str) -> Result<String> {
     git(dir, &["add", "."])?;
     git(dir, &["commit", "-q", "--allow-empty", "-m", name])?;
-    Ok(git(dir, &["rev-parse", "HEAD"])?.trim().to_owned())
+    Repo::open(dir)?.head_hash()
 }
 
 /// A repository whose second commit, given, changes `[id]` and `i`, deletes `gone`, adds `new`,
@@ -1099,26 +1104,33 @@ fn commit_all(dir: &Path, name: &str) -> Result<String> {
 /// third adds `later`.
 fn changed_in_every_way() -> Result<(tempfile::TempDir, Repo, String)> {
     isolate();
-    let dir = tempfile::tempdir()?;
-    let path = dir.path();
-    git(path, &["init", "-q", "-b", "main"])?;
-    let all = ["[id]", "i", "gone", "script", "link", "from"];
-    write(path, &all.map(|name| (name, name)))?;
-    commit_all(path, "base")?;
-    write(
-        path,
-        &[("[id]", "changed"), ("i", "changed"), ("new", "new")],
-    )?;
-    for name in ["gone", "link"] {
-        std::fs::remove_file(path.join(name))?;
-    }
-    std::fs::set_permissions(path.join("script"), std::fs::Permissions::from_mode(0o755))?;
-    std::os::unix::fs::symlink("i", path.join("link"))?;
-    git(path, &["mv", "from", "to"])?;
-    let changed = commit_all(path, "changed")?;
-    write(path, &[("later", "later")])?;
-    commit_all(path, "later")?;
-    let repo = Repo::open(path)?;
+    let dir = seed_repo("rebase:changed_in_every_way", |path| {
+        git(path, &["init", "-q", "-b", "main"])?;
+        let all = ["[id]", "i", "gone", "script", "link", "from"];
+        write(path, &all.map(|name| (name, name)))?;
+        commit_all(path, "base")?;
+        write(
+            path,
+            &[("[id]", "changed"), ("i", "changed"), ("new", "new")],
+        )?;
+        for name in ["gone", "link"] {
+            std::fs::remove_file(path.join(name))?;
+        }
+        std::fs::set_permissions(path.join("script"), std::fs::Permissions::from_mode(0o755))?;
+        std::os::unix::fs::symlink("i", path.join("link"))?;
+        git(path, &["mv", "from", "to"])?;
+        commit_all(path, "changed")?;
+        write(path, &[("later", "later")])?;
+        commit_all(path, "later")?;
+        Ok(())
+    })?;
+    let repo = Repo::open(dir.path())?;
+    let changed = repo
+        .commits(&repo.refs()?, 2, &[])?
+        .into_iter()
+        .nth(1)
+        .context("missing changed commit")?
+        .hash;
     Ok((dir, repo, changed))
 }
 
