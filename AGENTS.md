@@ -33,6 +33,7 @@
 - Never rewrite pushed history: no force push, no amending a pushed commit. Restack by merging the base in.
 - Every issue gets one type label (`feature`, `bug`, `perf`, `chore`, `docs`, `exploration`, `tracker`); `needs-decision` and `parked` mark status.
 - An issue also gets a label for each area it changes: `core` (the shared crates), `tui` (the terminal app) and `mac` (the native macOS app, its bridge `poorgit-ffi` included). One that changes none, such as CI, gets none.
+- An issue that only affects one operating system also gets `os:macos`, `os:linux` or `os:windows`. The desktop app's issues don't need `os:macos`, as `mac` implies it.
 - A milestone is a deliverable: something that ships, with a description that says when it's done. It closes when it ships, and its "decisions and order" tracker issue drives it (the `milestone` skill). Ongoing concerns, such as performance, are labels, not milestones.
 - How-tos live as skills in `.claude/skills`: `pr`, `milestone`, `bump-deps`, `release`, `verify-tui`, `lazygit-reference`. Read the one that fits before starting.
 - Update the docs in the same change: the page a user reads (`docs/`), and the area's notes (`docs/contributing/internals/`). `docs/contributing/writing-docs.md` has the rules, and `scripts/docs` checks them.
