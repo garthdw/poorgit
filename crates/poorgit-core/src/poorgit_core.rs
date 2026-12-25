@@ -12,6 +12,8 @@ use diffs::{diff_selection, files, files_to_open, render, shown_diff};
 pub use frontend::{amended, choices, rules, wording};
 #[cfg(feature = "agents")]
 use integrations::agents;
+#[cfg(feature = "reviews")]
+pub use integrations::merging;
 #[cfg(feature = "pull-requests")]
 pub use integrations::pull_requests;
 #[cfg(feature = "reviews")]

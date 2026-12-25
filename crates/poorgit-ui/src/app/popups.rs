@@ -5,14 +5,14 @@ use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp,
     CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, ReviewCommand, SentChange, StashOp,
-    SubmoduleOp, SyncOp, TagOp, UndoDirection, wording,
+    SubmoduleOp, SyncOp, TagOp, UndoDirection, merging, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     AuthorChange, BisectTerms, Credential, LogFilter, NewUpstream, OperationStep, PushTarget,
     RecentRepository, short_ref_name,
 };
-use poorgit_hosting::pull_request::{Merge, MergeMessage, ReviewChange, ReviewRequest, Verdict};
+use poorgit_hosting::pull_request::{Merge, ReviewChange, ReviewRequest, Verdict};
 
 use super::branching::new_branch_prompt;
 use super::committing::{split_message, without_merge_prompt};
@@ -1030,13 +1030,8 @@ impl App {
                 pull_request,
                 merge,
             } => {
-                let (headline, body) = text.split_once('\n').unwrap_or((&text, ""));
-                let message = MergeMessage {
-                    headline: headline.trim_end().to_owned(),
-                    body: body.trim_start_matches('\n').to_owned(),
-                };
                 let merge = Merge {
-                    message: Some(message),
+                    message: Some(merging::written_message(&text)),
                     ..merge.clone()
                 };
                 (pull_request, ReviewChange::Merge(merge))

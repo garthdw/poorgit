@@ -20,12 +20,12 @@ use poorgit_core::choices::WorktreeBranch;
 use poorgit_core::pull_requests::PullRequestInto;
 use poorgit_core::{
     BranchDeletion, Checkout, CommitsOf, DiffSelection, DiscardOp, LeftWorktrees, RebaseOp,
-    StashOp, TextToCopy,
+    StashOp, TextToCopy, merging,
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
-    Comment, Merge, MergeMethod, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink,
-    StackMember, Thread, Verdict,
+    Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink, StackMember,
+    Thread, Verdict,
 };
 
 use crate::app::{Action, Comparison, PatchToggle};
@@ -809,14 +809,7 @@ impl Confirmed {
     fn verb(&self) -> &'static str {
         match self {
             Self::Do(task) => task.verb(),
-            Self::SendReview(request) => match &request.change {
-                ReviewChange::Merge(merge) if merge.method == MergeMethod::Queue => "add to queue",
-                ReviewChange::Merge(merge) if merge.when_ready => "merge when ready",
-                ReviewChange::Merge(_) => "merge",
-                ReviewChange::TurnOffAutoMerge(_) => "turn off",
-                ReviewChange::LinkStack(_) => "stack",
-                _ => "send",
-            },
+            Self::SendReview(request) => merging::verb(&request.change),
             Self::StageAllThen(_) => "commit all",
             Self::StopFiltering => "stop filtering",
             Self::DeleteBranches(BranchDeletion { force: true, .. }) => "force delete",

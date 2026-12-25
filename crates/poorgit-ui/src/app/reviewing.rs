@@ -4,15 +4,15 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use poorgit_core::{Changes, Command, DiffRange, Review, ReviewCommand, Source};
+use poorgit_core::{Changes, Command, DiffRange, Review, ReviewCommand, Source, merging};
 use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
 use poorgit_git::bstr::BString;
 use poorgit_git::{File, short_hash};
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
-    AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
-    ReviewRequest, Reviewable, StackLink, Thread, Threads, Verdict, ViewedState,
+    AutoMerge, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange, ReviewRequest,
+    Reviewable, StackLink, Thread, Threads, Verdict, ViewedState,
 };
 
 use super::keys::ViewKey;
@@ -26,7 +26,7 @@ use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
 use crate::scrolling::{self, Scroll};
 use crate::text_input::TextInput;
-use crate::{branches, reviews, status, view};
+use crate::{reviews, status, view};
 
 impl App {
     /// Whether what has focus is over a pull request to review.
@@ -639,25 +639,20 @@ impl App {
         {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
-        let title = merges.first().map(|merge| {
-            let merged = merged(pull_request, merge);
-            let when = when_ready(merge);
-            format!(
-                "Merge {merged} into {}{when}",
-                self.merged_into(pull_request, merge)
-            )
-        });
+        let listed = &self.reviews.list.items;
+        let title = (merges.first()).map(|it| merging::merges_title(listed, pull_request, it));
         let change_base = base_merged.map(|MergedBase { into, .. }| {
             let label = format!("Change its base to {into}");
             let then = Chosen::ChangeBase(pull_request.clone(), into);
             (label, Some('b'), then)
         });
         let ways = merges.into_iter().map(|merge| {
-            let (label, key) = match merge.method {
-                MergeMethod::Queue => ("Add to the merge queue", 'q'),
-                MergeMethod::Merge => ("Create a merge commit", 'm'),
-                MergeMethod::Squash => ("Squash and merge", 's'),
-                MergeMethod::Rebase => ("Rebase and merge", 'r'),
+            let label = merging::method_label(merge.method);
+            let key = match merge.method {
+                MergeMethod::Queue => 'q',
+                MergeMethod::Merge => 'm',
+                MergeMethod::Squash => 's',
+                MergeMethod::Rebase => 'r',
             };
             let then = Chosen::MergePullRequest(pull_request.clone(), merge);
             (label.to_owned(), Some(key), then)
@@ -666,64 +661,21 @@ impl App {
         self.open_menu(title.unwrap_or_default(), items);
     }
 
-    /// The branch that `merge` brings `pull_request` into, and whose it is if it is that of
-    /// another one, open or merged.
-    fn merged_into(&self, pull_request: &Reviewable, merge: &Merge) -> String {
-        let base = &merge.base;
-        if let Some(MergedBase { number, .. }) = &merge.base_merged {
-            return format!("{base} (the branch of #{number}, already merged)");
-        }
-        let based_on = self
-            .lowest_merged(pull_request, merge)
-            .filter(|lowest| lowest.base_ref_name == *base)
-            .and_then(|lowest| lowest.based_on);
-        match based_on {
-            Some(number) => format!("{base} (the branch of #{number})"),
-            None => base.clone(),
-        }
-    }
-
-    /// The first that `merge` merges with `pull_request`, as it was listed, if it is listed.
-    fn lowest_merged<'a>(
-        &'a self,
-        pull_request: &'a Reviewable,
-        merge: &Merge,
-    ) -> Option<&'a Reviewable> {
-        let lowest = merge.numbers(pull_request).first().copied();
-        std::iter::once(pull_request)
-            .chain(&self.reviews.list.items)
-            .find(|it| Some(it.summary.number) == lowest)
-    }
-
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
     pub(super) fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let merged = merged(&pull_request, &merge);
-        let base = self.merged_into(&pull_request, &merge);
-        let what = match merge.method {
-            MergeMethod::Merge => format!("Merge {merged} into {base}"),
-            MergeMethod::Squash => format!("Squash {merged} into {base}"),
-            MergeMethod::Rebase => format!("Rebase {merged} onto {base}"),
-            MergeMethod::Queue => format!("Add {merged} to the merge queue of {base}"),
-        };
-        // Those that `base` requires have passed, unless it merges only once they have.
-        let checks = (pull_request.summary.checks)
-            .filter(|checks| *checks != Checks::Success)
-            .map(|checks| branches::checks_presentation(checks, &self.theme.palette))
-            .map(|(icon, words, _)| format!(" · {icon} {words}"))
-            .unwrap_or_default();
-        let title = format!("{what}{}{checks}", when_ready(&merge));
+        let title = merging::merge_title(&self.reviews.list.items, &pull_request, &merge);
         let popup = match &merge.message {
             Some(message) => {
-                let suggested = format!("{}\n\n{}", message.headline, message.body);
+                let suggested = merging::message_text(message);
                 let then = Written::Merge {
                     pull_request,
                     merge,
                 };
-                self.text_box(title, suggested.trim_end(), then)
+                self.text_box(title, &suggested, then)
             }
             None => Popup::confirm(
                 title,
-                merge_prompt(&pull_request, &merge),
+                merging::merge_prompt(&pull_request, &merge),
                 Confirmed::SendReview(Box::new(ReviewRequest {
                     pull_request,
                     change: ReviewChange::Merge(merge),
@@ -734,13 +686,9 @@ impl App {
     }
 
     fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
-        let numbers = listed(&auto_merge.covers);
-        let prompt = match &auto_merge.covers[..] {
-            [_] => format!("GitHub will no longer merge {numbers} once it is ready."),
-            _ => format!("GitHub will no longer merge {numbers} once they are all ready."),
-        };
+        let (title, prompt) = merging::turning_off(&auto_merge);
         self.confirm(
-            format!("Turn off auto-merge of {numbers}"),
+            title,
             prompt,
             Confirmed::SendReview(Box::new(ReviewRequest {
                 pull_request,
@@ -771,18 +719,9 @@ impl App {
             Ok(link) => link,
             Err(why) => return self.alert(why),
         };
-        let what = counted(&link.numbers());
-        let base = &link.base;
-        let title = match &link.on {
-            Some(top) => format!(
-                "Add {what} to the stack of #{} into {base}",
-                top.pull_request
-            ),
-            None => format!("Stack {what} into {base}"),
-        };
         self.confirm(
-            title,
-            "Merging one will also merge those that it builds on.",
+            merging::stacking_title(&link),
+            merging::STACKING_PROMPT,
             Confirmed::SendReview(Box::new(ReviewRequest {
                 pull_request,
                 change: ReviewChange::LinkStack(link),
@@ -812,42 +751,6 @@ impl App {
             }
             return vec![];
         }
-        let number = request.pull_request.summary.number;
-        let toast = match &request.change {
-            ReviewChange::Comment { .. } | ReviewChange::Reply { .. } => {
-                format!("Added to your pending review of #{number}")
-            }
-            ReviewChange::Submit { verdict, .. } => match verdict {
-                Verdict::Comment => format!("Reviewed #{number}"),
-                Verdict::Approve => format!("Approved #{number}"),
-                Verdict::RequestChanges => format!("Requested changes to #{number}"),
-            },
-            ReviewChange::Merge(merge) => {
-                let numbers = listed(&merge.numbers(&request.pull_request));
-                let base = &merge.base;
-                match (merge.method, merge.when_ready) {
-                    (MergeMethod::Queue, true) => {
-                        format!("{numbers} will join the merge queue of {base} when ready")
-                    }
-                    (MergeMethod::Queue, false) => {
-                        format!("Added {numbers} to the merge queue of {base}")
-                    }
-                    (_, true) => format!("{numbers} will merge into {base} when ready"),
-                    (_, false) => format!("Merged {numbers} into {base}"),
-                }
-            }
-            ReviewChange::TurnOffAutoMerge(auto_merge) => {
-                format!("Turned off auto-merge of {}", listed(&auto_merge.covers))
-            }
-            ReviewChange::ChangeBase(base) => format!("#{number} goes into {base} now"),
-            ReviewChange::LinkStack(link) => {
-                let numbers = listed(&link.numbers());
-                match &link.on {
-                    Some(top) => format!("Added {numbers} to the stack of #{}", top.pull_request),
-                    None => format!("Stacked {numbers}"),
-                }
-            }
-        };
         let mut effects = Vec::new();
         if let ReviewChange::Merge(merge) = &request.change
             && merge.is_immediate()
@@ -863,7 +766,7 @@ impl App {
         }
         // The newest status shows, so the toast comes after the one for loading.
         effects.extend(self.load_reviews());
-        effects.push(self.toast(toast, status::Kind::Toast));
+        effects.push(self.toast(merging::done(request), status::Kind::Toast));
         effects
     }
 
@@ -1018,10 +921,9 @@ impl App {
         self.statuses.stop(LOADING_MERGES);
         match merges {
             Ok(MergeOffer::Ways(merges)) => {
-                let has_moved = merges.first().is_some_and(|merge| {
-                    self.lowest_merged(&pull_request, merge)
-                        .is_some_and(|lowest| lowest.base_ref_name != merge.base)
-                });
+                let listed = &self.reviews.list.items;
+                let has_moved = (merges.first())
+                    .is_some_and(|merge| merging::has_moved(listed, &pull_request, merge));
                 self.offer_merges(&pull_request, merges);
                 if has_moved {
                     return self.recheck_reviews();
@@ -1165,58 +1067,6 @@ impl App {
             .chain(self.pull_request_keys())
             .collect()
     }
-}
-
-/// Pull requests by their numbers, such as `#1, #2 and #3`.
-pub(super) fn listed(numbers: &[u64]) -> String {
-    let numbers: Vec<_> = numbers.iter().map(|number| format!("#{number}")).collect();
-    match &numbers[..] {
-        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
-        _ => numbers.concat(),
-    }
-}
-
-/// What to add to a title for a `merge` that waits.
-fn when_ready(merge: &Merge) -> &'static str {
-    if merge.when_ready { " when ready" } else { "" }
-}
-
-/// What a title calls the pull requests that `merge` merges.
-pub(super) fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
-    counted(&merge.numbers(pull_request))
-}
-
-/// What a title calls pull requests: one by its number, more by how many.
-fn counted(numbers: &[u64]) -> String {
-    match numbers {
-        [number] => format!("#{number}"),
-        numbers => format!("{} pull requests", numbers.len()),
-    }
-}
-
-/// What `merge` does to `pull_request` where there is no message to write.
-fn merge_prompt(pull_request: &Reviewable, merge: &Merge) -> String {
-    let base = &merge.base;
-    let is_alone = merge.numbers(pull_request).len() == 1;
-    let its = if is_alone { "Its" } else { "Their" };
-    let mut prompt = match merge.method {
-        MergeMethod::Queue => {
-            format!("{its} way of merging and commit messages are up to the queue.")
-        }
-        MergeMethod::Merge | MergeMethod::Squash if !is_alone => {
-            "Each merges by a commit of its own.".to_owned()
-        }
-        MergeMethod::Merge | MergeMethod::Squash | MergeMethod::Rebase => {
-            format!("{its} commits will be added to {base} as they are, without a merge commit.")
-        }
-    };
-    if merge.when_ready {
-        let it_has = if is_alone { "it has" } else { "they all have" };
-        prompt.push_str(&format!(
-            " This waits until {it_has} the checks and reviews that {base} requires."
-        ));
-    }
-    prompt
 }
 
 #[cfg(test)]
