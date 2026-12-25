@@ -1035,6 +1035,11 @@ impl CoreSession {
         self.can_order_files
     }
 
+    /// Waits until the marks on viewed files that are held back are sent, for when the app quits.
+    pub fn finish_viewed_marks(&self) {
+        self.session.finish_viewed_marks();
+    }
+
     pub fn send(&self, command: FfiCommand) {
         let changes_review = matches!(
             command,
@@ -1694,9 +1699,9 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 },
             }
         }
-        Event::Review(ReviewEvent::MarkedViewed { id, result }) => {
+        Event::Review(ReviewEvent::MarkedViewed { id, marks, result }) => {
             let review = guard.review.as_mut().filter(|it| it.pull_request.id == id);
-            let reload = review.and_then(|review| review.marked(result.is_ok()));
+            let reload = review.and_then(|review| review.marked(marks, result.is_ok()));
             Answer {
                 event: result.err().map(|message| FfiEvent::Failed { message }),
                 commands: reload.into_iter().collect(),

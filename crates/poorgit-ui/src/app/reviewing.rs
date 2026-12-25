@@ -1048,9 +1048,14 @@ impl App {
         effects
     }
 
-    pub(super) fn marked_viewed(&mut self, id: &str, result: Result<(), String>) -> Vec<Effect> {
+    pub(super) fn marked_viewed(
+        &mut self,
+        id: &str,
+        marks: usize,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
         let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.marked(result.is_ok()));
+        let load = review.and_then(|review| review.marked(marks, result.is_ok()));
         if let Err(error) = result {
             self.alert(error);
         }
@@ -1452,6 +1457,7 @@ mod tests {
     fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
         app.update(Message::Core(Event::Review(ReviewEvent::MarkedViewed {
             id: "PR_7".into(),
+            marks: 1,
             result,
         })))
     }

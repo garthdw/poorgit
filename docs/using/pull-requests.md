@@ -77,7 +77,7 @@ When you start poorgit again, the tab shows the list as you last saw it until Gi
 
 The files show in place of the list, each with its diff in the main panel. Select a directory for the diff of all its files, or `/` for the whole diff.
 
-Mark each file as viewed once you have read it. These are the marks of the **Viewed** checkbox on GitHub, so those you make on either show on both. The title counts them, such as `7 of 25 viewed`.
+Mark each file as viewed once you have read it. These are the marks of the **Viewed** checkbox on GitHub, so those you make on either show on both. The title counts them, such as `7 of 25 viewed`. poorgit sends marks to GitHub a few at a time. If you quit before that, poorgit sends them first.
 
 | Mark | File |
 |------|------|

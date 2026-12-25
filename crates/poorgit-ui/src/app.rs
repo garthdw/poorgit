@@ -1501,8 +1501,8 @@ impl App {
                 self.pictures.loaded(url, image)
             }
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
-            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, result })) => {
-                return self.marked_viewed(&id, result);
+            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, marks, result })) => {
+                return self.marked_viewed(&id, marks, result);
             }
             Message::Core(Event::GithubBaseRemoteSet(result)) => {
                 if let Err(error) = result {

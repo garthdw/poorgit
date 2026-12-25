@@ -2,6 +2,8 @@
 
 pub(crate) mod background_fetch;
 pub(crate) mod queue;
+#[cfg(feature = "reviews")]
+mod viewed_marks;
 pub(crate) mod workflow;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -82,6 +84,8 @@ struct Shared {
     /// `None` with them off.
     #[cfg(feature = "reviews")]
     reviews: Option<Reviews>,
+    #[cfg(feature = "reviews")]
+    viewed_marks: viewed_marks::ViewedMarks,
     on_event: Arc<OnEvent>,
     runtime: Handle,
     /// Whether a refresh reads only the first commits.
@@ -173,6 +177,8 @@ impl Session {
             diffs,
             #[cfg(feature = "reviews")]
             reviews,
+            #[cfg(feature = "reviews")]
+            viewed_marks: viewed_marks::ViewedMarks::default(),
             on_event,
             runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
@@ -227,6 +233,13 @@ impl Session {
     /// Which optional subsystems this session has enabled.
     pub fn capabilities(&self) -> Capabilities {
         self.shared.capabilities
+    }
+
+    /// Waits until the marks on viewed files that are held back are sent, for a frontend that quits
+    /// without waiting for the runtime's threads.
+    #[cfg(feature = "reviews")]
+    pub fn finish_viewed_marks(&self) {
+        self.shared.viewed_marks.finish();
     }
 
     pub fn send(&self, command: Command) {
@@ -627,6 +640,8 @@ impl Session {
             }),
             Rc::LoadViewedFiles(pull_request) => {
                 self.shared.spawn_detached(move |shared| {
+                    // What is read before they are made would lack them.
+                    shared.viewed_marks.finish();
                     let viewed = (shared.reviews())
                         .and_then(|reviews| reviews.viewed_files(&pull_request))
                         .map_err(error_text);
@@ -646,13 +661,11 @@ impl Session {
                 pull_request,
                 paths,
                 viewed,
-            } => self.shared.spawn(move |shared| {
-                let result = (shared.reviews())
-                    .and_then(|reviews| reviews.mark_viewed(&pull_request, &paths, viewed))
-                    .map_err(error_text);
-                let id = pull_request.id;
-                Event::Review(Re::MarkedViewed { id, result })
-            }),
+            } => {
+                if (self.shared.viewed_marks).add(*pull_request, paths, viewed) {
+                    self.shared.send_viewed_marks();
+                }
+            }
         }
     }
 }
@@ -679,6 +692,8 @@ impl Drop for Session {
         for timer in &self.timers {
             timer.abort();
         }
+        #[cfg(feature = "reviews")]
+        self.shared.viewed_marks.hurry();
     }
 }
 
@@ -714,6 +729,37 @@ impl Shared {
         let shared = self.clone();
         self.runtime
             .spawn_blocking(move || shared.tell(job(&shared)));
+    }
+
+    /// Sends the marks on viewed files a batch at a time, until none are left. The thread waits for
+    /// each to be due, rather than starting then, as quitting waits for it.
+    #[cfg(feature = "reviews")]
+    fn send_viewed_marks(self: &Arc<Self>) {
+        let shared = self.clone();
+        self.runtime.spawn_blocking(move || {
+            while let Some(batch) = shared.viewed_marks.next_due() {
+                let sent = catch_unwind(AssertUnwindSafe(|| shared.mark_viewed(&batch)));
+                // The panic hook has said why.
+                let result = sent.unwrap_or_else(|_| Err("Marking the files failed".into()));
+                shared.tell(Event::Review(crate::ReviewEvent::MarkedViewed {
+                    id: batch.pull_request.id,
+                    marks: batch.marks,
+                    result,
+                }));
+            }
+        });
+    }
+
+    #[cfg(feature = "reviews")]
+    fn mark_viewed(&self, batch: &viewed_marks::Batch) -> Result<(), String> {
+        let reviews = self.reviews().map_err(error_text)?;
+        for viewed in [true, false] {
+            let paths = batch.paths(viewed);
+            if !paths.is_empty() {
+                (reviews.mark_viewed(&batch.pull_request, &paths, viewed)).map_err(error_text)?;
+            }
+        }
+        Ok(())
     }
 
     /// Makes `change` once those sent before it allow, and tells the frontend how it went.

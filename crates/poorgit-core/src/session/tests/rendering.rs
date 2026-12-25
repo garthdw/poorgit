@@ -555,7 +555,8 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
         },
         Rc::MarkViewed {
             pull_request,
-            paths: vec!["file1".into()],
+            // Enough not to wait for more.
+            paths: ["a", "b", "c", "d", "e"].map(String::from).into(),
             viewed: true,
         },
     ];

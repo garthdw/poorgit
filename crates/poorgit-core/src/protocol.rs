@@ -242,8 +242,8 @@ pub enum ReviewCommand {
     /// Loads the image at `url` in the text of a pull request into `repo`, answered by
     /// `ReviewEvent::ImageLoaded`.
     LoadImage { repo: HostedRepo, url: String },
-    /// Marks files of a pull request as viewed, or as not `viewed`, answered by
-    /// `ReviewEvent::MarkedViewed`.
+    /// Marks files of a pull request as viewed, or as not `viewed`, after a moment for others to
+    /// be sent with them, answered by `ReviewEvent::MarkedViewed`.
     MarkViewed {
         pull_request: Box<Reviewable>,
         paths: Vec<String>,
@@ -818,9 +818,11 @@ pub enum ReviewEvent {
         url: String,
         image: Result<Vec<u8>, String>,
     },
-    /// Files of pull request `id` were marked, or why they couldn't be.
+    /// Files of pull request `id` were marked, or why they couldn't be, which answers as many
+    /// `ReviewCommand::MarkViewed` as `marks`.
     MarkedViewed {
         id: String,
+        marks: usize,
         result: Result<(), String>,
     },
     /// A comment of the pending review was deleted, or why it couldn't be.

@@ -162,6 +162,12 @@ final class PoorgitModel {
             listener: ListenerBridge(model: self)
         )
         self.session = session
+        // The process ends without waiting for the marks that are held back to be sent.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak session] _ in
+            session?.finishViewedMarks()
+        }
         renderers = session.renderers()
         if session.canOrderFiles() {
             layouts.append(.ordered)

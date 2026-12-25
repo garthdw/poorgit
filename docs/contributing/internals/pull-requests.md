@@ -71,6 +71,7 @@ The files can be laid out in the order of a `fileOrderCommand`, as those of a co
 GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DISMISSED` for one that has changed since it was viewed. `Gh::viewed_files` reads them, a page of 100 at a time, when the files are opened or refreshed, and once the pull request has new commits. A comment or a review changes none of them, so the list alone is loaded after one. `Gh::mark_viewed` sets them, 20 files to a request, as each is a mutation of its own and a request has 10 seconds.
 
 - **At once:** a mark shows before it is sent. If it can't be sent, the states are loaded again.
+- **Together:** the session's `ViewedMarks` holds marks back until a second after the last one, or until there are five files. One thread sends them, so a later mark on a file is made after an earlier one. Reading the states, closing the session and quitting send them without the wait.
 - **Racing a load:** states asked for before a mark may come after it, without it. `Review::viewed_loaded` drops them, and they are asked for again once no mark is on its way. They are asked for one at a time, as a later answer could otherwise come first.
 - **New commits:** GitHub marks a file as it is at the head. A mark is refused if the head isn't the commit whose files are listed, or it would hide changes that the user hasn't seen.
 
