@@ -31,8 +31,8 @@ use crate::DiffSelection;
 use crate::PullRequests;
 use crate::{
     BisectOp, BranchFailure, BranchOp, Cancelled, CheckoutOp, CommitsOf, CountedDiff, DiffRequest,
-    DiscardOp, LossFailure, PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot,
-    Source, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
+    DiscardOp, GeneratedFiles, LossFailure, PaneFile, RebaseFailure, RemoteOp, SelectedLines,
+    SentChange, Snapshot, Source, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
 };
 
 mod ops;

@@ -397,7 +397,7 @@ mod tests {
             rows: 40,
             settings: DiffSettings::default(),
             in_order: false,
-            hides_generated: None,
+            generated: poorgit_core::GeneratedFiles::Show,
         };
         let mut diff = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.

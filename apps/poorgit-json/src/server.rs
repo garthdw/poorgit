@@ -214,7 +214,7 @@ impl Server {
             rows: 40,
             settings: self.diff_settings,
             in_order,
-            hides_generated: None,
+            generated: poorgit_core::GeneratedFiles::Show,
         };
         self.renders.push_back(Rendering {
             call,
