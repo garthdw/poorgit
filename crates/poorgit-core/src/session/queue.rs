@@ -379,7 +379,7 @@ impl Queue {
         }
         (!changes.is_empty()).then(|| Cancelled {
             after: failed.sent.change.name(),
-            by_user: false,
+            reason: crate::CancelReason::AfterFailure,
             changes,
         })
     }
@@ -397,7 +397,7 @@ impl Queue {
         let changes = self.take_out(Some(id), Touched::default());
         Some(Cancelled {
             after: changes.first()?.name(),
-            by_user: true,
+            reason: crate::CancelReason::ByUser,
             changes,
         })
     }
@@ -718,7 +718,7 @@ mod tests {
             queue.cancel(checkout),
             Some(Cancelled {
                 after: "Checkout branch other".into(),
-                by_user: true,
+                reason: crate::CancelReason::ByUser,
                 changes: sent[2..5].to_vec(),
             })
         );
@@ -779,7 +779,7 @@ mod tests {
             queue.decline(question),
             Some(Cancelled {
                 after: "Checkout branch other".into(),
-                by_user: false,
+                reason: crate::CancelReason::AfterFailure,
                 changes: vec![Change::Commit(CommitOp::Amend), push("other")],
             })
         );

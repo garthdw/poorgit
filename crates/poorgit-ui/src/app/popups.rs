@@ -1398,7 +1398,7 @@ mod tests {
         app.alert("the checkout failed".into());
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Checkout branch topic".into(),
-            by_user: false,
+            reason: poorgit_core::CancelReason::AfterFailure,
             changes: vec![
                 Change::Commit(CommitOp::Commit {
                     summary: "one".into(),

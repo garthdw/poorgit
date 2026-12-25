@@ -453,24 +453,32 @@ impl Change {
     }
 }
 
+/// Why queued changes were cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelReason {
+    ByUser,
+    AfterFailure,
+}
+
 /// Changes that will not be made, as one before them failed, was declined or was cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cancelled {
     /// The one that failed, by `Change::name`, or that the user cancelled.
     pub after: String,
-    /// Whether the user cancelled it, which makes it the first of `changes`.
-    pub by_user: bool,
+    /// Why they were cancelled. `ByUser` makes the cancelled change the first of `changes`.
+    pub reason: CancelReason,
     pub changes: Vec<Change>,
 }
 
 impl Cancelled {
     /// What to tell the user, unless they know, having cancelled only the one.
     pub fn message(&self) -> Option<String> {
-        let others = self.changes.get(usize::from(self.by_user)..)?;
+        let by_user = self.reason == CancelReason::ByUser;
+        let others = self.changes.get(usize::from(by_user)..)?;
         if others.is_empty() {
             return None;
         }
-        let (what, too) = if self.by_user {
+        let (what, too) = if by_user {
             ("was cancelled", " too")
         } else {
             ("didn't succeed", "")

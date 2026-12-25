@@ -67,24 +67,67 @@ enum Start {
     Found(String),
 }
 
+/// What fetching a pull request's commits has produced.
+#[derive(Debug)]
+enum FetchedState {
+    Pending,
+    Ready(FetchedCommits),
+    Failed(String),
+}
+
+/// The conflicting files of the pull request's latest tips.
+#[derive(Debug)]
+enum ConflictsState {
+    None,
+    /// Asked for `tips` and still loading, or the lookup failed.
+    Pending(Commits),
+    Ready {
+        tips: Commits,
+        files: BTreeSet<BString>,
+    },
+}
+
+/// Whether the pull request's viewed-file marks need to be loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewedLoad {
+    Idle,
+    Wanted,
+    Loading,
+    /// A load is in flight, and its answer may be stale so another must follow.
+    LoadingStale,
+}
+
+impl ViewedLoad {
+    fn want(&mut self) {
+        *self = match *self {
+            Self::Idle | Self::Wanted => Self::Wanted,
+            Self::Loading | Self::LoadingStale => Self::LoadingStale,
+        };
+    }
+
+    fn want_if_loading(&mut self) {
+        if *self == Self::Loading {
+            *self = Self::LoadingStale;
+        }
+    }
+}
+
 /// A pull request being reviewed: what is known of it, and what may be asked for next.
 #[derive(Debug)]
 pub struct Review {
     pub pull_request: Reviewable,
     pub commits: Commits,
     /// What fetching `commits` found, once that is done, or why it failed.
-    fetched: Option<Result<FetchedCommits, String>>,
+    fetched: FetchedState,
     /// The changes to show, or none to show all of them.
     since: Option<Since>,
     /// The `tips` whose conflicts were asked for last, and the files with them once found.
-    conflicts: Option<(Commits, Option<BTreeSet<BString>>)>,
+    conflicts: ConflictsState,
     pub threads: Option<Threads>,
     viewed: Option<BTreeMap<String, ViewedState>>,
     /// How many marks are being sent. What is loaded meanwhile may lack them.
     marking: usize,
-    /// Whether `viewed` is to be loaded, as it is out of date, or may be.
-    wants_viewed: bool,
-    is_loading_viewed: bool,
+    viewed_load: ViewedLoad,
     /// What the files listed change between, which `range` moves on from before its own are.
     pub listed: Option<DiffRange>,
 }
@@ -98,14 +141,13 @@ impl Review {
                 head: pull_request.head.clone(),
             },
             pull_request,
-            fetched: None,
+            fetched: FetchedState::Pending,
             since: None,
-            conflicts: None,
+            conflicts: ConflictsState::None,
             threads: None,
             viewed: None,
             marking: 0,
-            wants_viewed: true,
-            is_loading_viewed: false,
+            viewed_load: ViewedLoad::Wanted,
             listed: None,
         }
     }
@@ -114,10 +156,12 @@ impl Review {
     /// New commits take marks off the files they change.
     pub fn reopen(&mut self, pull_request: Reviewable, remote: String) {
         let now = Self::new(pull_request, remote);
-        self.wants_viewed |= now.commits.head != self.commits.head;
+        if now.commits.head != self.commits.head {
+            self.viewed_load.want();
+        }
         self.pull_request = now.pull_request;
         if now.commits != self.commits {
-            self.fetched = None;
+            self.fetched = FetchedState::Pending;
             let since = self.since.take();
             self.show_since(since.map(|since| since.head));
         }
@@ -129,35 +173,50 @@ impl Review {
     pub fn fetched(&mut self, commits: &Commits, fetched: &Result<FetchedCommits, String>) -> bool {
         let is_wanted = self.commits == *commits;
         if is_wanted {
-            self.fetched = Some(fetched.clone());
+            self.fetched = match fetched {
+                Ok(fetched) => FetchedState::Ready(fetched.clone()),
+                Err(error) => FetchedState::Failed(error.clone()),
+            };
         }
         is_wanted
     }
 
     /// The pull request's commits, the newest first, or none until they are fetched.
     pub fn history(&self) -> &[CommitSubject] {
-        let fetched = self.fetched.as_ref().and_then(|it| it.as_ref().ok());
-        fetched.map_or(&[], |it| &it.history)
+        match &self.fetched {
+            FetchedState::Ready(fetched) => &fetched.history,
+            FetchedState::Pending | FetchedState::Failed(_) => &[],
+        }
     }
 
     /// Whether to fetch the commits, as where the diff starts isn't known, nor why it can't be.
     pub fn wants_commits(&self) -> bool {
-        self.fetched.is_none()
+        matches!(self.fetched, FetchedState::Pending)
     }
 
     /// Why where the diff starts can't be found.
     pub fn merge_base_error(&self) -> Option<&str> {
-        self.fetched.as_ref()?.as_ref().err().map(String::as_str)
+        match &self.fetched {
+            FetchedState::Failed(error) => Some(error.as_str()),
+            FetchedState::Pending | FetchedState::Ready(_) => None,
+        }
     }
 
     /// Has the commits fetched again, and the conflicts found, if that failed.
     pub fn retry_commits(&mut self) {
-        self.conflicts.take_if(|(_, files)| files.is_none());
-        self.fetched.take_if(|fetched| fetched.is_err());
+        if matches!(self.conflicts, ConflictsState::Pending(_)) {
+            self.conflicts = ConflictsState::None;
+        }
+        if matches!(self.fetched, FetchedState::Failed(_)) {
+            self.fetched = FetchedState::Pending;
+        }
     }
 
     fn merge_base(&self) -> Option<&String> {
-        Some(&self.fetched.as_ref()?.as_ref().ok()?.merge_base)
+        match &self.fetched {
+            FetchedState::Ready(fetched) => Some(&fetched.merge_base),
+            FetchedState::Pending | FetchedState::Failed(_) => None,
+        }
     }
 
     /// Which changes there are to choose from. All the commits are only offered as all changes.
@@ -265,11 +324,16 @@ impl Review {
     pub fn load_conflicts(&mut self) -> Option<Command> {
         self.merge_base()?;
         let tips = self.tips();
-        let is_asked = (self.conflicts.as_ref()).is_some_and(|(asked, _)| *asked == tips);
+        let is_asked = match &self.conflicts {
+            ConflictsState::Pending(asked) | ConflictsState::Ready { tips: asked, .. } => {
+                *asked == tips
+            }
+            ConflictsState::None => false,
+        };
         if self.pull_request.conflicts != Some(true) || is_asked {
             return None;
         }
-        self.conflicts = Some((tips.clone(), None));
+        self.conflicts = ConflictsState::Pending(tips.clone());
         Some(Command::LoadReviewConflicts(tips))
     }
 
@@ -277,15 +341,26 @@ impl Review {
     /// others are wanted by now.
     pub fn conflicts_loaded(&mut self, tips: &Commits, files: Option<BTreeSet<BString>>) {
         if self.tips() == *tips {
-            self.conflicts = Some((tips.clone(), files));
+            self.conflicts = match files {
+                Some(files) => ConflictsState::Ready {
+                    tips: tips.clone(),
+                    files,
+                },
+                None => ConflictsState::Pending(tips.clone()),
+            };
         }
     }
 
     /// The files that conflict, once they are found.
     pub fn conflicting_files(&self) -> Option<&BTreeSet<BString>> {
-        let (tips, files) = self.conflicts.as_ref()?;
-        let is_current = self.pull_request.conflicts == Some(true) && *tips == self.tips();
-        files.as_ref().filter(|_| is_current)
+        match &self.conflicts {
+            ConflictsState::Ready { tips, files }
+                if self.pull_request.conflicts == Some(true) && *tips == self.tips() =>
+            {
+                Some(files)
+            }
+            _ => None,
+        }
     }
 
     /// The diff of the changes shown, once where they start is known.
@@ -397,7 +472,7 @@ impl Review {
         viewed.extend(paths.iter().map(|path| (path.clone(), state)));
         self.marking += 1;
         // What is being loaded may be from before the mark.
-        self.wants_viewed |= self.is_loading_viewed;
+        self.viewed_load.want_if_loading();
         Ok(Command::MarkViewed {
             pull_request: Box::new(self.pull_request.clone()),
             paths,
@@ -408,7 +483,9 @@ impl Review {
     /// Takes that a mark was sent, or couldn't be, so that what is so has to be loaded.
     pub fn marked(&mut self, succeeded: bool) -> Option<Command> {
         self.marking = self.marking.saturating_sub(1);
-        self.wants_viewed |= !succeeded;
+        if !succeeded {
+            self.viewed_load.want();
+        }
         self.load_viewed_if_wanted()
     }
 
@@ -421,15 +498,14 @@ impl Review {
 
     /// Notes that which files are viewed may have changed, for `load_viewed_if_wanted`.
     pub fn want_viewed(&mut self) {
-        self.wants_viewed = true;
+        self.viewed_load.want();
     }
 
     pub fn load_viewed_if_wanted(&mut self) -> Option<Command> {
-        if !self.wants_viewed || self.is_loading_viewed || self.marking > 0 {
+        if self.viewed_load != ViewedLoad::Wanted || self.marking > 0 {
             return None;
         }
-        self.wants_viewed = false;
-        self.is_loading_viewed = true;
+        self.viewed_load = ViewedLoad::Loading;
         Some(Command::LoadViewedFiles(Box::new(
             self.pull_request.clone(),
         )))
@@ -441,8 +517,13 @@ impl Review {
         &mut self,
         viewed: Option<BTreeMap<String, ViewedState>>,
     ) -> Option<Command> {
-        self.is_loading_viewed = false;
-        if !self.wants_viewed && viewed.is_some() {
+        let was_stale = self.viewed_load == ViewedLoad::LoadingStale;
+        self.viewed_load = if was_stale {
+            ViewedLoad::Wanted
+        } else {
+            ViewedLoad::Idle
+        };
+        if !was_stale && viewed.is_some() {
             self.viewed = viewed;
         }
         self.load_viewed_if_wanted()
