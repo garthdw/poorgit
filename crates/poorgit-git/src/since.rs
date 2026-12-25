@@ -5,6 +5,7 @@ use bstr::ByteSlice;
 use gix::ObjectId;
 use gix::bstr;
 
+use crate::discard::nul_separated;
 use crate::sync::MergedTree;
 use crate::{Commands, Credential, GitCommand, Repo};
 
@@ -45,7 +46,7 @@ impl Commands {
             &range,
         ];
         let log = GitCommand::reading(self.workdir(), args).stdout()?;
-        let commits = log.split_str("\0").filter_map(|commit| {
+        let commits = nul_separated(&log).filter_map(|commit| {
             let (hash, subject) = commit.split_once_str(" ")?;
             Some(CommitSubject {
                 hash: hash.to_str_lossy().into_owned(),
@@ -64,27 +65,30 @@ impl Repo {
     /// so that what that brought or took away isn't in the diff. That needs git 2.40, and makes a
     /// commit that no ref keeps.
     pub fn diff_start(&self, base: &str, merge_base: &str, since: &str) -> Result<String> {
-        let [into, tip] = [base, since].map(|hash| ObjectId::from_hex(hash.as_bytes()));
-        let start = (self.repo.merge_base(into?, tip?)?)
-            .with_context(|| format!("found no commit that {base} and {since} come from"))?
-            .to_string();
+        let commands = self.commands();
+        let start = (commands.merge_base(base, since))
+            .with_context(|| format!("found no commit that {base} and {since} come from"))?;
         if start == merge_base {
             return Ok(since.to_owned());
         }
         let start = format!("--merge-base={start}");
-        let moved = self.commands().merge_tree(&[&start, merge_base, since])?;
+        let moved = commands.merge_tree(&[&start, merge_base, since])?;
         let tree = self.without_conflicts(&moved, since)?;
         // The same each time, for a diff from it to be known as the same one.
-        self.write_commit(&format!(
-            "tree {tree}\nparent {merge_base}\n\
-             author poorgit <poorgit> 0 +0000\ncommitter poorgit <poorgit> 0 +0000\n\n\
-             An earlier head of a pull request, on its merge base\n"
-        ))
+        let author = gix::actor::SignatureRef {
+            name: "poorgit".into(),
+            email: "poorgit".into(),
+            time: "0 +0000",
+        };
+        let message = "An earlier head of a pull request, on its merge base\n";
+        let parent = ObjectId::from_hex(merge_base.as_bytes())?;
+        let commit = (self.repo).new_commit_as(author, author, message, tree, [parent])?;
+        Ok(commit.id.to_string())
     }
 
     /// The tree of `merged` with each file that conflicts as it is in `since`, or without it if it
     /// isn't there.
-    fn without_conflicts(&self, merged: &MergedTree, since: &str) -> Result<String> {
+    fn without_conflicts(&self, merged: &MergedTree, since: &str) -> Result<ObjectId> {
         let since = self.find_commit(since)?.tree()?;
         let mut tree = (self.repo).edit_tree(ObjectId::from_hex(merged.hash.as_bytes())?)?;
         for path in &merged.conflicts {
@@ -96,7 +100,7 @@ impl Repo {
                 None => tree.remove(path.as_bstr())?,
             };
         }
-        Ok(tree.write()?.to_string())
+        Ok(tree.write()?.detach())
     }
 }
 
@@ -105,7 +109,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::git;
+    use crate::test_support::{git, write_executable};
 
     struct PullRequest(tempfile::TempDir);
 
@@ -288,18 +292,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn lists_commits_without_their_signatures() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let it = PullRequest::new()?;
         let base = it.git(&["rev-parse", "main"])?;
         let head = it.commit(&[("a", " one")])?;
         let commit = it.git(&["cat-file", "commit", &head])?;
         let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----";
         let signed = commit.replacen("\n\n", &format!("\n{signature}\n\n"), 1);
-        let signed = Repo::open(it.0.path())?.write_commit(&format!("{signed}\n"))?;
+        let object = it.0.path().join("signed");
+        std::fs::write(&object, format!("{signed}\n"))?;
+        let object = object.display().to_string();
+        let signed = it.git(&["hash-object", "-t", "commit", "-w", &object])?;
         let gpg = it.0.path().join("gpg");
-        std::fs::write(&gpg, "#!/bin/sh\necho 'Good signature' >&2\n")?;
-        std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755))?;
+        write_executable(&gpg, "#!/bin/sh\necho 'Good signature' >&2\n")?;
         it.git(&["config", "gpg.program", &gpg.display().to_string()])?;
         it.git(&["config", "log.showSignature", "true"])?;
         assert!(it.git(&["log", "-1", &signed])?.contains("Good signature"));

@@ -13,6 +13,7 @@ use gix::bstr::{BString, ByteSlice as _};
 use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
+use crate::discard::nul_separated;
 use crate::history::RefMap;
 use crate::{
     Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, check_output, command_log,
@@ -1062,17 +1063,15 @@ impl Commands {
         } else {
             check_output(&command.args, output)?
         };
-        let mut parts = merged.split_str("\0");
+        let mut parts = nul_separated(&merged);
         let hash = parts.next().context("git merge-tree gave no tree")?;
         Ok(MergedTree {
             hash: hash.to_str()?.to_owned(),
-            conflicts: (parts.filter(|path| !path.is_empty()))
-                .map(BString::from)
-                .collect(),
+            conflicts: parts.map(BString::from).collect(),
         })
     }
 
-    fn merge_base(&self, base: &str, head: &str) -> Result<String> {
+    pub(crate) fn merge_base(&self, base: &str, head: &str) -> Result<String> {
         let found = GitCommand::reading(self.workdir(), ["merge-base", base, head]).stdout()?;
         Ok(found.to_str()?.trim().to_owned())
     }

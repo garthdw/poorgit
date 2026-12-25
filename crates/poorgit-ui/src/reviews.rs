@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap};
 pub use poorgit_core::reviews::{
     Commits, Item, Loaded, Mark, can_stack, code_of, items, place_name, rows_of,
 };
-use poorgit_core::{Command, DiffRange, Review};
+use poorgit_core::{Command, DiffRange, FetchedCommits, Review};
 use poorgit_filetree::{FileTree, Options};
+use poorgit_git::File;
 use poorgit_git::bstr::BString;
-use poorgit_git::{CommitSubject, File};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
 use crate::list::{ListState, Listed, rebuild_tree};
@@ -475,17 +475,10 @@ impl Reviews {
         }
     }
 
-    pub fn fetched(
-        &mut self,
-        commits: Commits,
-        merge_base: Result<String, String>,
-        history: Vec<CommitSubject>,
-    ) {
+    pub fn fetched(&mut self, commits: &Commits, fetched: &Result<FetchedCommits, String>) {
         self.is_fetching = false;
         for known in self.known.values_mut() {
-            known
-                .review
-                .fetched(&commits, merge_base.clone(), history.clone());
+            known.review.fetched(commits, fetched);
         }
     }
 

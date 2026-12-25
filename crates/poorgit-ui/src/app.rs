@@ -1451,10 +1451,9 @@ impl App {
             }
             Message::Core(Event::ReviewCommitsFetched {
                 commits,
-                merge_base,
-                history,
+                fetched,
             }) => {
-                self.reviews.fetched(commits, merge_base, history);
+                self.reviews.fetched(&commits, &fetched);
                 if self.is_reviewing() {
                     return self.show_selected_diff();
                 }

@@ -15,9 +15,9 @@ use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
     Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings,
-    Event, FetchTimes, FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot,
-    Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles, commit_cell, todo_count,
-    wording,
+    Event, FetchTimes, FetchedCommits, FileTree, Pipe, PipeKind, Review, Session, Settings,
+    ShownDiff, Snapshot, Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles,
+    commit_cell, todo_count, wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -1519,19 +1519,15 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             }),
         },
         Event::GithubBaseRemoteSet(Ok(())) => Command::LoadReviews.into(),
-        Event::ReviewCommitsFetched {
-            commits,
-            merge_base,
-            history,
-        } => {
+        Event::ReviewCommitsFetched { commits, fetched } => {
             let Some(review) = &mut guard.review else {
                 return Answer::default();
             };
-            if !review.fetched(&commits, merge_base.clone(), history) {
+            if !review.fetched(&commits, &fetched) {
                 return Answer::default();
             }
-            match merge_base {
-                Ok(merge_base) => {
+            match fetched {
+                Ok(FetchedCommits { merge_base, .. }) => {
                     let id = review.pull_request.id.clone();
                     let load = review.load_files();
                     // Kept for the files, which come without it.

@@ -6,8 +6,8 @@ use poorgit_config::{
 };
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
-    Event, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure, RebaseOp,
-    RecentRepository, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
+    Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure,
+    RebaseOp, RecentRepository, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -1219,6 +1219,14 @@ pub(super) fn fetch_review_commits(number: u64) -> Effect {
     })
 }
 
+/// Commits of a pull request whose diff starts at the commit `start`.
+pub(crate) fn from_start(history: Vec<CommitSubject>) -> Result<FetchedCommits, String> {
+    Ok(FetchedCommits {
+        merge_base: "start".into(),
+        history,
+    })
+}
+
 pub(super) fn review_commits_fetched(
     app: &mut App,
     number: u64,
@@ -1226,13 +1234,15 @@ pub(super) fn review_commits_fetched(
 ) -> Vec<Effect> {
     app.update(Message::Core(Event::ReviewCommitsFetched {
         commits: review_commits(number),
-        merge_base: merge_base.map(Into::into).map_err(Into::into),
-        history: [format!("head{number}"), "second".into(), "first".into()]
-            .map(|hash| CommitSubject {
-                subject: format!("Commit {hash}"),
-                hash,
-            })
-            .to_vec(),
+        fetched: (merge_base.map_err(Into::into)).map(|merge_base| FetchedCommits {
+            merge_base: merge_base.into(),
+            history: [format!("head{number}"), "second".into(), "first".into()]
+                .map(|hash| CommitSubject {
+                    subject: format!("Commit {hash}"),
+                    hash,
+                })
+                .to_vec(),
+        }),
     }))
 }
 

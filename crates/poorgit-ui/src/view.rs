@@ -775,11 +775,11 @@ fn review_files_title(app: &App) -> String {
         .map_or(0, |review| review.summary.number);
     let files = app.reviews.files();
     let since = app.reviews.since_label();
-    // All but the first are short enough to leave room for the count.
+    // Those that say more leave out "Files of", for the count to fit.
     let title = match by_dependency(files.map(|files| &files.tree)) {
-        "" if since.is_empty() => format!("Files of #{number}"),
-        by if since.is_empty() => format!("#{number}{by}"),
-        _ => format!("#{number}{since}"),
+        _ if !since.is_empty() => format!("#{number}{since}"),
+        "" => format!("Files of #{number}"),
+        by => format!("#{number}{by}"),
     };
     let viewed = (files.zip(app.reviews.review()))
         .and_then(|(files, review)| review.viewed_count(files.tree.files()));
@@ -1890,7 +1890,7 @@ fn cell_color(color: StyleColor) -> Color {
 mod tests {
     use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
     use super::*;
-    use crate::app::tests::{empty_app, empty_snapshot, file, screen};
+    use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
@@ -2241,8 +2241,7 @@ mod tests {
         };
         app.update(Message::Core(Event::ReviewCommitsFetched {
             commits,
-            merge_base: Ok("start".into()),
-            history: Vec::new(),
+            fetched: from_start(Vec::new()),
         }));
         app.update(Message::Core(Event::LinesCounted {
             diff: CountedDiff {
@@ -2291,8 +2290,7 @@ mod tests {
             base: "base".into(),
             ..conflicting_tips()
         };
-        app.reviews
-            .fetched(commits.clone(), Ok("start".into()), Vec::new());
+        app.reviews.fetched(&commits, &from_start(Vec::new()));
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         app.update(Message::Core(Event::ReviewFilesLoaded {
             range: (Some("start".into()), commits.head.clone()),
@@ -2331,8 +2329,7 @@ mod tests {
             base: "base".into(),
             head: "head".into(),
         };
-        app.reviews
-            .fetched(commits.clone(), Ok("start".into()), Vec::new());
+        app.reviews.fetched(&commits, &from_start(Vec::new()));
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = app.areas().panel(Panel::Branches);
@@ -2670,7 +2667,7 @@ mod tests {
             commit("0123456789", "Fix it"),
             commit("abcdef0123", "Add it"),
         ];
-        app.reviews.fetched(commits, Ok("start".into()), history);
+        app.reviews.fetched(&commits, &from_start(history));
         let rows = description_rows(&app, &reviewable()?, 80);
         let rows: Vec<_> = rows.iter().map(|row| row.line.to_string()).collect();
         assert!(

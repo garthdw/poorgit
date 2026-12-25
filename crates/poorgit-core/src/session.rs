@@ -39,6 +39,8 @@ use crate::rebase::{self, RebaseFailure, RebaseOp, Runner};
 use crate::render;
 use crate::render::{DiffLook, DiffSettings, Diffs};
 #[cfg(feature = "reviews")]
+use crate::review::FetchedCommits;
+#[cfg(feature = "reviews")]
 use crate::reviews::{self, Reviews};
 use crate::settings::{Capabilities, Settings};
 use crate::staging;
@@ -340,16 +342,14 @@ impl Session {
                             |credential| shared.ask_for_credential(credential),
                         )?;
                         let history = shared.commands.commits_since(&merge_base, head)?;
-                        Ok((merge_base, history))
+                        Ok(FetchedCommits {
+                            merge_base,
+                            history,
+                        })
                     });
-                    let (merge_base, history) = match fetched {
-                        Ok((merge_base, history)) => (Ok(merge_base), history),
-                        Err(error) => (Err(error_text(error)), Vec::new()),
-                    };
                     Event::ReviewCommitsFetched {
                         commits,
-                        merge_base,
-                        history,
+                        fetched: fetched.map_err(error_text),
                     }
                 });
             }
@@ -4092,12 +4092,11 @@ mod tests {
         assert!(matches!(
             next(&mut events).await?,
             Event::ReviewCommitsFetched {
-                commits: fetched,
-                merge_base: Ok(found),
-                history,
-            } if fetched == commits
-                && found == base
-                && history.iter().map(|it| it.hash.as_str()).eq([commits.head.as_str()])
+                commits: of,
+                fetched: Ok(fetched),
+            } if of == commits
+                && fetched.merge_base == base
+                && fetched.history.iter().map(|it| it.hash.as_str()).eq([commits.head.as_str()])
         ));
         let range = (Some(base), commits.head);
         session.send(Command::LoadReviewFiles {
@@ -5008,7 +5007,7 @@ mod tests {
                 Event::ReviewsLoaded(Err(error))
                 | Event::CommentDeleted(Err(error))
                 | Event::ReviewCommitsFetched {
-                    merge_base: Err(error),
+                    fetched: Err(error),
                     ..
                 }
                 | Event::ReviewConflictsLoaded {

@@ -173,7 +173,7 @@ impl Server {
     fn order_files(&mut self, call: Value, number: u64) -> Result<(), String> {
         let open = self.reviews.get(&number);
         let range = open
-            .and_then(OpenReview::range)
+            .and_then(|open| open.review.range())
             .ok_or_else(|| format!("Pull request #{number} hasn't been opened"))?;
         let (from, to) = range.clone();
         self.ordering.push((call, number, range));
@@ -246,23 +246,16 @@ impl Server {
                 self.session.send(Command::AnswerCredential(String::new()));
                 Vec::new()
             }
-            Event::ReviewCommitsFetched {
-                commits,
-                merge_base,
-                history,
-            } => {
+            Event::ReviewCommitsFetched { commits, fetched } => {
                 let mut replies = Vec::new();
                 for open in self.reviews.values_mut() {
-                    if !open
-                        .review
-                        .fetched(&commits, merge_base.clone(), history.clone())
-                    {
+                    if !open.review.fetched(&commits, &fetched) {
                         continue;
                     }
-                    if let Err(error) = &merge_base {
+                    if let Err(error) = &fetched {
                         replies.extend(open.fail(error));
                     }
-                    let count = open.range().map(|range| {
+                    let count = open.review.range().map(|range| {
                         Command::CountLines(CountedDiff {
                             range,
                             ignore_whitespace: self.diff_settings.ignore_whitespace,
@@ -307,7 +300,7 @@ impl Server {
             Event::LinesCounted { diff, result } => {
                 let opened = self.reviews.values_mut();
                 opened
-                    .filter(|open| open.range().as_ref() == Some(&diff.range))
+                    .filter(|open| open.review.range().as_ref() == Some(&diff.range))
                     .flat_map(|open| match &result {
                         Ok(counts) => {
                             open.line_counts = Some(counts.clone());
@@ -416,11 +409,6 @@ impl Server {
 }
 
 impl OpenReview {
-    /// The commits its diff is between, once they are fetched.
-    fn range(&self) -> Option<DiffRange> {
-        self.review.source()?.range()
-    }
-
     /// Answers the calls to open it, once all of it is loaded.
     fn opened(&mut self) -> Vec<Reply> {
         let (Some(files), Some(threads), Some(counts)) =

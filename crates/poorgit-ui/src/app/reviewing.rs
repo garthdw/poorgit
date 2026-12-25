@@ -523,7 +523,7 @@ impl App {
             self.reviews.going_to = Some(thread);
             return vec![];
         };
-        if !review.numbers_lines_of(&shown.diff.request.source, &thread) {
+        if !review.numbers_lines_of(&shown.diff.request.source, &thread.place) {
             return self.refuse("Show all changes to see comments on deleted lines");
         }
         if reviews::rows_of(&thread, &shown.diff_lines()).is_some() {
@@ -1221,11 +1221,11 @@ mod tests {
     use crate::app::tests::{
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
         app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
-        fetch_review_commits, file, files_read, forty_hunks, hint_names, hosted_remotes, key,
-        load_reviews, marks, menu_labels, menu_title, pending_request, plain_rows, render_into,
-        rendered, review_commits, review_commits_fetched, review_diff, review_files_loaded,
-        review_source, reviewable, reviews_loaded, selected, selected_review_path, sent,
-        shown_status, text_box, text_rows, type_text, viewed_loaded,
+        fetch_review_commits, file, files_read, forty_hunks, from_start, hint_names,
+        hosted_remotes, key, load_reviews, marks, menu_labels, menu_title, pending_request,
+        plain_rows, render_into, rendered, review_commits, review_commits_fetched, review_diff,
+        review_files_loaded, review_source, reviewable, reviews_loaded, selected,
+        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1732,8 +1732,7 @@ mod tests {
         };
         let effects = app.update(Message::Core(Event::ReviewCommitsFetched {
             commits: commits.clone(),
-            merge_base: Ok("start".into()),
-            history: Vec::new(),
+            fetched: from_start(Vec::new()),
         }));
         assert!(effects.contains(&Effect::Core(Command::LoadReviewFiles {
             range: (Some("start".into()), commits.head.clone()),

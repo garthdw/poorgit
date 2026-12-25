@@ -353,7 +353,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, Source};
+    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, FetchedCommits, Source};
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::Forges;
@@ -564,8 +564,10 @@ mod tests {
         let commits = review().commits;
         let fetched = Event::ReviewCommitsFetched {
             commits: commits.clone(),
-            merge_base: Ok("start".into()),
-            history: Vec::new(),
+            fetched: Ok(FetchedCommits {
+                merge_base: "start".into(),
+                history: Vec::new(),
+            }),
         };
         assert!(matches!(
             &answer_event(fetched, &state).commands[..],
@@ -685,8 +687,10 @@ mod tests {
     fn fetched() -> Event {
         Event::ReviewCommitsFetched {
             commits: review().commits,
-            merge_base: Ok("start".into()),
-            history: Vec::new(),
+            fetched: Ok(FetchedCommits {
+                merge_base: "start".into(),
+                history: Vec::new(),
+            }),
         }
     }
 

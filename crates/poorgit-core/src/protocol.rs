@@ -7,8 +7,6 @@ use std::collections::BTreeSet;
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Comment, Delivery};
 use poorgit_config as config;
-#[cfg(feature = "reviews")]
-use poorgit_git::CommitSubject;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
     Bisect, CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn,
@@ -45,6 +43,8 @@ use crate::rebase::{MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
 use crate::render::{CountedDiff, DiffRequest, DiffSettings, FileLineCounts};
+#[cfg(feature = "reviews")]
+use crate::review::FetchedCommits;
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{DiscardOp, EntityStaging, SelectedLines};
@@ -645,13 +645,11 @@ pub enum Event {
     /// The open pull requests to review, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
-    /// Where the diff between a pull request's commits starts, or why that couldn't be found, and
-    /// all its commits then, the newest first.
+    /// What was found in fetching a pull request's commits, or why they couldn't be.
     #[cfg(feature = "reviews")]
     ReviewCommitsFetched {
         commits: reviews::Commits,
-        merge_base: Result<String, String>,
-        history: Vec<CommitSubject>,
+        fetched: Result<FetchedCommits, String>,
     },
     /// The files that conflict in merging a pull request between `tips`, or why they couldn't be
     /// found.
