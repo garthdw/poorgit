@@ -1,0 +1,658 @@
+use pretty_assertions::assert_eq;
+
+use super::*;
+
+#[cfg(any(feature = "pull-requests", feature = "reviews"))]
+#[derive(Default)]
+pub(super) struct FakeForge {
+    /// None while offline.
+    pull_requests: Option<Vec<poorgit_hosting::pull_request::PullRequest>>,
+    reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
+    /// The merged pull request of each branch.
+    merged: BTreeMap<String, u64>,
+    threads: poorgit_hosting::pull_request::Threads,
+    reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
+    viewed: Mutex<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>>,
+    deleted: Mutex<Vec<String>>,
+}
+
+#[cfg(any(feature = "pull-requests", feature = "reviews"))]
+impl poorgit_hosting::forge::Forge for FakeForge {
+    fn provider(&self) -> poorgit_hosting::Provider {
+        poorgit_hosting::Provider::GitHub
+    }
+
+    fn no_remotes(&self) -> &'static str {
+        "no remotes"
+    }
+
+    fn is_signed_in(&self, _host: &str) -> bool {
+        true
+    }
+
+    fn pull_requests(
+        &self,
+        _repo: &poorgit_hosting::HostedRepo,
+        _branches: &[String],
+    ) -> Result<Vec<poorgit_hosting::pull_request::PullRequest>> {
+        self.pull_requests.clone().context("offline")
+    }
+
+    fn reviewable(
+        &self,
+        _repo: &poorgit_hosting::HostedRepo,
+    ) -> Result<Vec<poorgit_hosting::pull_request::Reviewable>> {
+        Ok(self.reviewable.clone())
+    }
+
+    fn threads(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::Reviewable,
+    ) -> Result<poorgit_hosting::pull_request::Threads> {
+        Ok(self.threads.clone())
+    }
+
+    fn delete_pending_comment(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::Reviewable,
+        id: &str,
+    ) -> Result<()> {
+        lock(&self.deleted).push(id.to_owned());
+        Ok(())
+    }
+
+    fn review(&self, request: &poorgit_hosting::pull_request::ReviewRequest) -> Result<()> {
+        lock(&self.reviewed).push(request.clone());
+        Ok(())
+    }
+
+    fn merges(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::Reviewable,
+    ) -> Result<poorgit_hosting::pull_request::MergeOffer> {
+        Ok(poorgit_hosting::pull_request::MergeOffer::Ways(Vec::new()))
+    }
+
+    fn builds_on(
+        &self,
+        pull_request: &poorgit_hosting::pull_request::Reviewable,
+    ) -> Result<poorgit_hosting::pull_request::BuildsOn> {
+        let id = &pull_request.id;
+        let now = self.reviewable.iter().find(|it| it.id == *id);
+        let now = now.context("no such pull request")?.clone();
+        let of_base = |it: &&poorgit_hosting::pull_request::Reviewable| {
+            it.summary.head_ref_name == now.base_ref_name
+        };
+        Ok(poorgit_hosting::pull_request::BuildsOn {
+            open: self.reviewable.iter().filter(of_base).cloned().collect(),
+            merged: (self.merged.get(&now.base_ref_name)).map(|number| {
+                poorgit_hosting::pull_request::MergedBase {
+                    number: *number,
+                    into: "main".into(),
+                }
+            }),
+            pull_request: now,
+        })
+    }
+
+    fn viewed_files(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::Reviewable,
+    ) -> Result<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>> {
+        Ok(lock(&self.viewed).clone())
+    }
+
+    fn mark_viewed(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::Reviewable,
+        paths: &[String],
+        viewed: bool,
+    ) -> Result<()> {
+        use poorgit_hosting::pull_request::ViewedState;
+        let state = if viewed {
+            ViewedState::Viewed
+        } else {
+            ViewedState::Unviewed
+        };
+        lock(&self.viewed).extend(paths.iter().map(|path| (path.clone(), state)));
+        Ok(())
+    }
+
+    fn image(&self, _repo: &poorgit_hosting::HostedRepo, url: &str) -> Result<Vec<u8>> {
+        Ok(url.into())
+    }
+
+    fn line_url(
+        &self,
+        _pull_request: &poorgit_hosting::pull_request::PullRequest,
+        _commits: &str,
+        _path: &str,
+        _line: Option<poorgit_hosting::pull_request::DiffLine>,
+    ) -> String {
+        String::new()
+    }
+
+    fn checks_url(&self, _pull_request: &poorgit_hosting::pull_request::PullRequest) -> String {
+        String::new()
+    }
+}
+
+#[cfg(feature = "reviews")]
+pub(super) fn hosted_remote(name: &str, url: &str) -> Result<poorgit_hosting::forge::HostedRemote> {
+    Ok(poorgit_hosting::forge::HostedRemote {
+        name: name.into(),
+        repo: poorgit_hosting::HostedRepo::of_remote(url, &std::collections::BTreeMap::new())?,
+    })
+}
+
+#[cfg(feature = "pull-requests")]
+#[tokio::test]
+async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    git(
+        dir.path(),
+        &["remote", "add", "origin", "git@github.com:me/repo.git"],
+    )?;
+    git(
+        dir.path(),
+        &["remote", "add", "other", "git@github.com:them/repo.git"],
+    )?;
+    let pr = PullRequest {
+        head_ref_name: "topic".into(),
+        head_owner: "me".into(),
+        number: 7,
+        title: "Topic".into(),
+        state: poorgit_hosting::pull_request::State::Open,
+        checks: None,
+        url: "https://github.com/me/repo/pull/7".into(),
+        provider: poorgit_hosting::Provider::GitHub,
+    };
+    let forge = Arc::new(FakeForge {
+        pull_requests: Some(vec![pr.clone()]),
+        ..FakeForge::default()
+    });
+    let cache = tempfile::tempdir()?;
+    let settings = Settings {
+        forges: Forges::new(vec![forge]),
+        pull_request_cache: Some(Cache::at(cache.path().join("prs.json"))),
+        ..quiet()
+    };
+    git(dir.path(), &["config", "branch.main.remote", "origin"])?;
+    git(
+        dir.path(),
+        &["config", "branch.main.merge", "refs/heads/topic"],
+    )?;
+    let (session, mut events) = open(dir.path(), settings.clone(), FetchTimes::default())?;
+
+    session.send(Command::Refresh);
+    refreshed(&mut events).await?;
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::BaseRemoteNeeded(remotes) if remotes.len() == 2
+    ));
+
+    session.send(Command::Change(Change::SetGithubBaseRemote(
+        "origin".into(),
+    )));
+    assert!(matches!(
+        made(&mut events).await?,
+        Event::GithubBaseRemoteSet(Ok(()))
+    ));
+
+    let found: PullRequests = [("main".into(), pr)].into_iter().collect();
+    refreshed(&mut events).await?;
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::PullRequestsFound(Ok(told)) if told == found
+    ));
+
+    let offline = Settings {
+        forges: Forges::new(vec![Arc::new(FakeForge {
+            pull_requests: None,
+            ..FakeForge::default()
+        })]),
+        ..settings
+    };
+    let (session, mut events) = open(dir.path(), offline, FetchTimes::default())?;
+    session.send(Command::Refresh);
+    refreshed(&mut events).await?;
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::PullRequestsFound(Ok(cached)) if cached == found
+    ));
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::PullRequestsFound(Err(error)) if error.contains("offline")
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+pub(super) fn reviewable(repo: poorgit_hosting::HostedRepo) -> Reviewable {
+    Reviewable {
+        repo,
+        id: "PR_1".into(),
+        summary: PullRequest {
+            head_ref_name: "topic".into(),
+            head_owner: "me".into(),
+            number: 7,
+            title: "Topic".into(),
+            state: poorgit_hosting::pull_request::State::Open,
+            checks: None,
+            url: "https://github.com/me/repo/pull/7".into(),
+            provider: poorgit_hosting::Provider::GitHub,
+        },
+        author: "me".into(),
+        body: String::new(),
+        base_ref_name: "main".into(),
+        based_on: None,
+        stack: None,
+        base: "base".into(),
+        base_tip: "tip".into(),
+        head: "head".into(),
+        conflicts: Some(false),
+        auto_merge: false,
+        pending: 1,
+        reviewed: None,
+    }
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let origin = hosted_remote("origin", "git@github.com:me/repo.git")?;
+    let pull_request = |number: u64, head: &str, base: &str| {
+        let mut it = reviewable(origin.repo.clone());
+        it.id = format!("PR_{number}");
+        it.summary.number = number;
+        it.summary.head_ref_name = head.into();
+        it.summary.head_owner = "me".into();
+        it.base_ref_name = base.into();
+        it
+    };
+    let forge = FakeForge {
+        reviewable: vec![
+            pull_request(1, "one", "release"),
+            pull_request(2, "two", "one"),
+            pull_request(3, "three", "two"),
+            pull_request(4, "four", "done"),
+            pull_request(5, "five", "four"),
+            pull_request(6, "both", "main"),
+            pull_request(7, "both", "release"),
+            pull_request(8, "eight", "both"),
+        ],
+        merged: BTreeMap::from([("done".into(), 9)]),
+        ..FakeForge::default()
+    };
+    let settings = Settings {
+        forges: Forges::new(vec![Arc::new(forge)]),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+    for (number, expected) in [
+        (3, Ok(("release", vec![1, 2, 3]))),
+        (
+            5,
+            Err(
+                "#4 goes into done, the branch of #9, which is merged already. Change its \
+                 base to main first",
+            ),
+        ),
+        (
+            8,
+            Err(
+                "#8 goes into both, the branch of both #6 and #7, so it isn't clear which one \
+                 to stack it on",
+            ),
+        ),
+    ] {
+        // As it was when it was listed, before it went into another branch.
+        let listed = pull_request(number, "old", "main");
+        session.send(Command::LoadStackLink(Box::new(listed)));
+        let Event::StackLinkLoaded { link, .. } = next(&mut events).await? else {
+            anyhow::bail!("no link of #{number}");
+        };
+        let link = link.map(|link| (link.base.clone(), link.numbers()));
+        let expected = expected.map(|(base, numbers)| (base.to_owned(), numbers));
+        assert_eq!(link, expected.map_err(ToOwned::to_owned));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let url = "git@github.com:me/repo.git";
+    let origin = hosted_remote("origin", url)?;
+    let pr = reviewable(origin.repo.clone());
+    let threads = Threads {
+        head: "head".into(),
+        threads: Vec::new(),
+        remarks: Vec::new(),
+    };
+    let forge = Arc::new(FakeForge {
+        pull_requests: Some(Vec::new()),
+        reviewable: vec![pr.clone()],
+        threads: threads.clone(),
+        ..FakeForge::default()
+    });
+    let settings = Settings {
+        forges: Forges::new(vec![forge.clone()]),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+
+    session.send(Command::LoadReviews);
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewsLoaded(Ok(Fetched::NoRemotes))
+    ));
+
+    git(dir.path(), &["remote", "add", "origin", url])?;
+    session.send(Command::LoadReviews);
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewsLoaded(Ok(Fetched::Found(loaded)))
+            if loaded.remote == "origin" && loaded.pull_requests == [pr.clone()]
+    ));
+
+    session.send(Command::LoadReviewThreads(Box::new(pr.clone())));
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewThreadsLoaded { id, threads: Ok(loaded) }
+            if id == "PR_1" && loaded == threads
+    ));
+
+    let request = ReviewRequest {
+        pull_request: pr.clone(),
+        change: poorgit_hosting::pull_request::ReviewChange::Submit {
+            verdict: poorgit_hosting::pull_request::Verdict::Approve,
+            summary: "LGTM".into(),
+        },
+    };
+    session.send(Command::Review(Box::new(request.clone())));
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::Reviewed { request: sent, result: Ok(()) } if *sent == request
+    ));
+    assert_eq!(*lock(&forge.reviewed), [request]);
+
+    session.send(Command::LoadMerges(Box::new(pr.clone())));
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::MergesLoaded { pull_request, merges: Ok(MergeOffer::Ways(_)) }
+            if *pull_request == pr
+    ));
+
+    session.send(Command::MarkViewed {
+        pull_request: Box::new(pr.clone()),
+        paths: vec!["file1".into()],
+        viewed: true,
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::MarkedViewed { id, result: Ok(()) } if id == "PR_1"
+    ));
+    session.send(Command::LoadViewedFiles(Box::new(pr.clone())));
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ViewedFilesLoaded { id, viewed: Ok(viewed) }
+            if id == "PR_1" && viewed == BTreeMap::from([("file1".into(), ViewedState::Viewed)])
+    ));
+
+    session.send(Command::LoadImage {
+        repo: pr.repo.clone(),
+        url: "https://a.dev/cat".into(),
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ImageLoaded { url, image: Ok(image) }
+            if url == "https://a.dev/cat" && image == url.as_bytes()
+    ));
+
+    session.send(Command::DeleteComment {
+        pull_request: Box::new(pr),
+        id: "C_1".into(),
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::CommentDeleted(Ok(()))
+    ));
+    assert_eq!(*lock(&forge.deleted), ["C_1"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn orders_files_by_a_renderer() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let order = |command: &str| {
+        let mut settings = quiet();
+        settings.git.diff_renderers = vec![config::DiffRenderer {
+            file_order_command: command.into(),
+            ..config::DiffRenderer::default()
+        }];
+        open(dir.path(), settings, FetchTimes::default())
+    };
+    let empty_tree = Repo::open(dir.path())?.empty_tree();
+    let (session, mut events) = order(r#"echo '{"files": [{"path": "'{{ from }}..{{ to }}'"}]}'"#)?;
+    for (from, start) in [(Some("a".to_owned()), "a"), (None, &empty_tree)] {
+        session.send(Command::OrderFiles {
+            from: from.clone(),
+            to: "b".into(),
+        });
+        let range = format!("{start}..b");
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::FilesOrdered { from: of, to, paths: Ok(paths) }
+                if of == from && to == "b" && paths == [range]
+        ));
+    }
+    let (session, mut events) = order("")?;
+    session.send(Command::OrderFiles {
+        from: None,
+        to: "b".into(),
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::FilesOrdered { paths: Err(error), .. }
+            if error == "No diff renderer has a fileOrderCommand"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn orders_uncommitted_files_against_head_or_nothing() -> Result<()> {
+    let committed = repo_with_commits(1)?;
+    let head = Repo::open(committed.path())?.head_hash()?;
+    let unborn = repo_with_commits(0)?;
+    let empty_tree = Repo::open(unborn.path())?.empty_tree();
+    for (dir, start) in [(&committed, head), (&unborn, empty_tree)] {
+        let mut settings = quiet();
+        settings.git.diff_renderers = vec![config::DiffRenderer {
+            file_order_command:
+                r#"echo '{"files": [{"path": "'{{ from }}{% if to %}..{% endif %}'"}]}'"#.into(),
+            ..config::DiffRenderer::default()
+        }];
+        let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+        session.send(Command::OrderUncommittedFiles);
+        assert!(matches!(
+            next(&mut events).await?,
+            Event::UncommittedFilesOrdered(Ok(paths)) if paths == [start]
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn shows_the_pull_requests_cached_until_they_are_loaded() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let url = "git@github.com:me/repo.git";
+    git(dir.path(), &["remote", "add", "origin", url])?;
+    let cache = tempfile::tempdir()?;
+    let settings = |title: &str| -> Result<Settings> {
+        let mut pull_request = reviewable(hosted_remote("origin", url)?.repo);
+        pull_request.summary.title = title.into();
+        Ok(Settings {
+            forges: Forges::new(vec![Arc::new(FakeForge {
+                reviewable: vec![pull_request],
+                ..FakeForge::default()
+            })]),
+            review_cache: Some(Cache::at(cache.path().join("reviews.json"))),
+            ..quiet()
+        })
+    };
+    let title = |loaded: &crate::reviews::Loaded| loaded.pull_requests[0].summary.title.clone();
+    let mut told = Vec::new();
+    for (now, loads) in [("first", 1), ("second", 2), ("third", 1)] {
+        if now == "third" {
+            let elsewhere = "git@github.com:me/other.git";
+            git(dir.path(), &["remote", "set-url", "origin", elsewhere])?;
+        }
+        let (session, mut events) = open(dir.path(), settings(now)?, FetchTimes::default())?;
+        for _ in 0..loads {
+            session.send(Command::LoadReviews);
+            loop {
+                match next(&mut events).await? {
+                    Event::ReviewsCached(cached) => told.push(("cached", title(&cached))),
+                    Event::ReviewsLoaded(Ok(Fetched::Found(loaded))) => {
+                        told.push(("loaded", title(&loaded)));
+                        break;
+                    }
+                    event => anyhow::bail!("{event:?} answers a load"),
+                }
+            }
+        }
+    }
+    let expected = [
+        ("loaded", "first"),
+        ("cached", "first"),
+        ("loaded", "second"),
+        ("loaded", "second"),
+        ("loaded", "third"),
+    ];
+    assert_eq!(
+        told,
+        expected.map(|(how, title)| (how, title.to_owned())),
+        "once a session, and only for the same repository"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn fetches_a_pull_requests_commits_to_find_their_merge_base() -> Result<()> {
+    let remote = repo_with_commits(1)?;
+    let base = git(remote.path(), &["rev-parse", "main"])?
+        .trim()
+        .to_owned();
+    let dir = tempfile::tempdir()?;
+    let url = remote.path().to_string_lossy();
+    git(dir.path(), &["clone", "-q", &url, "."])?;
+
+    git(remote.path(), &["switch", "-q", "-c", "topic"])?;
+    std::fs::write(remote.path().join("added"), "")?;
+    git(remote.path(), &["add", "added"])?;
+    git(remote.path(), &["commit", "-q", "-m", "pr commit"])?;
+    let head = git(remote.path(), &["rev-parse", "topic"])?
+        .trim()
+        .to_owned();
+    git(remote.path(), &["switch", "-q", "main"])?;
+    git(
+        remote.path(),
+        &["commit", "-q", "--allow-empty", "-m", "main moved"],
+    )?;
+    let new_base = git(remote.path(), &["rev-parse", "main"])?
+        .trim()
+        .to_owned();
+
+    let forge = Arc::new(FakeForge {
+        pull_requests: Some(Vec::new()),
+        ..FakeForge::default()
+    });
+    let settings = Settings {
+        forges: Forges::new(vec![forge]),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+    let commits = crate::reviews::Commits {
+        remote: "origin".into(),
+        base: new_base,
+        head,
+    };
+    session.send(Command::FetchReviewCommits {
+        commits: commits.clone(),
+        base_tip: None,
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewCommitsFetched {
+            commits: of,
+            fetched: Ok(fetched),
+        } if of == commits
+            && fetched.merge_base == base
+            && fetched.history.iter().map(|it| it.hash.as_str()).eq([commits.head.as_str()])
+    ));
+    let range = (Some(base), commits.head);
+    session.send(Command::LoadReviewFiles {
+        range: range.clone(),
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewFilesLoaded { range: listed, files: Ok(files) }
+            if listed == range && matches!(&files[..], [file] if file.path == "added" && file.short_status == *b"A ")
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn finds_what_changed_in_a_pull_request_since_a_commit() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let commit = |files: &[&str], text: &str| -> Result<String> {
+        for file in files {
+            std::fs::write(dir.path().join(file), text)?;
+        }
+        git(dir.path(), &["add", "-A"])?;
+        git(dir.path(), &["commit", "-q", "-m", text])?;
+        Ok(git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned())
+    };
+    let base = commit(&["base"], "base\n")?;
+    let first = commit(&["changed", "unchanged"], "one\n")?;
+    let head = commit(&["changed"], "two\n")?;
+    let settings = Settings {
+        forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+    let commits = crate::reviews::Commits {
+        remote: "origin".into(),
+        base: base.clone(),
+        head: head.clone(),
+    };
+    session.send(Command::FindReviewStart {
+        id: "PR_1".into(),
+        commits,
+        merge_base: base,
+        since: first.clone(),
+    });
+    let start = match next(&mut events).await? {
+        Event::ReviewStartFound {
+            since,
+            start: Ok(start),
+            ..
+        } if since == first => start,
+        event => anyhow::bail!("{event:?}"),
+    };
+    session.send(Command::LoadReviewFiles {
+        range: (Some(start), head),
+    });
+    assert!(matches!(
+        next(&mut events).await?,
+        Event::ReviewFilesLoaded { files: Ok(files), .. }
+            if matches!(&files[..], [file] if file.path == "changed")
+    ));
+    Ok(())
+}
