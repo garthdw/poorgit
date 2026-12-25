@@ -28,14 +28,15 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadConflicts` | `ConflictsLoaded`, reading a conflicted file in the working tree |
 | `AnswerCredential` | Delivers the answer to the latest `CredentialRequested` |
 | `LoadReviews` | `ReviewsLoaded`, listing the open pull requests to review, of the remotes the repository has then |
-| `FetchReviewCommits` | `ReviewCommitsFetched`, fetching a pull request's commits and finding their merge base, with `CredentialRequested` if needed |
+| `FetchReviewCommits` | `ReviewCommitsFetched`, fetching a pull request's commits, finding their merge base and listing them, with `CredentialRequested` if needed |
 | `LoadReviewThreads` | `ReviewThreadsLoaded`, reading the threads and remarks on a pull request |
 | `DeleteComment` | `CommentDeleted`, deleting a pending review comment one at a time |
 | `LoadMerges` | `MergesLoaded`, reading the ways to merge a pull request now or once it is ready, its auto-merge to turn off, or why it can't be merged |
 | `LoadStackLink` | `StackLinkLoaded`, reading how to put a pull request in a stack with those that it builds on, or why it can't be in one |
 | `Review` | `Reviewed`, sending a comment, reply, review or merge, or turning off auto-merge, one at a time |
 | `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
-| `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base |
+| `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base, or from what `FindReviewStart` found |
+| `FindReviewStart` | `ReviewStartFound`, finding [the commit that the diff of a pull request starts from](pull-requests.md#changes-since) to show only the changes since an earlier head, with `CredentialRequested` if needed |
 | `OrderFiles` | `FilesOrdered`, with the order to read the files that change between two commits in, from the first renderer with a `fileOrderCommand` |
 | `OrderUncommittedFiles` | `UncommittedFilesOrdered`, as `OrderFiles` for the changes since `HEAD`. Only the desktop app asks for it |
 | `LoadViewedFiles` | `ViewedFilesLoaded`, reading which files of a pull request the user has viewed |

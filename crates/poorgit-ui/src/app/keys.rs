@@ -573,6 +573,7 @@ mod tests {
             "Submit review",
             "Merge",
             "Open in browser",
+            "Changes since",
             "Exit back to side panel",
         ];
         assert_eq!(hint_names(&app), at_rest);

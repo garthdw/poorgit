@@ -66,7 +66,7 @@ pub use render::{
     CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, Source, diff_tool_command,
 };
 #[cfg(feature = "reviews")]
-pub use review::Review;
+pub use review::{Changes, FetchedCommits, Review};
 pub use rules::CommitRules;
 pub use session::Session;
 pub use settings::{Capabilities, Settings, load_config};

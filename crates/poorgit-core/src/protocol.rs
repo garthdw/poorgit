@@ -34,6 +34,8 @@ use crate::commits::CommitOp;
 use crate::copying::TextToCopy;
 #[cfg(feature = "agents")]
 use crate::diff_selection::DiffSelection;
+#[cfg(feature = "reviews")]
+use crate::files::DiffRange;
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests::PullRequests;
 use crate::queue::Unfinished;
@@ -41,6 +43,8 @@ use crate::rebase::{MergePlan, RebaseFailure, RebaseOp};
 #[cfg(feature = "consumers")]
 use crate::render::ConsumersRequest;
 use crate::render::{CountedDiff, DiffRequest, DiffSettings, FileLineCounts};
+#[cfg(feature = "reviews")]
+use crate::review::FetchedCommits;
 #[cfg(feature = "reviews")]
 use crate::reviews;
 use crate::staging::{DiscardOp, EntityStaging, SelectedLines};
@@ -116,7 +120,7 @@ pub enum Command {
     /// `Event::ReviewsLoaded`.
     #[cfg(feature = "reviews")]
     LoadReviews,
-    /// Fetches the commits of a pull request to find their merge base, asking for credentials
+    /// Fetches the commits of a pull request to find their merge base and list them, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `Event::ReviewCommitsFetched`.
     /// If they aren't here yet, `base_tip` comes with them, which saves `LoadReviewConflicts` a
     /// fetch of its own.
@@ -149,12 +153,19 @@ pub enum Command {
     /// Sends a comment, reply, review or merge to its forge, answered by `Event::Reviewed`.
     #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
-    /// Lists the files that a pull request changes from `merge_base` to its head, once
-    /// `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewFilesLoaded`.
+    /// Lists the files that a pull request changes in `range`, from its merge base or what
+    /// `FindReviewStart` found to its head, once `FetchReviewCommits` has fetched its commits,
+    /// answered by `Event::ReviewFilesLoaded`.
     #[cfg(feature = "reviews")]
-    LoadReviewFiles {
+    LoadReviewFiles { range: DiffRange },
+    /// Finds where the diff of pull request `id` starts for it to show only the changes since its
+    /// head was the commit `since`, once `FetchReviewCommits` has fetched `commits`, answered by `Event::ReviewStartFound`.
+    #[cfg(feature = "reviews")]
+    FindReviewStart {
+        id: String,
         commits: reviews::Commits,
         merge_base: String,
+        since: String,
     },
     /// Reads which files of a pull request the user has viewed, answered by
     /// `Event::ViewedFilesLoaded`.
@@ -634,11 +645,11 @@ pub enum Event {
     /// The open pull requests to review, or why they couldn't be loaded.
     #[cfg(feature = "reviews")]
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
-    /// Where the diff between a pull request's commits starts, or why that couldn't be found.
+    /// What was found in fetching a pull request's commits, or why they couldn't be.
     #[cfg(feature = "reviews")]
     ReviewCommitsFetched {
         commits: reviews::Commits,
-        merge_base: Result<String, String>,
+        fetched: Result<FetchedCommits, String>,
     },
     /// The files that conflict in merging a pull request between `tips`, or why they couldn't be
     /// found.
@@ -653,11 +664,20 @@ pub enum Event {
         id: String,
         threads: Result<Threads, String>,
     },
-    /// The files that the pull request between `commits` changes, or why they couldn't be listed.
+    /// The files that a pull request changes in `range`, or why they couldn't be listed.
     #[cfg(feature = "reviews")]
     ReviewFilesLoaded {
-        commits: reviews::Commits,
+        range: DiffRange,
         files: Result<Vec<File>, String>,
+    },
+    /// The commit that the diff of pull request `id` starts from for it to show only the changes
+    /// since the commit `since`, or why that couldn't be found.
+    #[cfg(feature = "reviews")]
+    ReviewStartFound {
+        id: String,
+        commits: reviews::Commits,
+        since: String,
+        start: Result<String, String>,
     },
     /// Which files of pull request `id` the user has viewed, by path, or why that couldn't be
     /// read.

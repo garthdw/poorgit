@@ -353,7 +353,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
-    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, Source};
+    use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, FetchedCommits, Source};
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::Forges;
@@ -454,6 +454,7 @@ mod tests {
             auto_merge: false,
             head: "head".into(),
             pending: 0,
+            reviewed: None,
         };
         let mut review = Review::new(pull_request, "origin".into());
         let thread = |id: &str, line, is_outdated| Thread {
@@ -563,7 +564,10 @@ mod tests {
         let commits = review().commits;
         let fetched = Event::ReviewCommitsFetched {
             commits: commits.clone(),
-            merge_base: Ok("start".into()),
+            fetched: Ok(FetchedCommits {
+                merge_base: "start".into(),
+                history: Vec::new(),
+            }),
         };
         assert!(matches!(
             &answer_event(fetched, &state).commands[..],
@@ -580,7 +584,7 @@ mod tests {
             "none are listed yet"
         );
         let loaded = Event::ReviewFilesLoaded {
-            commits,
+            range: (Some("start".into()), commits.head.clone()),
             files: Ok(vec![file("a.rs"), file("b.rs")]),
         };
         let Some(FfiEvent::CommitFilesLoaded { files }) = answer_event(loaded, &state).event else {
@@ -683,7 +687,10 @@ mod tests {
     fn fetched() -> Event {
         Event::ReviewCommitsFetched {
             commits: review().commits,
-            merge_base: Ok("start".into()),
+            fetched: Ok(FetchedCommits {
+                merge_base: "start".into(),
+                history: Vec::new(),
+            }),
         }
     }
 
@@ -742,7 +749,7 @@ mod tests {
         lock(&state).review = Some(review());
         answer_event(fetched(), &state);
         assert!(!has_counts(Event::ReviewFilesLoaded {
-            commits: review().commits,
+            range: (Some("start".into()), "head".into()),
             files: Ok(vec![file("a.rs")]),
         })?);
         Ok(())

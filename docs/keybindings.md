@@ -225,6 +225,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `S` | Submit review |
 | `m` | Merge pull request |
 | `G` | Open pull request in browser |
+| `W` | Show changes since |
 | `s` | Stack pull request |
 | `]` | Next tab |
 | `[` | Previous tab |
@@ -239,6 +240,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `S` | Submit review |
 | `m` | Merge pull request |
 | `G` | Open pull request in browser |
+| `W` | Show changes since |
 | `<ctrl+o>` | Copy name, path or hash to clipboard |
 | `y` | Copy to clipboard |
 | `<esc>` | Cancel |
@@ -394,6 +396,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `d` | Delete pending comment |
 | `S` | Submit review |
 | `m` | Merge pull request |
+| `W` | Show changes since |
 | `]` | Next tab |
 | `[` | Previous tab |
 | `<space>` | Toggle file viewed |
@@ -410,6 +413,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `S` | Submit review |
 | `m` | Merge pull request |
 | `G` | Open pull request in browser |
+| `W` | Show changes since |
 
 ## Merge conflicts
 

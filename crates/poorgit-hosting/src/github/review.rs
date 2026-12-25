@@ -38,7 +38,8 @@ fn node_fields(stack_fields: &str) -> String {
         baseRef {{ target {{ oid }} }}
         autoMergeRequest {{ pullRequest {{ number }} }} {stack_fields}
         author {{ login }}
-        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}"
+        reviews(first: 1, states: PENDING) {{ nodes {{ comments {{ totalCount }} }} }}
+        viewerLatestReview {{ state commit {{ oid }} }}"
     )
 }
 
@@ -84,6 +85,7 @@ struct Node {
     stack_entry: Option<Position>,
     author: Option<Login>,
     reviews: Nodes<PendingReview>,
+    viewer_latest_review: Option<LatestReview>,
 }
 
 impl Node {
@@ -123,6 +125,9 @@ impl Node {
                 .nodes
                 .first()
                 .map_or(0, |review| review.comments.total_count),
+            reviewed: (self.viewer_latest_review)
+                .filter(|review| review.state != "PENDING")
+                .and_then(|review| Some(review.commit?.oid)),
         }
     }
 }
@@ -195,6 +200,13 @@ struct AutoMergeRequest {
 #[derive(Deserialize)]
 struct Numbered {
     number: u64,
+}
+
+#[derive(Deserialize)]
+struct LatestReview {
+    state: String,
+    /// None once GitHub has lost it, as after a force push.
+    commit: Option<Target>,
 }
 
 #[derive(Deserialize)]
@@ -1488,13 +1500,15 @@ mod tests {
    "baseRef": {"target": {"oid": "tip"}},
    "author": {"login": "contributor"}, "mergeable": "CONFLICTING",
    "autoMergeRequest": null, "stackAutoMergeRequest": {"pullRequest": {"number": 3}},
-   "reviews": {"nodes": [{"comments": {"totalCount": 3}}]}},
+   "reviews": {"nodes": [{"comments": {"totalCount": 3}}]},
+   "viewerLatestReview": {"state": "COMMENTED", "commit": {"oid": "older"}}},
   {"id": "PR_1", "number": 1, "title": "Draft", "headRefName": "draft",
    "state": "OPEN", "isDraft": true, "url": "https://github.com/me/repo/pull/1",
    "headRef": null, "headRepositoryOwner": null,
    "body": "", "baseRefName": "feature", "baseRefOid": "base", "headRefOid": "other", "author": null,
    "baseRef": null,
-   "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []}}
+   "mergeable": "UNKNOWN", "autoMergeRequest": null, "reviews": {"nodes": []},
+   "viewerLatestReview": {"state": "PENDING", "commit": {"oid": "other"}}}
 ]}}}}
 JSON"#,
         )?;
@@ -1523,6 +1537,7 @@ JSON"#,
             conflicts: Some(true),
             auto_merge: true,
             pending: 3,
+            reviewed: Some("older".into()),
         };
         let draft = Reviewable {
             id: "PR_1".into(),
@@ -1546,6 +1561,7 @@ JSON"#,
             conflicts: None,
             auto_merge: false,
             pending: 0,
+            reviewed: None,
             ..add_feature.clone()
         };
         assert_eq!(gh.reviewable(&repo)?, [add_feature, draft]);
@@ -1682,6 +1698,7 @@ JSON"#,
             conflicts: Some(false),
             auto_merge: false,
             pending: 0,
+            reviewed: None,
         })
     }
 

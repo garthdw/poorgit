@@ -258,7 +258,8 @@ impl App {
                         .selected_breadcrumb(pane)
                         .filter(|_| self.review_page().is_none())
                         .unwrap_or_else(|| pull_request.title.clone());
-                    format!("#{} · {showing}", pull_request.number)
+                    let since = self.reviews.since_label();
+                    format!("#{}{since} · {showing}", pull_request.number)
                 }
                 None => "Pull request".to_owned(),
             };
@@ -1629,6 +1630,11 @@ impl App {
                     &keys.branches.merge_pull_request,
                     Action::MergePullRequest,
                     None,
+                ),
+                (
+                    &keys.branches.show_changes_since,
+                    Action::ChangesSince,
+                    Some("Changes since"),
                 ),
             ]);
         }

@@ -4,11 +4,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use poorgit_core::{Command, Review, Source};
+use poorgit_core::{Changes, Command, DiffRange, Review, Source};
 use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
-use poorgit_git::File;
 use poorgit_git::bstr::BString;
+use poorgit_git::{File, short_hash};
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
     AutoMerge, Checks, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange,
@@ -88,16 +88,84 @@ impl App {
 
     pub(super) fn review_files_loaded(
         &mut self,
-        commits: reviews::Commits,
+        range: DiffRange,
         files: Result<Vec<File>, String>,
     ) -> Vec<Effect> {
         if let Err(error) = &files {
             self.notice = Some(error.clone());
         }
-        self.reviews.files_listed(commits, files.ok());
+        let has_none = files.as_ref().is_ok_and(Vec::is_empty);
+        let is_wanted = self.reviews.files_listed(range, files.ok());
         self.clamp_list(Panel::Branches);
+        if !self.is_reviewing() {
+            return vec![];
+        }
+        let mut effects = self.show_in_order(View::ReviewFiles);
+        let since = self.reviews.since_label();
+        if has_none && is_wanted && !since.is_empty() {
+            effects.push(self.toast(format!("No changes{since}"), status::Kind::Toast));
+        }
+        effects
+    }
+
+    /// Asks which changes to show of the selected pull request.
+    pub(super) fn offer_changes_since(&mut self) -> Vec<Effect> {
+        let Some(review) = self.reviews.review() else {
+            return vec![];
+        };
+        if review.wants_commits() {
+            return self.refuse("The pull request's commits are still being fetched");
+        }
+        let pull_request = &review.pull_request;
+        let title = format!("Show which changes of #{}?", pull_request.summary.number);
+        let items: Vec<_> = (review.changes_to_show().iter())
+            .map(|changes| {
+                let (label, key) = match changes {
+                    Changes::All => ("All changes".to_owned(), Some('a')),
+                    Changes::SinceReview(head) => {
+                        let label = format!("Since your last review, of {}", short_hash(head));
+                        (label, Some('r'))
+                    }
+                    Changes::LastCommits { count, first, .. } => {
+                        let label = match count {
+                            1 => format!("Last commit: {}", first.subject),
+                            _ => format!("Last {count} commits, from: {}", first.subject),
+                        };
+                        (label, char::from_digit(*count, 10))
+                    }
+                };
+                let chosen = Chosen::ShowChanges {
+                    id: pull_request.id.clone(),
+                    since: changes.since(),
+                };
+                (label, key, chosen)
+            })
+            .collect();
+        self.open_menu(title, items);
+        vec![]
+    }
+
+    pub(super) fn show_changes(&mut self, id: &str, since: Option<String>) -> Vec<Effect> {
+        if let Some(review) = self.reviews.review_mut(id) {
+            review.show_since(since);
+        }
+        self.show_selected_diff()
+    }
+
+    pub(super) fn review_start_found(
+        &mut self,
+        id: &str,
+        commits: &reviews::Commits,
+        since: &str,
+        start: Result<String, String>,
+    ) -> Vec<Effect> {
+        let review = self.reviews.review_mut(id);
+        let found = review.map(|review| review.start_found(commits, since, start));
+        if let Some(Err(error)) = found {
+            self.alert(error);
+        }
         if self.is_reviewing() {
-            self.show_in_order(View::ReviewFiles)
+            self.show_selected_diff()
         } else {
             vec![]
         }
@@ -252,7 +320,8 @@ impl App {
             return self.refuse(STILL_READING);
         }
         let selected: Vec<_> = shown.selected_lines(selection).collect();
-        let place = match reviews::place_of(&selected, selection.selects_blocks()) {
+        let source = &shown.diff.request.source;
+        let place = match review.place_of(source, &selected, selection.selects_blocks()) {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
         };
@@ -311,9 +380,8 @@ impl App {
         rows: std::ops::Range<usize>,
     ) -> Option<Vec<Option<reviews::Mark>>> {
         let shown = self.pane(pane).shown.as_ref()?;
-        let threads = self
-            .under_review(&shown.diff.request.source)?
-            .threads_at_head();
+        let source = &shown.diff.request.source;
+        let threads = self.under_review(source)?.threads_on(source);
         let lines = shown.diff_lines();
         let mark = |lines: &Vec<_>| {
             let marks = threads.iter();
@@ -325,11 +393,11 @@ impl App {
     }
 
     /// The threads on the pull request whose diff the main pane shows, if it shows one.
-    pub(super) fn threads_under_review(&self) -> &[Thread] {
-        let shown = self.main.shown.as_ref();
-        shown
-            .and_then(|shown| self.under_review(&shown.diff.request.source))
-            .map_or(&[], Review::threads_at_head)
+    pub(super) fn threads_under_review(&self) -> Vec<&Thread> {
+        let source = (self.main.shown.as_ref()).map(|shown| &shown.diff.request.source);
+        source
+            .and_then(|source| Some(self.under_review(source)?.threads_on(source)))
+            .unwrap_or_default()
     }
 
     /// The threads on the selected rows of the pull request's diff, or the one selected in the
@@ -344,7 +412,7 @@ impl App {
         let lines = shown.diff_lines();
         let runs = shown.selected_runs(selection);
         self.threads_under_review()
-            .iter()
+            .into_iter()
             .filter(|thread| {
                 runs.iter().any(|run| {
                     let selected = lines.get(run.clone()).unwrap_or_default();
@@ -366,7 +434,7 @@ impl App {
         let lines = shown.diff_lines();
         let mut threads: Vec<_> = self
             .threads_under_review()
-            .iter()
+            .into_iter()
             .filter_map(|thread| Some((reviews::rows_of(thread, &lines)?, thread.clone())))
             .collect();
         let Some(last) = threads.len().checked_sub(1) else {
@@ -450,11 +518,14 @@ impl App {
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
         let shown = self.main.shown.as_ref();
-        let shown = shown.filter(|shown| self.under_review(&shown.diff.request.source).is_some());
-        let Some(shown) = shown else {
+        let review = shown.and_then(|shown| self.under_review(&shown.diff.request.source));
+        let (Some(shown), Some(review)) = (shown, review) else {
             self.reviews.going_to = Some(thread);
             return vec![];
         };
+        if !review.numbers_lines_of(&shown.diff.request.source, &thread.place) {
+            return self.refuse("Show all changes to see comments on deleted lines");
+        }
         if reviews::rows_of(&thread, &shown.diff_lines()).is_some() {
             self.reviews.show_tab(reviews::Tab::Diff);
             return self.select_thread(&thread);
@@ -859,8 +930,9 @@ impl App {
             if let Some(error) = review.merge_base_error() {
                 self.notice = Some(error.to_owned());
             }
-            self.main.loading |= review.wants_commits();
+            self.main.loading |= review.awaits_changes();
         }
+        effects.extend(self.reviews.find_start().map(Effect::Core));
         effects.extend(self.fetch_for_review());
         effects.extend(self.load_review_threads());
         effects.extend(self.load_review_files());
@@ -994,7 +1066,7 @@ impl App {
     }
 
     /// The keys acting on the pull request selected or under review.
-    fn pull_request_keys(&self) -> [ViewKey<'_>; 3] {
+    fn pull_request_keys(&self) -> [ViewKey<'_>; 4] {
         let keys = &self.config.keybinding.branches;
         [
             (
@@ -1011,6 +1083,11 @@ impl App {
                 &keys.open_pull_request_in_browser,
                 Action::OpenPullRequest,
                 Some("Open in browser"),
+            ),
+            (
+                &keys.show_changes_since,
+                Action::ChangesSince,
+                Some("Changes since"),
             ),
         ]
     }
@@ -1144,11 +1221,11 @@ mod tests {
     use crate::app::tests::{
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
         app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
-        fetch_review_commits, file, files_read, forty_hunks, hint_names, hosted_remotes, key,
-        load_reviews, marks, menu_labels, menu_title, pending_request, plain_rows, render_into,
-        rendered, review_commits, review_commits_fetched, review_diff, review_files_loaded,
-        review_source, reviewable, reviews_loaded, selected, selected_review_path, sent,
-        shown_status, text_box, text_rows, type_text, viewed_loaded,
+        fetch_review_commits, file, files_read, forty_hunks, from_start, hint_names,
+        hosted_remotes, key, load_reviews, marks, menu_labels, menu_title, pending_request,
+        plain_rows, render_into, rendered, review_commits, review_commits_fetched, review_diff,
+        review_files_loaded, review_source, reviewable, reviews_loaded, selected,
+        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1322,7 +1399,13 @@ mod tests {
         let mut app = app_reviewing(&[7, 6]);
         assert_eq!(
             hint_names(&app),
-            ["Review", "Submit review", "Merge", "Open in browser"]
+            [
+                "Review",
+                "Submit review",
+                "Merge",
+                "Open in browser",
+                "Changes since"
+            ]
         );
         assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");
         assert_eq!(
@@ -1384,6 +1467,7 @@ mod tests {
                 "Submit review",
                 "Merge",
                 "Open in browser",
+                "Changes since",
                 "Exit subview"
             ]
         );
@@ -1648,17 +1732,149 @@ mod tests {
         };
         let effects = app.update(Message::Core(Event::ReviewCommitsFetched {
             commits: commits.clone(),
-            merge_base: Ok("start".into()),
+            fetched: from_start(Vec::new()),
         }));
         assert!(effects.contains(&Effect::Core(Command::LoadReviewFiles {
-            commits: commits.clone(),
-            merge_base: "start".into()
+            range: (Some("start".into()), commits.head.clone()),
         })));
         app.update(Message::Core(Event::ReviewFilesLoaded {
-            commits,
+            range: (Some("start".into()), commits.head.clone()),
             files: Ok(vec![file(b"A ", "new.rs"), file(b"M ", "src/a.rs")]),
         }));
         assert_eq!(selected_review_path(&app), "src/a.rs", "stays selected");
+    }
+
+    fn start_found(app: &mut App, since: &str, start: Result<&str, &str>) -> Vec<Effect> {
+        app.update(Message::Core(Event::ReviewStartFound {
+            id: "PR_7".into(),
+            commits: review_commits(7),
+            since: since.into(),
+            start: start.map(Into::into).map_err(Into::into),
+        }))
+    }
+
+    /// The files of pull request 7, with the menu of which changes to show open.
+    fn app_offering_changes() -> App {
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "W");
+        app
+    }
+
+    #[test]
+    fn offers_which_changes_of_a_pull_request_to_show() {
+        let mut app = app_offering_changes();
+        let labels = [
+            (Some('a'), "All changes"),
+            (Some('1'), "Last commit: Commit head7"),
+            (Some('2'), "Last 2 commits, from: Commit second"),
+        ];
+        assert_eq!(
+            menu_labels(&app),
+            labels.map(|(key, label)| (key, label.to_owned()))
+        );
+        key(&mut app, "<esc>");
+
+        let mut reviewed = reviewable(&app, 7);
+        reviewed.reviewed = Some("0123456789".into());
+        reviews_loaded(&mut app, vec![reviewed]);
+        key(&mut app, "W");
+        assert_eq!(
+            menu_labels(&app).get(1),
+            Some(&(Some('r'), "Since your last review, of 01234567".to_owned()))
+        );
+    }
+
+    #[test]
+    fn shows_only_the_changes_since_a_commit() {
+        let mut app = app_offering_changes();
+        let effects = key(&mut app, "1");
+        let find = Command::FindReviewStart {
+            id: "PR_7".into(),
+            commits: review_commits(7),
+            merge_base: "start".into(),
+            since: "second".into(),
+        };
+        assert!(effects.contains(&Effect::Core(find)), "{effects:?}");
+
+        let effects = start_found(&mut app, "second", Ok("seen"));
+        let list = Command::LoadReviewFiles {
+            range: (Some("seen".into()), "head7".into()),
+        };
+        assert!(effects.contains(&Effect::Core(list)), "{effects:?}");
+        let source = Source::CommitRange {
+            first: "base".into(),
+            parent: Some("seen".into()),
+            last: "head7".into(),
+        };
+        assert_eq!(pending_request(&app).source, source);
+        assert_eq!(key(&mut app, "<space>"), [], "its files aren't listed yet");
+
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            range: (Some("seen".into()), "head7".into()),
+            files: Ok(vec![file(b"M ", "src/b.rs")]),
+        }));
+        assert_eq!(viewed_count(&app), Some((0, 1)));
+        assert!(
+            app.pane_title(PaneId::Main)
+                .starts_with("#7 since second · ")
+        );
+        key(&mut app, "u");
+        assert_eq!(selected_review_path(&app), "src/b.rs");
+        assert!(key(&mut app, "<space>").contains(&marks(&["src/b.rs"], true)(&app)));
+
+        key(&mut app, "W");
+        key(&mut app, "a");
+        assert_eq!(pending_request(&app).source, review_source(7));
+    }
+
+    #[test]
+    fn goes_to_no_other_lines_for_a_comment_on_deleted_ones() {
+        use poorgit_hosting::pull_request::DiffLine::Old;
+        let mut app = app_offering_changes();
+        key(&mut app, "1");
+        start_found(&mut app, "second", Ok("seen"));
+        review_diff_rendered(&mut app, &["file1"]);
+        let mut deleted = thread(1, ThreadState::Open, "deleted");
+        deleted.place.lines = Some((Old(1), Old(1)));
+        let added = thread(1, ThreadState::Open, "added");
+        threads_loaded(&mut app, 7, "head7", vec![deleted, added]);
+        key(&mut app, "<esc>");
+        key(&mut app, "0");
+        key(&mut app, "[");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Comments));
+        assert_eq!(key(&mut app, "<enter>"), []);
+        assert_eq!(
+            app.notice.take().as_deref(),
+            Some("Show all changes to see comments on deleted lines")
+        );
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Comments));
+        key(&mut app, "j");
+        key(&mut app, "<enter>");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Diff));
+    }
+
+    #[test]
+    fn shows_all_changes_if_those_since_cant_be_found() {
+        let mut app = app_offering_changes();
+        key(&mut app, "1");
+        start_found(&mut app, "second", Err("offline"));
+        assert!(matches!(app.popups.shown(), Some(Popup::Alert { .. })));
+        assert!(app.pane_title(PaneId::Main).starts_with("#7 · "));
+    }
+
+    #[test]
+    fn says_when_nothing_changed_since() {
+        let mut app = app_offering_changes();
+        key(&mut app, "1");
+        start_found(&mut app, "second", Ok("seen"));
+        app.update(Message::Core(Event::ReviewFilesLoaded {
+            range: (Some("seen".into()), "head7".into()),
+            files: Ok(Vec::new()),
+        }));
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("No changes since second")
+        );
     }
 
     /// Has a renderer that orders files.

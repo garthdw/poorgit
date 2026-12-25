@@ -15,9 +15,9 @@ use poorgit_agents::{Agent, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
     Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings,
-    Event, FetchTimes, FileTree, Pipe, PipeKind, Review, Session, Settings, ShownDiff, Snapshot,
-    Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles, commit_cell, todo_count,
-    wording,
+    Event, FetchTimes, FetchedCommits, FileTree, Pipe, PipeKind, Review, Session, Settings,
+    ShownDiff, Snapshot, Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles,
+    commit_cell, todo_count, wording,
 };
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -1519,18 +1519,15 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             }),
         },
         Event::GithubBaseRemoteSet(Ok(())) => Command::LoadReviews.into(),
-        Event::ReviewCommitsFetched {
-            commits,
-            merge_base,
-        } => {
+        Event::ReviewCommitsFetched { commits, fetched } => {
             let Some(review) = &mut guard.review else {
                 return Answer::default();
             };
-            if !review.fetched(&commits, merge_base.clone()) {
+            if !review.fetched(&commits, &fetched) {
                 return Answer::default();
             }
-            match merge_base {
-                Ok(merge_base) => {
+            match fetched {
+                Ok(FetchedCommits { merge_base, .. }) => {
                     let id = review.pull_request.id.clone();
                     let load = review.load_files();
                     // Kept for the files, which come without it.
@@ -1556,16 +1553,16 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 Err(error) => failed(error),
             }
         }
-        Event::ReviewFilesLoaded { commits, files } => {
+        Event::ReviewFilesLoaded { range, files } => {
             let state = &mut *guard;
-            let review = state.review.as_mut().filter(|it| it.commits == commits);
+            let review = (state.review.as_mut()).filter(|it| it.range().as_ref() == Some(&range));
             let (Some(review), Some(commit_files)) = (review, &mut state.commit_files) else {
                 return Answer::default();
             };
             match files {
                 Ok(files) => {
                     commit_files.tree.set_files(files);
-                    review.listed = Some(commits);
+                    review.listed = Some(range);
                     Answer {
                         event: guard.commit_files_loaded(),
                         ..Answer::default()

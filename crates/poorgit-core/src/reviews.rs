@@ -408,7 +408,7 @@ pub fn items(threads: &Threads) -> Vec<Item<'_>> {
 /// Where a comment on the rows showing `lines` goes. One on a selection `of_blocks`, of change
 /// units or entities, is on their new lines, or where they only delete, their old ones: starting
 /// from a deletion would take in its neighbours' changes too, as git groups the deletions first.
-pub fn place_of(lines: &[&Shown], of_blocks: bool) -> Result<Place, &'static str> {
+pub(crate) fn place_of(lines: &[&Shown], of_blocks: bool) -> Result<Place, &'static str> {
     let path = &lines.first().ok_or("Select lines to comment on")?.path;
     if lines.iter().any(|line| line.path != *path) {
         return Err("A comment can only be on one file");
@@ -626,6 +626,7 @@ mod tests {
             conflicts: None,
             auto_merge: false,
             pending: 0,
+            reviewed: None,
         };
         Ok(in_stacks(pull_requests.iter().map(pull_request).collect()))
     }

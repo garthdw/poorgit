@@ -7,7 +7,7 @@ use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
 use poorgit_core::{RecentRepository, Review, wording};
 use poorgit_filetree::{FileTree, StatusFilter};
-use poorgit_git::{Credential, Head};
+use poorgit_git::{Credential, Head, short_hash};
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
@@ -774,9 +774,11 @@ fn review_files_title(app: &App) -> String {
         .selected()
         .map_or(0, |review| review.summary.number);
     let files = app.reviews.files();
+    let since = app.reviews.since_label();
+    // Those that say more leave out "Files of", for the count to fit.
     let title = match by_dependency(files.map(|files| &files.tree)) {
+        _ if !since.is_empty() => format!("#{number}{since}"),
         "" => format!("Files of #{number}"),
-        // Short enough to leave room for the count.
         by => format!("#{number}{by}"),
     };
     let viewed = (files.zip(app.reviews.review()))
@@ -1594,6 +1596,21 @@ fn description_rows(app: &App, selected: &Reviewable, width: usize) -> Vec<TextR
     if body.is_empty() {
         body.push(Line::styled("No description", app.theme.inactive_border).into());
     }
+    let history = (app.reviews.review()).map_or(&[][..], Review::history);
+    if !history.is_empty() {
+        let heading = format!("Commits ({})", history.len());
+        body.extend([
+            TextRow::default(),
+            Line::styled(heading, app.theme.default_text.bold()).into(),
+        ]);
+        body.extend(history.iter().flat_map(|commit| {
+            let spans = [
+                Span::styled(short_hash(&commit.hash), Style::new().fg(palette.yellow)),
+                Span::styled(format!(" {}", commit.subject), app.theme.default_text),
+            ];
+            markdown::span_rows(&spans, width)
+        }));
+    }
     title
         .into_iter()
         .chain(markdown::span_rows(&by, width))
@@ -1873,7 +1890,7 @@ fn cell_color(color: StyleColor) -> Color {
 mod tests {
     use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
     use super::*;
-    use crate::app::tests::{empty_app, empty_snapshot, file, screen};
+    use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
     use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
     use crate::keybindings::Key;
     use crate::list::{RangeStart, StashEntry};
@@ -1883,7 +1900,7 @@ mod tests {
     use poorgit_core::CommitsOf;
     use poorgit_core::{Command, CountedDiff, Event, GraphedCommits, Snapshot};
     use poorgit_git::command_log::Logged;
-    use poorgit_git::{File, Head, LineCounts};
+    use poorgit_git::{CommitSubject, File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
         Checks, Comment, Merge, MergeMethod, MergeOffer, Place, PullRequest, Remark, Stack,
         StackEntry, StackMember, State, Threads, ViewedState,
@@ -2161,6 +2178,7 @@ mod tests {
             conflicts: Some(false),
             auto_merge: false,
             pending: 2,
+            reviewed: None,
         })
     }
 
@@ -2223,7 +2241,7 @@ mod tests {
         };
         app.update(Message::Core(Event::ReviewCommitsFetched {
             commits,
-            merge_base: Ok("start".into()),
+            fetched: from_start(Vec::new()),
         }));
         app.update(Message::Core(Event::LinesCounted {
             diff: CountedDiff {
@@ -2272,10 +2290,10 @@ mod tests {
             base: "base".into(),
             ..conflicting_tips()
         };
-        app.reviews.fetched(commits.clone(), Ok("start".into()));
+        app.reviews.fetched(&commits, &from_start(Vec::new()));
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         app.update(Message::Core(Event::ReviewFilesLoaded {
-            commits,
+            range: (Some("start".into()), commits.head.clone()),
             files: Ok(["a/one", "b/two"].map(|path| file(b"M ", path)).to_vec()),
         }));
         app.update(Message::Core(Event::ReviewConflictsLoaded {
@@ -2311,7 +2329,7 @@ mod tests {
             base: "base".into(),
             head: "head".into(),
         };
-        app.reviews.fetched(commits.clone(), Ok("start".into()));
+        app.reviews.fetched(&commits, &from_start(Vec::new()));
         app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
         let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
             let area = app.areas().panel(Panel::Branches);
@@ -2325,7 +2343,7 @@ mod tests {
         };
         assert_eq!(panel(&app)?[..2], ["╭─[3]─Files of #7", "loading..."]);
         app.update(Message::Core(Event::ReviewFilesLoaded {
-            commits,
+            range: (Some("start".into()), commits.head.clone()),
             files: Ok(["a/one", "b/two", "b/viewed"]
                 .map(|path| File {
                     is_generated: path == "b/two",
@@ -2633,6 +2651,31 @@ mod tests {
         let shown = conflicting(&["a", "b", "c", "d", "e"]);
         let expected = "Conflicts in a, b, c and 2 more";
         assert!(shown.iter().any(|row| row.contains(expected)), "{shown:#?}");
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_commits_of_a_pull_request_under_its_description()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_reviewing()?;
+        let commits = app.reviews.review().ok_or("no review")?.commits.clone();
+        let commit = |hash: &str, subject: &str| CommitSubject {
+            hash: hash.into(),
+            subject: subject.into(),
+        };
+        let history = vec![
+            commit("0123456789", "Fix it"),
+            commit("abcdef0123", "Add it"),
+        ];
+        app.reviews.fetched(&commits, &from_start(history));
+        let rows = description_rows(&app, &reviewable()?, 80);
+        let rows: Vec<_> = rows.iter().map(|row| row.line.to_string()).collect();
+        assert!(
+            rows.ends_with(
+                &["", "Commits (2)", "01234567 Fix it", "abcdef01 Add it"].map(Into::into)
+            ),
+            "{rows:?}"
+        );
         Ok(())
     }
 

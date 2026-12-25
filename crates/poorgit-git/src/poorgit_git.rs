@@ -28,6 +28,7 @@ mod patches;
 mod rebase;
 mod reset;
 mod sequencer;
+mod since;
 mod staging;
 mod submodules;
 mod sync;
@@ -220,6 +221,7 @@ pub use rebase::{
 };
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
+pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
 pub use submodules::Submodule;
 pub use sync::{

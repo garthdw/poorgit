@@ -116,6 +116,10 @@
           "$ref": "#/$defs/Keybinding",
           "description": "Offers the selected branch's upstream options, or makes a remote branch the upstream of the\nchecked-out one."
         },
+        "showChangesSince": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Chooses which changes of a pull request to show, such as those since a commit."
+        },
         "sortOrder": {
           "deprecated": true,
           "deprecationMessage": "A lazygit setting that poorgit skips.",

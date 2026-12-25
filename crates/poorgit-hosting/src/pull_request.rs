@@ -94,6 +94,9 @@ pub struct Reviewable {
     pub auto_merge: bool,
     /// How many comments the user's pending review of it has.
     pub pending: usize,
+    /// The commit that the user last submitted a review of.
+    #[serde(default)]
+    pub reviewed: Option<String>,
 }
 
 impl Reviewable {

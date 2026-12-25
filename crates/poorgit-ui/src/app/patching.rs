@@ -1298,6 +1298,7 @@ mod tests {
                 "Comment",
                 "Select line-by-line",
                 "Submit review",
+                "Changes since",
                 "Exit back to side panel"
             ]
         );

@@ -488,6 +488,11 @@ pub enum Chosen {
     MergePullRequest(Reviewable, Merge),
     /// Has the pull request go into this branch.
     ChangeBase(Reviewable, String),
+    /// Shows the changes of pull request `id` since a commit, or all of them.
+    ShowChanges {
+        id: String,
+        since: Option<String>,
+    },
     /// Offers to reset the checked-out branch to `reference`, shown as `name`.
     ResetTo {
         name: String,
