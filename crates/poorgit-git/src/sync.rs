@@ -779,14 +779,14 @@ impl Repo {
         match &fast_forward.worktree {
             // A branch checked out nowhere is nothing but a ref to move.
             None => {
-                let old = self.reading(&["rev-parse", branch_ref.as_ref()]).stdout()?;
+                let old = self.ref_id(&branch_ref)?;
                 self.writing(&[
-                    "update-ref".as_ref(),
-                    "-m".as_ref(),
-                    "poorgit: update to upstream branch".as_ref(),
-                    branch_ref.as_ref(),
-                    upstream.as_ref(),
-                    old.trim().to_os_str()?,
+                    "update-ref",
+                    "-m",
+                    "poorgit: update to upstream branch",
+                    &branch_ref,
+                    &upstream,
+                    &old,
                 ])
                 .stdout()?;
             }
