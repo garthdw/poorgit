@@ -3699,7 +3699,7 @@ mod tests {
 
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Push main".into(),
-            by_user: false,
+            reason: poorgit_core::CancelReason::AfterFailure,
             changes: vec![Change::Sync(push("topic")), Change::Sync(push("topic"))],
         })));
         assert_eq!(app.branch_operation_later("topic"), None);

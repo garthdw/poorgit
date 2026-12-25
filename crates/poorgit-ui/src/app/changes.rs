@@ -493,7 +493,7 @@ mod tests {
         let cancelled = |changes| {
             Message::Core(Event::Cancelled(Cancelled {
                 after: "Fetch".into(),
-                by_user: true,
+                reason: poorgit_core::CancelReason::ByUser,
                 changes,
             }))
         };
@@ -614,7 +614,7 @@ mod tests {
         let mut app = app_pushing_twice();
         app.update(Message::Core(Event::Cancelled(Cancelled {
             after: "Push main".into(),
-            by_user: true,
+            reason: poorgit_core::CancelReason::ByUser,
             changes: vec![Change::Sync(to("fork"))],
         })));
         assert_eq!(app.branch_operation("main"), Some("Pushing"));
