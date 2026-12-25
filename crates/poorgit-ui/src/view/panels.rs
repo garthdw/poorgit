@@ -551,6 +551,7 @@ fn change_status(app: &App, file: &File) -> Span<'static> {
 
 pub fn file_lines(app: &App, height: usize) -> Vec<Line<'static>> {
     app.files
+        .tree
         .rows()
         .iter()
         .skip(app.files_list.offset)
@@ -593,7 +594,7 @@ fn file_line(app: &App, row: &Row) -> Line<'static> {
         .iter()
         .any(|submodule| *submodule.path.as_os_str().as_encoded_bytes() == row.node.path()[..]);
     TreeRow {
-        tree: &app.files,
+        tree: &app.files.tree,
         row,
         status: status.into_iter().flatten().collect(),
         icon: file_icon(app, row, submodule, name_style),

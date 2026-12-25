@@ -658,7 +658,7 @@ impl App {
     pub(super) fn abort(&mut self, operation: Operation, asks: bool) -> Vec<Effect> {
         let files = self
             .nested()
-            .files_to_discard_before_abort(operation, self.files.files());
+            .files_to_discard_before_abort(operation, self.files.tree.files());
         let name = wording::operation_name(operation);
         let (prompt, op) = if files.is_empty() {
             let abort = RebaseOp::Step(operation, OperationStep::Abort);
@@ -825,7 +825,7 @@ impl App {
     /// Commits as `commit` says, as lazygit's `WithEnsureCommittableFiles` does: with nothing
     /// staged, it stages everything first, asking unless `gui.skipNoStagedFilesWarning`.
     pub(super) fn commit(&mut self, commit: Commit) -> Vec<Effect> {
-        let files = self.files.files();
+        let files = self.files.tree.files();
         if files.is_empty() {
             return self.refuse("No files staged");
         }
@@ -2679,7 +2679,7 @@ mod tests {
     fn asks_to_move_a_patch_into_the_index_only_over_what_git_stashes() {
         for (status, asks) in [(b"??", false), (b" M", true), (b"A ", true)] {
             let mut app = patched_app();
-            app.files.set_files(vec![file(status, "file")]);
+            app.files.tree.set_files(vec![file(status, "file")]);
             key(&mut app, "<c-p>");
             key(&mut app, "i");
             let title = asks.then_some("Must stash");
@@ -2812,7 +2812,7 @@ mod tests {
     #[test]
     fn escape_asks_before_it_aborts() {
         let mut app = commits_panel(3);
-        app.files.set_files(Vec::new());
+        app.files.tree.set_files(Vec::new());
         app.operation = Some(Operation::CherryPick);
         assert_eq!(app.escape_hint(), Some("Abort the cherry-pick"));
         assert_eq!(key(&mut app, "<esc>"), []);
@@ -2836,7 +2836,7 @@ mod tests {
         let mut app = commits_panel(3);
         app.operation = Some(Operation::Merge);
         let both = file(b"MM", "both");
-        app.files.set_files(vec![both.clone()]);
+        app.files.tree.set_files(vec![both.clone()]);
         key(&mut app, "<esc>");
         assert!(matches!(
             app.popups.shown(),

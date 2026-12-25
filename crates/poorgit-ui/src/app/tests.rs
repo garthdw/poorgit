@@ -619,7 +619,7 @@ fn keeps_file_keys_to_the_files_panel() {
     key(&mut app, "3");
     key(&mut app, "`");
     assert!(
-        app.files.layout() == Layout::Tree,
+        app.files.tree.layout() == Layout::Tree,
         "` only toggles the tree in the files panel"
     );
 }

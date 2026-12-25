@@ -359,7 +359,11 @@ impl App {
 
     /// Whether the last refresh found conflicted files.
     pub(super) fn has_conflicts(&self) -> bool {
-        self.files.files().iter().any(File::has_merge_conflicts)
+        self.files
+            .tree
+            .files()
+            .iter()
+            .any(File::has_merge_conflicts)
     }
 
     /// Those of the focused panel's selected rows that are files.
@@ -657,7 +661,7 @@ impl App {
     /// The tree of files `view` shows, and its selection.
     pub(super) fn tree(&self, view: View) -> Option<(&FileTree, &ListState)> {
         match view {
-            View::Files => Some((&self.files, &self.files_list)),
+            View::Files => Some((&self.files.tree, &self.files_list)),
             View::CommitFiles => self
                 .commit_files
                 .as_ref()
@@ -669,7 +673,7 @@ impl App {
 
     pub(super) fn tree_mut(&mut self, view: View) -> Option<(&mut FileTree, &mut ListState)> {
         match view {
-            View::Files => Some((&mut self.files, &mut self.files_list)),
+            View::Files => Some((&mut self.files.tree, &mut self.files_list)),
             View::CommitFiles => self
                 .commit_files
                 .as_mut()
@@ -690,6 +694,7 @@ impl App {
 
     pub fn selected_node(&self) -> Option<&Node> {
         self.files
+            .tree
             .rows()
             .get(self.files_list.selected)
             .map(|row| row.node)
@@ -697,7 +702,7 @@ impl App {
 
     /// The selected files and directories, less those inside a directory also selected.
     pub(super) fn selected_nodes(&self) -> Vec<&Node> {
-        self.files.nodes(self.files_list.selected_range())
+        self.files.tree.nodes(self.files_list.selected_range())
     }
 
     /// As lazygit, escape in a submodule goes back to the repository it was entered from.
@@ -825,14 +830,15 @@ impl App {
     }
 
     pub(super) fn ignore(&mut self, path: BString, ignore_in: IgnoreIn) -> Vec<Effect> {
-        if !self.files.is_tracked(path.as_ref()) {
+        if !self.files.tree.is_tracked(path.as_ref()) {
             return self.send_change(Change::Ignore {
                 path,
                 untrack: false,
                 ignore_in,
             });
         }
-        let is_directory = (self.files.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
+        let is_directory =
+            (self.files.tree.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
         let what = if is_directory {
             "a directory with tracked files"
         } else {
@@ -851,7 +857,7 @@ impl App {
     }
 
     pub(super) fn open_status_filter_options(&mut self) {
-        let current = self.files.status_filter();
+        let current = self.files.tree.status_filter();
         let items = [
             ("Show only staged files", 's', Some(StatusFilter::Staged)),
             (
@@ -1275,9 +1281,11 @@ mod tests {
             file(b"??", "src/zzz"),
         ];
         let (mut app, _) = app_with(files);
-        app.files.set_status_filter(Some(StatusFilter::Untracked));
+        app.files
+            .tree
+            .set_status_filter(Some(StatusFilter::Untracked));
         let rows = |app: &App| -> Vec<String> {
-            let rows = app.files.rows();
+            let rows = app.files.tree.rows();
             (rows.iter().map(|row| row.node.path().to_string())).collect()
         };
         assert_eq!(rows(&app), [".", "new", "src", "src/zzz"]);
@@ -1309,7 +1317,7 @@ mod tests {
     fn filters_the_files_by_status() {
         let (mut app, _) = app_with(vec![file(b"M ", "a"), file(b" M", "b"), file(b"??", "c")]);
         let shown = |app: &App| -> Vec<String> {
-            let files = app.files.root().files();
+            let files = app.files.tree.root().files();
             files.map(|file| file.path.to_string()).collect()
         };
         for (picked, files) in [
@@ -1455,7 +1463,7 @@ mod tests {
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
         assert_eq!(key(&mut app, "a"), toggle(&files()[2..3]));
-        app.files.set_status_filter(None);
+        app.files.tree.set_status_filter(None);
         key(&mut app, "<");
         assert_eq!(key(&mut app, "a"), toggle(&files()));
         assert_eq!(key(&mut app, "<space>"), toggle(&files()));
@@ -1561,7 +1569,7 @@ mod tests {
         for status in [b"AA", b"AU", b"DD", b"DU"] {
             let (mut app, _) = app_with(vec![file(b"MM", "a"), file(status, "conflict")]);
             // All of them, rather than the conflict alone.
-            app.files.set_status_filter(None);
+            app.files.tree.set_status_filter(None);
             app.files_list.selected = 0;
             key(&mut app, "d");
             assert_eq!(key(&mut app, "u"), []);
@@ -1766,7 +1774,7 @@ mod tests {
     }
 
     fn selected_paths(app: &App) -> Vec<String> {
-        let rows = app.files.rows();
+        let rows = app.files.tree.rows();
         rows[app.files_list.selected_range()]
             .iter()
             .map(|row| row.node.path().to_string())
@@ -1786,7 +1794,7 @@ mod tests {
         };
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
-        app.files.set_status_filter(None);
+        app.files.tree.set_status_filter(None);
         key(&mut app, "j");
         key(&mut app, "v");
         for _ in 0..5 {
@@ -1883,6 +1891,7 @@ mod tests {
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         let shown = |app: &App| -> Vec<String> {
             app.files
+                .tree
                 .rows()
                 .iter()
                 .map(|row| row.node.path().to_string())

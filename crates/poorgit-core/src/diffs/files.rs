@@ -95,6 +95,18 @@ enum Ordering {
     Outdated,
 }
 
+impl AsRef<FileTree> for WorkingTreeFiles {
+    fn as_ref(&self) -> &FileTree {
+        &self.tree
+    }
+}
+
+impl AsMut<FileTree> for WorkingTreeFiles {
+    fn as_mut(&mut self) -> &mut FileTree {
+        &mut self.tree
+    }
+}
+
 impl WorkingTreeFiles {
     pub fn new(options: Options) -> Self {
         Self {

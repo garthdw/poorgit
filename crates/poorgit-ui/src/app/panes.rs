@@ -591,7 +591,7 @@ impl App {
                 hash: hash.to_owned(),
                 files,
             }),
-            _ => shown.diff.comment_on(files, self.files.files()),
+            _ => shown.diff.comment_on(files, self.files.tree.files()),
         }
     }
 
@@ -1261,7 +1261,7 @@ impl App {
             return effects;
         };
         let path = node.path().to_owned();
-        let paths: Arc<[BString]> = self.files.diff_paths(node).into();
+        let paths: Arc<[BString]> = self.files.tree.diff_paths(node).into();
         let unstaged = node.unstaged_side();
         let sides = Sides {
             unstaged: node.files().any(File::has_unstaged_changes),
@@ -4246,9 +4246,9 @@ diff --git a/file1 b/file1
             app.selected_node().map(|node| node.path().to_string()),
             Some("dir".into())
         );
-        assert_eq!(app.files.rows().len(), 4);
+        assert_eq!(app.files.tree.rows().len(), 4);
         key(&mut app, "<enter>");
-        assert_eq!(app.files.rows().len(), 3);
+        assert_eq!(app.files.tree.rows().len(), 3);
     }
 
     /// The renderer the effects render with: `Some(index)`, or `None` for git's own diff.

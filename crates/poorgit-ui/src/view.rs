@@ -118,7 +118,7 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
     let is_focused = app.focused == panel;
     let lines = panel_lines(app, panel, area);
-    let filter = (app.files.status_filter()).filter(|_| app.view(panel) == View::Files);
+    let filter = (app.files.tree.status_filter()).filter(|_| app.view(panel) == View::Files);
     let list = PanelList {
         border: panel_border(app, panel),
         subtitle: filter.map(|filter| match filter {

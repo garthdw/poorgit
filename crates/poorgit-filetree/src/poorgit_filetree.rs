@@ -281,6 +281,18 @@ pub struct FileTree {
     collapsed: HashSet<BString>,
 }
 
+impl AsRef<FileTree> for FileTree {
+    fn as_ref(&self) -> &FileTree {
+        self
+    }
+}
+
+impl AsMut<FileTree> for FileTree {
+    fn as_mut(&mut self) -> &mut FileTree {
+        self
+    }
+}
+
 impl FileTree {
     pub fn new(options: Options) -> Self {
         Self {
