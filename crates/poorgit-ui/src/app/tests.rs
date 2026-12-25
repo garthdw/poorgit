@@ -619,7 +619,7 @@ fn keeps_file_keys_to_the_files_panel() {
     key(&mut app, "3");
     key(&mut app, "`");
     assert!(
-        app.files.layout() == Layout::Tree,
+        app.files.tree.layout() == Layout::Tree,
         "` only toggles the tree in the files panel"
     );
 }
@@ -631,6 +631,21 @@ pub(super) fn diff_renderer(name: &str, kind: DiffRendererKind, command: &str) -
         command: command.into(),
         ..DiffRenderer::default()
     }
+}
+
+/// Has a renderer that orders files.
+pub(super) fn order_files(app: &mut App) {
+    app.config.git.diff_renderers = vec![DiffRenderer {
+        file_order_command: "order".into(),
+        ..diff_renderer("", DiffRendererKind::StdinFilter, "cat")
+    }];
+}
+
+/// The files of the focused panel in the order of their rows, and which is selected.
+pub(super) fn listed_paths(app: &App) -> (Vec<String>, usize) {
+    let (tree, list) = app.tree(app.view(app.focused)).unwrap();
+    let files = tree.root().files().map(|file| file.path.to_string());
+    (files.collect(), list.selected)
 }
 
 /// An app whose renderers' probes have answered `speaks`, with a modified file selected.

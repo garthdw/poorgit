@@ -366,7 +366,7 @@ mod tests {
     fn lists_only_the_commits_of_a_file_until_escape() {
         let (mut app, _) = app_with(vec![file(b" M", "dir/changed")]);
         refreshed(&mut app, &["c0", "c1", "c2", "c3"]);
-        app.files.set_files(vec![file(b" M", "changed")]);
+        app.files.tree.set_files(vec![file(b" M", "changed")]);
         key(&mut app, "<ctrl+s>");
         assert_eq!(
             labels_shown(&app),

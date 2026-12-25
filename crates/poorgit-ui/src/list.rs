@@ -502,23 +502,25 @@ impl ListState {
 }
 
 /// As `rebuild_tree`, keeping the selection in view in a panel `height` rows tall.
-pub fn rebuild_tree_in_view(
-    tree: &mut FileTree,
+pub fn rebuild_tree_in_view<T: AsRef<FileTree> + AsMut<FileTree>, R>(
+    files: &mut T,
     list: &mut ListState,
     height: usize,
-    rebuild: impl FnOnce(&mut FileTree),
-) {
-    rebuild_tree(tree, list, rebuild);
-    list.scroll_to_selection(tree.rows().len(), height);
+    rebuild: impl FnOnce(&mut T) -> R,
+) -> R {
+    let result = rebuild_tree(files, list, rebuild);
+    list.scroll_to_selection(files.as_ref().rows().len(), height);
+    result
 }
 
-/// Rebuilds `tree` with `rebuild`, keeping the selected path where it is still shown. A range
-/// lasts only while it selects the same paths, so that what is done to it is done to no others.
-pub fn rebuild_tree(
-    tree: &mut FileTree,
+/// Rebuilds the tree of `files` with `rebuild`, keeping the selected path where it is still shown.
+/// A range lasts only while it selects the same paths, so that what is done to it is done to no
+/// others.
+pub fn rebuild_tree<T: AsRef<FileTree> + AsMut<FileTree>, R>(
+    files: &mut T,
     list: &mut ListState,
-    rebuild: impl FnOnce(&mut FileTree),
-) {
+    rebuild: impl FnOnce(&mut T) -> R,
+) -> R {
     let selected_paths = |tree: &FileTree, list: &ListState| -> Vec<BString> {
         let selected = list.selected_range();
         tree.rows()
@@ -528,6 +530,7 @@ pub fn rebuild_tree(
             .map(|row| row.node.path().to_owned())
             .collect()
     };
+    let tree = files.as_mut();
     let before = selected_paths(tree, list);
     let selected_path = tree
         .rows()
@@ -535,7 +538,8 @@ pub fn rebuild_tree(
         .map(|row| row.node.path().to_owned());
     // What is hidden by then would leave another path selected.
     tree.expand_to(list.selected);
-    rebuild(tree);
+    let result = rebuild(files);
+    let tree = files.as_ref();
     let rows = tree.rows();
     let selected = selected_path
         .and_then(|path| rows.iter().position(|row| row.node.path() == path))
@@ -548,6 +552,7 @@ pub fn rebuild_tree(
     if selected_paths(tree, list) != before {
         list.range = None;
     }
+    result
 }
 
 #[cfg(test)]

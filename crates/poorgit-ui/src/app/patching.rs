@@ -480,7 +480,7 @@ impl App {
                 )))];
             }
             PatchAction::Apply { reverse } => {
-                let stage = choices::files_to_stage_for(patch, self.files.files());
+                let stage = choices::files_to_stage_for(patch, self.files.tree.files());
                 if !stage.is_empty() && !confirmed {
                     self.confirm(
                         "Must stage files",
@@ -521,7 +521,7 @@ impl App {
             PatchAction::IntoIndex => {
                 let has_changes = self
                     .nested()
-                    .has_changes_to_stash(StashKind::Tracked, self.files.files());
+                    .has_changes_to_stash(StashKind::Tracked, self.files.tree.files());
                 if has_changes && !confirmed {
                     self.confirm(
                         "Must stash",

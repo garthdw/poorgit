@@ -221,7 +221,7 @@ impl App {
                 hash: hash.to_owned(),
                 files,
             },
-            None => shown.diff.selection(files, self.files.files())?,
+            None => shown.diff.selection(files, self.files.tree.files())?,
         };
         Ok(Effect::Core(Command::ReadText(TextToCopy::DiffLines {
             above,

@@ -27,7 +27,7 @@ use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     AgentEvent, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines,
     DiffRange, Event, OfDiff, ReviewCommand, ReviewEvent, Snapshot, Source, SubmoduleOp, SyncOp,
-    Unfinished,
+    Unfinished, WorkingTreeFiles,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Node, Options, SortOrder};
@@ -1015,7 +1015,7 @@ pub struct App {
     pub pictures: Pictures,
     pub repo_name: String,
     pub head: Option<Head>,
-    pub files: FileTree,
+    pub files: WorkingTreeFiles,
     pub files_list: ListState,
     pub commits: CommitList,
     /// The selected commit's files, while the commits panel shows them.
@@ -1154,7 +1154,7 @@ impl App {
     }
 
     pub fn new(repo_name: String, config: Config, background: Background) -> Self {
-        let files = FileTree::new(tree_options(&config));
+        let files = WorkingTreeFiles::new(tree_options(&config));
         let forges = Forges::default();
         let capabilities = Capabilities::resolve(config.features, !forges.is_empty());
         Self {
@@ -1351,7 +1351,7 @@ impl App {
     /// Keeps the files' selection in view, and renders the diff again to its pane's new size,
     /// once the windows have moved.
     fn relaid_out(&mut self) -> Vec<Effect> {
-        let rows = self.files.rows().len();
+        let rows = self.files.tree.rows().len();
         let height = self.panel_height(Panel::Files);
         self.files_list.scroll_as_little(rows, height);
         self.show_selected_diff()
@@ -1640,13 +1640,12 @@ impl App {
                 | Event::RenderNotice(_)
                 | Event::OrderReady { .. },
             ) => {}
-            // It shows a branch's log rather than its changes, its commit files no line counts and
-            // uncommitted changes by path, so it never asks for any of them.
-            Message::Core(
-                Event::CommitLineCountsLoaded { .. }
-                | Event::BranchCompared { .. }
-                | Event::UncommittedFilesOrdered(_),
-            ) => {}
+            Message::Core(Event::UncommittedFilesOrdered(paths)) => {
+                return self.uncommitted_files_ordered(paths);
+            }
+            // It shows a branch's log rather than its changes, and its commit files no line counts,
+            // so it never asks for either.
+            Message::Core(Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. }) => {}
             Message::Core(Event::FixupBaseFound(found)) => return self.fixup_base_found(found),
             Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
         }
@@ -1725,13 +1724,14 @@ impl App {
         }
         // A refresh leaves the view where it is, even when the wheel has taken it away
         // from the selection.
-        rebuild_tree(&mut self.files, &mut self.files_list, |files| {
-            files.refresh(snapshot.files);
+        let ordering = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
+            files.refresh(snapshot.files)
         });
         self.bisect_refreshed(snapshot.bisect);
         let mut effects = self.show_selected_diff();
+        effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
-        self.files_list.clamp(self.files.rows().len(), height);
+        self.files_list.clamp(self.files.tree.rows().len(), height);
         let compared = self.comparison.as_ref().filter(|it| it.can_move());
         effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
@@ -1848,7 +1848,7 @@ impl App {
             Action::Select(to) => return self.select_in_pane(to),
             Action::Stage => return self.stage(),
             Action::ToggleStaged => return self.toggle_staged(&self.selected_nodes()),
-            Action::ToggleStagedAll => return self.toggle_staged(&[self.files.root()]),
+            Action::ToggleStagedAll => return self.toggle_staged(&[self.files.tree.root()]),
             Action::StageEntity => return self.stage_by_entity(false),
             Action::StageChangeUnit => return self.stage_by_entity(true),
             Action::DiscardLines => return self.discard_lines(),
@@ -2049,7 +2049,9 @@ impl App {
                 return self.show_selected_diff();
             }
             Action::Stash(kind)
-                if !self.nested().has_changes_to_stash(kind, self.files.files()) =>
+                if !self
+                    .nested()
+                    .has_changes_to_stash(kind, self.files.tree.files()) =>
             {
                 return self.refuse(match kind {
                     StashKind::Staged => "You have no tracked/staged files to stash",

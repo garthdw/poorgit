@@ -151,7 +151,7 @@ Each frontend keeps the trees of files that it shows and gives them what the eve
 
 - `FileTree`, in `poorgit-filetree`, builds the rows, keeps what is collapsed, and shows [only the conflicted files](conflicts.md#only-the-conflicted-files).
 - `CommitLayout` is how the files of commits, branches and pull requests are laid out, with [the orders](commit-files.md#dependency-order) that renderers gave. The working tree's files have a layout of their own.
-- `WorkingTreeFiles` is the working tree's `FileTree` with its order. Only the desktop app uses it, as the TUI doesn't order those files.
+- `WorkingTreeFiles` is the working tree's `FileTree` with its order.
 
 ## Refreshing
 

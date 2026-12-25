@@ -1215,7 +1215,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use poorgit_config::{Background, DiffRenderer, DiffRendererKind};
+    use poorgit_config::Background;
     use poorgit_core::{DiffRequest, Event, Snapshot};
     use poorgit_git::bstr::BString;
     use poorgit_git::{Operation, ReflogEntry};
@@ -1227,10 +1227,10 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
-        app_with_review_files, changes, comment, diff_renderer, empty_snapshot,
-        fetch_review_commits, file, files_read, forty_hunks, from_start, hint_names,
-        hosted_remotes, key, load_reviews, marks, menu_labels, menu_title, pending_request,
-        plain_rows, render_into, rendered, review_commits, review_commits_fetched, review_diff,
+        app_with_review_files, changes, comment, empty_snapshot, fetch_review_commits, file,
+        files_read, forty_hunks, from_start, hint_names, hosted_remotes, key, listed_paths,
+        load_reviews, marks, menu_labels, menu_title, order_files, pending_request, plain_rows,
+        render_into, rendered, review_commits, review_commits_fetched, review_diff,
         review_files_loaded, review_source, reviewable, reviews_loaded, selected,
         selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
@@ -1930,14 +1930,6 @@ mod tests {
         );
     }
 
-    /// Has a renderer that orders files.
-    fn order_files(app: &mut App) {
-        app.config.git.diff_renderers = vec![DiffRenderer {
-            file_order_command: "order".into(),
-            ..diff_renderer("", DiffRendererKind::StdinFilter, "cat")
-        }];
-    }
-
     fn asks_for_order(from: Option<&str>, to: &str) -> Effect {
         Effect::Core(Command::OrderFiles {
             from: from.map(str::to_owned),
@@ -1953,13 +1945,6 @@ mod tests {
                 .map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
                 .map_err(str::to_owned),
         }));
-    }
-
-    /// The files of the focused panel in the order of their rows, and which is selected.
-    fn listed_paths(app: &App) -> (Vec<String>, usize) {
-        let (tree, list) = app.tree(app.view(app.focused)).unwrap();
-        let files = tree.root().files().map(|file| file.path.to_string());
-        (files.collect(), list.selected)
     }
 
     #[test]
@@ -2088,12 +2073,11 @@ mod tests {
     }
 
     #[test]
-    fn offers_no_dependency_order_without_a_renderer_for_it_or_for_the_working_tree() {
+    fn offers_no_dependency_order_without_a_renderer_for_it() {
         let mut app = app_with_review_files(&UNVIEWED);
         key(&mut app, "`");
         assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
-        order_files(&mut app);
         key(&mut app, "`");
         assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
     }

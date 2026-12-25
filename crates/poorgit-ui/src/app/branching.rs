@@ -899,7 +899,7 @@ impl App {
             plan,
             branch,
             self.branch_worked_on().unwrap_or("HEAD"),
-            self.files.files(),
+            self.files.tree.files(),
             &self.config.git.merging.squash_merge_message,
         );
         let items = merges
@@ -3242,7 +3242,7 @@ mod tests {
     #[test]
     fn refuses_to_squash_merge_over_staged_changes() {
         let mut app = app_with_branches();
-        app.files.set_files(vec![file(b"M ", "a")]);
+        app.files.tree.set_files(vec![file(b"M ", "a")]);
         key(&mut app, "j");
         merge_planned(&mut app, true, FastForwardPreference::Either);
         assert_eq!(key(&mut app, "s"), []);

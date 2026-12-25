@@ -17,7 +17,7 @@ use super::committing::{is_conflicts_menu, menu_key};
 use super::keys::ViewKey;
 use super::{Action, App, Effect, MergeKey, View, tree_options};
 use crate::layout::Panel;
-use crate::list::{ListState, StashEntry, rebuild_tree_in_view};
+use crate::list::{ListState, StashEntry, rebuild_tree, rebuild_tree_in_view};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted, radio_label};
@@ -359,7 +359,11 @@ impl App {
 
     /// Whether the last refresh found conflicted files.
     pub(super) fn has_conflicts(&self) -> bool {
-        self.files.files().iter().any(File::has_merge_conflicts)
+        self.files
+            .tree
+            .files()
+            .iter()
+            .any(File::has_merge_conflicts)
     }
 
     /// Those of the focused panel's selected rows that are files.
@@ -545,7 +549,7 @@ impl App {
     pub(super) fn next_layout(&self) -> Option<Layout> {
         let view = self.view(self.focused);
         let (tree, _) = self.tree(view)?;
-        let can_order = view != View::Files && self.config.git.file_orderer().is_some();
+        let can_order = self.config.git.file_orderer().is_some();
         Some(match tree.layout() {
             Layout::Flat if can_order => Layout::Ordered,
             layout => layout.toggled(),
@@ -557,13 +561,45 @@ impl App {
             return vec![];
         };
         let view = self.view(self.focused);
-        let effects = self.change_tree(|tree| tree.set_layout(layout));
         if view == View::Files {
-            return effects;
+            return self.lay_out_files(layout);
         }
+        let effects = self.change_tree(|tree| tree.set_layout(layout));
         self.commit_layout.choose(layout);
         let ordering = self.show_in_order(view);
         effects.into_iter().chain(ordering).collect()
+    }
+
+    fn lay_out_files(&mut self, layout: Layout) -> Vec<Effect> {
+        let height = self.panel_height(Panel::Files);
+        let ordering =
+            rebuild_tree_in_view(&mut self.files, &mut self.files_list, height, |files| {
+                files.lay_out(layout)
+            });
+        let shown = self.show_selected_diff();
+        let ordering = ordering.map(Effect::Core);
+        shown.into_iter().chain(ordering).collect()
+    }
+
+    /// Unlike a commit's files, the selected path stays selected even on the first row: the order
+    /// may come while the user is about to stage it.
+    pub(super) fn uncommitted_files_ordered(
+        &mut self,
+        paths: Result<Vec<String>, String>,
+    ) -> Vec<Effect> {
+        let (changed, again) = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
+            files.ordered(paths)
+        });
+        match changed {
+            Ok(true) => {
+                let height = self.panel_height(Panel::Files);
+                let rows = self.files.tree.rows().len();
+                self.files_list.scroll_to_selection(rows, height);
+            }
+            Ok(false) => {}
+            Err(error) => self.notice = Some(error),
+        }
+        again.map(Effect::Core).into_iter().collect()
     }
 
     /// The commits that the files `view` shows change between.
@@ -657,7 +693,7 @@ impl App {
     /// The tree of files `view` shows, and its selection.
     pub(super) fn tree(&self, view: View) -> Option<(&FileTree, &ListState)> {
         match view {
-            View::Files => Some((&self.files, &self.files_list)),
+            View::Files => Some((&self.files.tree, &self.files_list)),
             View::CommitFiles => self
                 .commit_files
                 .as_ref()
@@ -669,7 +705,7 @@ impl App {
 
     pub(super) fn tree_mut(&mut self, view: View) -> Option<(&mut FileTree, &mut ListState)> {
         match view {
-            View::Files => Some((&mut self.files, &mut self.files_list)),
+            View::Files => Some((&mut self.files.tree, &mut self.files_list)),
             View::CommitFiles => self
                 .commit_files
                 .as_mut()
@@ -690,6 +726,7 @@ impl App {
 
     pub fn selected_node(&self) -> Option<&Node> {
         self.files
+            .tree
             .rows()
             .get(self.files_list.selected)
             .map(|row| row.node)
@@ -697,7 +734,7 @@ impl App {
 
     /// The selected files and directories, less those inside a directory also selected.
     pub(super) fn selected_nodes(&self) -> Vec<&Node> {
-        self.files.nodes(self.files_list.selected_range())
+        self.files.tree.nodes(self.files_list.selected_range())
     }
 
     /// As lazygit, escape in a submodule goes back to the repository it was entered from.
@@ -825,14 +862,15 @@ impl App {
     }
 
     pub(super) fn ignore(&mut self, path: BString, ignore_in: IgnoreIn) -> Vec<Effect> {
-        if !self.files.is_tracked(path.as_ref()) {
+        if !self.files.tree.is_tracked(path.as_ref()) {
             return self.send_change(Change::Ignore {
                 path,
                 untrack: false,
                 ignore_in,
             });
         }
-        let is_directory = (self.files.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
+        let is_directory =
+            (self.files.tree.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
         let what = if is_directory {
             "a directory with tracked files"
         } else {
@@ -851,7 +889,7 @@ impl App {
     }
 
     pub(super) fn open_status_filter_options(&mut self) {
-        let current = self.files.status_filter();
+        let current = self.files.tree.status_filter();
         let items = [
             ("Show only staged files", 's', Some(StatusFilter::Staged)),
             (
@@ -1067,8 +1105,9 @@ mod tests {
         app_with_branches, app_with_reflog_and_tags, app_with_stash, app_with_worktrees, changes,
         commit_files_app, commits_panel, confirm_title, diff_request, discard, empty_app,
         empty_snapshot, file, files_read, files_row, git_commit, into_commit_file, key,
-        key_at_once, labels_shown, menu_labels, merging_app, mouse, rebase_effect, refresh_during,
-        render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
+        key_at_once, labels_shown, listed_paths, menu_labels, merging_app, mouse, order_files,
+        rebase_effect, refresh_during, render_request, rendered, renders, rows, shown_status,
+        stash_effect, tracking, type_text,
     };
     use crate::app::{Message, Mouse};
 
@@ -1109,6 +1148,42 @@ mod tests {
             app.selected_node().map(|node| node.path().to_string()),
             Some("dir/b".into())
         );
+    }
+
+    #[test]
+    fn orders_the_files_again_on_every_refresh_and_keeps_the_selected_path() {
+        let changed = || ["a", "b", "c"].map(|path| file(b" M", path)).to_vec();
+        let asks = Effect::Core(Command::OrderUncommittedFiles);
+        let ordered = |app: &mut App, paths: Result<[&str; 3], &str>| {
+            app.update(Message::Core(Event::UncommittedFilesOrdered(
+                paths
+                    .map(|paths| paths.map(String::from).to_vec())
+                    .map_err(str::to_owned),
+            )))
+        };
+        let by_path = ["a", "b", "c"].map(String::from).to_vec();
+        let (mut app, effects) = app_with(changed());
+        order_files(&mut app);
+        assert!(!effects.contains(&asks), "it opens as a tree");
+
+        assert!(!key(&mut app, "`").contains(&asks), "a flat list");
+        assert!(key(&mut app, "`").contains(&asks));
+        assert_eq!(listed_paths(&app), (by_path.clone(), 0));
+        assert_eq!(ordered(&mut app, Ok(["c", "b", "a"])), []);
+        let by_order = ["c", "b", "a"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (by_order.clone(), 2), "stays on a");
+
+        assert!(refresh_during(&mut app, changed(), None).contains(&asks));
+        assert!(!refresh_during(&mut app, changed(), None).contains(&asks));
+        assert_eq!(ordered(&mut app, Err("no order")), [asks], "outdated");
+        assert_eq!(app.notice.take().as_deref(), Some("no order"));
+        assert_eq!(listed_paths(&app), (by_order, 2), "as it last was");
+        ordered(&mut app, Ok(["b", "a", "c"]));
+        let by_order = ["b", "a", "c"].map(String::from).to_vec();
+        assert_eq!(listed_paths(&app), (by_order, 1));
+
+        key(&mut app, "`");
+        assert_eq!(app.files.tree.layout(), Layout::Tree);
     }
 
     #[test]
@@ -1275,9 +1350,11 @@ mod tests {
             file(b"??", "src/zzz"),
         ];
         let (mut app, _) = app_with(files);
-        app.files.set_status_filter(Some(StatusFilter::Untracked));
+        app.files
+            .tree
+            .set_status_filter(Some(StatusFilter::Untracked));
         let rows = |app: &App| -> Vec<String> {
-            let rows = app.files.rows();
+            let rows = app.files.tree.rows();
             (rows.iter().map(|row| row.node.path().to_string())).collect()
         };
         assert_eq!(rows(&app), [".", "new", "src", "src/zzz"]);
@@ -1309,7 +1386,7 @@ mod tests {
     fn filters_the_files_by_status() {
         let (mut app, _) = app_with(vec![file(b"M ", "a"), file(b" M", "b"), file(b"??", "c")]);
         let shown = |app: &App| -> Vec<String> {
-            let files = app.files.root().files();
+            let files = app.files.tree.root().files();
             files.map(|file| file.path.to_string()).collect()
         };
         for (picked, files) in [
@@ -1455,7 +1532,7 @@ mod tests {
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
         assert_eq!(key(&mut app, "a"), toggle(&files()[2..3]));
-        app.files.set_status_filter(None);
+        app.files.tree.set_status_filter(None);
         key(&mut app, "<");
         assert_eq!(key(&mut app, "a"), toggle(&files()));
         assert_eq!(key(&mut app, "<space>"), toggle(&files()));
@@ -1561,7 +1638,7 @@ mod tests {
         for status in [b"AA", b"AU", b"DD", b"DU"] {
             let (mut app, _) = app_with(vec![file(b"MM", "a"), file(status, "conflict")]);
             // All of them, rather than the conflict alone.
-            app.files.set_status_filter(None);
+            app.files.tree.set_status_filter(None);
             app.files_list.selected = 0;
             key(&mut app, "d");
             assert_eq!(key(&mut app, "u"), []);
@@ -1766,7 +1843,7 @@ mod tests {
     }
 
     fn selected_paths(app: &App) -> Vec<String> {
-        let rows = app.files.rows();
+        let rows = app.files.tree.rows();
         rows[app.files_list.selected_range()]
             .iter()
             .map(|row| row.node.path().to_string())
@@ -1786,7 +1863,7 @@ mod tests {
         };
         let (mut app, _) = app_with(files());
         // The conflict shows alone until it's resolved.
-        app.files.set_status_filter(None);
+        app.files.tree.set_status_filter(None);
         key(&mut app, "j");
         key(&mut app, "v");
         for _ in 0..5 {
@@ -1883,6 +1960,7 @@ mod tests {
         let mut app = App::new("repo".into(), Config::default(), Background::Dark);
         let shown = |app: &App| -> Vec<String> {
             app.files
+                .tree
                 .rows()
                 .iter()
                 .map(|row| row.node.path().to_string())
