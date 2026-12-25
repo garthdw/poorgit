@@ -33,8 +33,8 @@ use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
 
 pub use review::{
-    AgentRow, AgentRows, CommentTarget, PullRequestRow, ReviewComment, ReviewRemark, ReviewThread,
-    RowKind, RowPlace, StackPlace, ThreadRows,
+    AgentRow, AgentRows, ChangesChoice, ChangesKind, CommentTarget, PullRequestRow, ReviewComment,
+    ReviewRemark, ReviewThread, RowKind, RowPlace, StackPlace, ThreadRows,
 };
 use review::{
     Rendering, agent_id, project_agents, project_pull_requests, project_thread_rows,
@@ -260,7 +260,7 @@ pub enum FailureOf {
     Diff {
         id: u32,
     },
-    /// `MarkViewed` or `FindNextToView`, which the user asked for.
+    /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
 }
 
@@ -407,6 +407,12 @@ pub enum BridgeCommand {
     OpenPullRequest {
         id: String,
     },
+    /// Shows only the changes of a pull request that is open since its head was the commit `since`,
+    /// as a `ChangesChoice` has it, or all of them, answered by `PullRequestReady`.
+    ShowChangesSince {
+        pull_request: String,
+        since: Option<String>,
+    },
     /// Marks the file or directory at `path` of a pull request that is open.
     MarkViewed {
         pull_request: String,
@@ -530,11 +536,17 @@ pub enum BridgeEvent {
     BaseRemoteNeeded {
         remotes: Vec<String>,
     },
-    /// The commits a pull request's diff is between, once both are fetched.
+    /// The commits a pull request's diff is between, once both are fetched, and again for each
+    /// `ShowChangesSince`. Its files come after it.
     PullRequestReady {
         id: String,
         head: String,
-        merge_base: String,
+        /// The merge base, unless only some changes are shown.
+        start: String,
+        /// What `ShowChangesSince` was given for the changes shown.
+        since: Option<String>,
+        /// Which changes the user can choose to show, all of them first.
+        choices: Vec<ChangesChoice>,
     },
     ThreadsLoaded {
         pull_request: String,
@@ -974,48 +986,90 @@ impl BridgeState {
         commits: &Commits,
         fetched: &Result<FetchedCommits, String>,
     ) -> Answer {
-        let mut ready = Vec::new();
+        let mut fetched_of = Vec::new();
         for (of, open) in &mut self.open {
             if let Some(review) = &mut open.review
                 && review.fetched(commits, fetched)
             {
-                ready.push((
-                    of.clone(),
-                    review.pull_request.id.clone(),
-                    review.load_files(),
-                ));
+                fetched_of.push(of.clone());
             }
         }
-        let merge_base = match fetched {
-            Ok(fetched) => &fetched.merge_base,
-            Err(error) => {
-                let failed = ready
-                    .into_iter()
-                    .map(|(of, ..)| BridgeEvent::failed_to_load(of, error.clone()));
-                return Answer::new(failed, None);
-            }
-        };
+        if let Err(error) = fetched {
+            let failed = fetched_of
+                .into_iter()
+                .map(|of| BridgeEvent::failed_to_load(of, error.clone()));
+            return Answer::new(failed, None);
+        }
         let mut answer = Answer::default();
-        for (of, id, load) in ready {
-            answer.commands.extend(load);
-            if !self.has_files_between(&of, merge_base, &commits.head) {
-                if let Some(open) = self.open.get_mut(&of) {
-                    open.line_counts = None;
-                }
-                // Kept for the files, which come without it.
-                let files = CommitChanges {
-                    parent: Some(merge_base.clone()),
-                    files: Vec::new(),
-                    versions: BTreeMap::new(),
-                };
-                let order = self.set_commit_files(&of, commits.head.clone(), files);
-                answer.commands.extend(order);
+        for of in fetched_of {
+            answer.extend(self.changes_ready(&of));
+        }
+        answer
+    }
+
+    /// Shows only the changes since the head of pull request `id` was the commit `since`, or all.
+    fn show_changes_since(&mut self, id: String, since: Option<String>) -> Result<Answer, String> {
+        let of = ChangesOf::PullRequest { id };
+        let review = self.review_mut(&of).ok_or("The pull request isn't open")?;
+        review.show_since(since);
+        Ok(self.changes_ready(&of))
+    }
+
+    fn review_start_found(
+        &mut self,
+        id: String,
+        commits: &Commits,
+        since: &str,
+        start: Result<String, String>,
+    ) -> Answer {
+        let of = ChangesOf::PullRequest { id };
+        let Some(review) = self.review_mut(&of) else {
+            return Answer::default();
+        };
+        let failed = review.start_found(commits, since, start).err();
+        let mut answer = Answer::new(
+            failed.map(|message| BridgeEvent::Failed {
+                of: Some(FailureOf::Viewing),
+                message,
+            }),
+            None,
+        );
+        answer.extend(self.changes_ready(&of));
+        answer
+    }
+
+    /// Loads the files of the changes shown of a pull request, once its commits are fetched, or
+    /// finds where those changes start first.
+    fn changes_ready(&mut self, of: &ChangesOf) -> Answer {
+        let Some(review) = self.review_mut(of) else {
+            return Answer::default();
+        };
+        if let Some(find) = review.find_start() {
+            return find.into();
+        }
+        let Some((Some(start), head)) = review.range() else {
+            return Answer::default();
+        };
+        let load = review.load_files();
+        let ready = BridgeEvent::PullRequestReady {
+            id: review.pull_request.id.clone(),
+            head: head.clone(),
+            start: start.clone(),
+            since: review.since().map(str::to_owned),
+            choices: review::project_changes(review),
+        };
+        let mut answer = Answer::new([ready], load);
+        if !self.has_files_between(of, &start, &head) {
+            if let Some(open) = self.open.get_mut(of) {
+                open.line_counts = None;
             }
-            answer.events.push(BridgeEvent::PullRequestReady {
-                id,
-                head: commits.head.clone(),
-                merge_base: merge_base.clone(),
-            });
+            // Kept for the files, which come without it.
+            let files = CommitChanges {
+                parent: Some(start),
+                files: Vec::new(),
+                versions: BTreeMap::new(),
+            };
+            (answer.commands).extend(self.set_commit_files(of, head, files));
         }
         answer
     }
@@ -1354,6 +1408,13 @@ impl Bridge {
                 let commands = lock(&self.state).open_pull_request(id)?;
                 self.tell(Answer::new(None, commands));
             }
+            BridgeCommand::ShowChangesSince {
+                pull_request,
+                since,
+            } => {
+                let answer = lock(&self.state).show_changes_since(pull_request, since)?;
+                self.tell(answer);
+            }
             BridgeCommand::MarkViewed {
                 pull_request,
                 path,
@@ -1579,9 +1640,9 @@ fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
                 of: ChangesOf::PullRequest { id: id.clone() },
             })
         }
-        BridgeCommand::MarkViewed { .. } | BridgeCommand::FindNextToView { .. } => {
-            Some(FailureOf::Viewing)
-        }
+        BridgeCommand::ShowChangesSince { .. }
+        | BridgeCommand::MarkViewed { .. }
+        | BridgeCommand::FindNextToView { .. } => Some(FailureOf::Viewing),
         _ => None,
     }
 }
@@ -1602,6 +1663,11 @@ impl Answer {
             events: events.into_iter().collect(),
             commands: commands.into_iter().collect(),
         }
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.events.extend(other.events);
+        self.commands.extend(other.commands);
     }
 }
 
@@ -1664,6 +1730,12 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
             guard.review_commits_fetched(&commits, &fetched)
         }
+        Event::Review(ReviewEvent::ReviewStartFound {
+            id,
+            commits,
+            since,
+            start,
+        }) => guard.review_start_found(id, &commits, &since, start),
         Event::Review(ReviewEvent::ReviewFilesLoaded { range, files }) => {
             guard.review_files_loaded(&range, &files)
         }

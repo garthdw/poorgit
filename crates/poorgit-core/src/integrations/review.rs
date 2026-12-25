@@ -247,6 +247,11 @@ impl Review {
         });
     }
 
+    /// The commit that `show_since` was given.
+    pub fn since(&self) -> Option<&str> {
+        self.since.as_ref().map(|since| since.head.as_str())
+    }
+
     /// Asks where the changes shown start, once the commits are fetched, if that is to be found.
     pub fn find_start(&mut self) -> Option<Command> {
         let merge_base = self.merge_base()?.clone();

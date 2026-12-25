@@ -851,8 +851,9 @@ final class PoorgitModel {
         case .baseRemoteNeeded(let remotes):
             statusMessage = nil
             baseRemotes = remotes
-        case .pullRequestReady(let id, let head, let mergeBase):
-            applyReady(id: id, head: head, mergeBase: mergeBase)
+        // The app always shows all changes, which start from the merge base.
+        case .pullRequestReady(let id, let head, let start, since: _, choices: _):
+            applyReady(id: id, head: head, mergeBase: start)
         case .threadsLoaded(let id, let threads, let remarks, let rows):
             guard pullRequestDetail?.pullRequest.id == id else { return }
             pullRequestDetail?.threads = threads
