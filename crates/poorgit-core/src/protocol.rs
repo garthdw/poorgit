@@ -19,7 +19,9 @@ use poorgit_hosting::forge::Fetched;
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::HostedRemote;
 #[cfg(feature = "reviews")]
-use poorgit_hosting::pull_request::{MergeOffer, ReviewRequest, Reviewable, Threads, ViewedState};
+use poorgit_hosting::pull_request::{
+    MergeOffer, ReviewRequest, Reviewable, StackLink, Threads, ViewedState,
+};
 #[cfg(feature = "consumers")]
 use poorgit_renderer::Consumers;
 use poorgit_renderer::Update;
@@ -139,6 +141,10 @@ pub enum Command {
     /// Reads what can be done about merging a pull request, answered by `Event::MergesLoaded`.
     #[cfg(feature = "reviews")]
     LoadMerges(Box<Reviewable>),
+    /// Reads how to put a pull request in a stack with those that it builds on, answered by
+    /// `Event::StackLinkLoaded`.
+    #[cfg(feature = "reviews")]
+    LoadStackLink(Box<Reviewable>),
     /// Sends a comment, reply, review or merge to its forge, answered by `Event::Reviewed`.
     #[cfg(feature = "reviews")]
     Review(Box<ReviewRequest>),
@@ -672,6 +678,12 @@ pub enum Event {
     MergesLoaded {
         pull_request: Box<Reviewable>,
         merges: Result<MergeOffer, String>,
+    },
+    /// How to put `pull_request` in a stack, or why it can't be in one.
+    #[cfg(feature = "reviews")]
+    StackLinkLoaded {
+        pull_request: Box<Reviewable>,
+        link: Result<StackLink, String>,
     },
     /// `request` was sent to its forge, or why it couldn't be.
     #[cfg(feature = "reviews")]
