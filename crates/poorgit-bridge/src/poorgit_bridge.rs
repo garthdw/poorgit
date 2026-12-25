@@ -250,7 +250,7 @@ pub struct DiffRow {
     pub place: Option<RowPlace>,
 }
 
-/// What couldn't be loaded.
+/// What couldn't be loaded or done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailureOf {
     Changes {
@@ -260,6 +260,8 @@ pub enum FailureOf {
     Diff {
         id: u32,
     },
+    /// `MarkViewed` or `FindNextToView`, which the user asked for.
+    Viewing,
 }
 
 /// How a diff is to be drawn.
@@ -410,6 +412,14 @@ pub enum BridgeCommand {
         pull_request: String,
         path: BString,
         viewed: bool,
+        /// Whether to go on to the next file to view, which `NextToView` then gives.
+        goes_on: bool,
+    },
+    /// Finds the next file to view in a pull request that is open, after the file at `after` or
+    /// from the first in a directory there, answered by `NextToView`.
+    FindNextToView {
+        pull_request: String,
+        after: Option<BString>,
     },
     /// Adds a comment on rows of the diff in `slot` to the pending review of its pull request.
     CommentInReview {
@@ -539,6 +549,11 @@ pub enum BridgeEvent {
         pull_request: String,
         is_sending: bool,
         failure: Option<String>,
+    },
+    /// The next file to view in a pull request, or `None` once the user has viewed them all.
+    NextToView {
+        pull_request: String,
+        path: Option<BString>,
     },
     /// The pending review of a pull request was changed or submitted.
     ReviewChanged {
@@ -677,7 +692,13 @@ impl BridgeState {
         Answer::new([BridgeEvent::ReviewChanged { failure }], commands)
     }
 
-    fn mark_viewed(&mut self, id: String, path: &BStr, viewed: bool) -> Result<Answer, String> {
+    fn mark_viewed(
+        &mut self,
+        id: String,
+        path: &BStr,
+        viewed: bool,
+        goes_on: bool,
+    ) -> Result<Answer, String> {
         let of = ChangesOf::PullRequest { id: id.clone() };
         let open = self.open.get_mut(&of);
         let open = open.ok_or("The pull request isn't open")?;
@@ -687,12 +708,33 @@ impl BridgeState {
         let review = open.review.as_mut().ok_or("The pull request isn't open")?;
         let mark = review.mark(node.files(), viewed)?;
         let sending = BridgeEvent::ViewedMarksChanged {
-            pull_request: id,
+            pull_request: id.clone(),
             is_sending: true,
             failure: None,
         };
+        let next = goes_on
+            .then(|| self.next_to_view(id, Some(path)))
+            .transpose()?;
         let files = self.commit_files_loaded(&of);
-        Ok(Answer::new(files.into_iter().chain([sending]), [mark]))
+        Ok(Answer::new(
+            files.into_iter().chain([sending]).chain(next),
+            [mark],
+        ))
+    }
+
+    fn next_to_view(&self, id: String, after: Option<&BStr>) -> Result<BridgeEvent, String> {
+        let open = self.open.get(&ChangesOf::PullRequest { id: id.clone() });
+        let (review, files) = open
+            .and_then(|open| Some((open.review.as_ref()?, open.files.as_ref()?)))
+            .ok_or("The pull request isn't open")?;
+        if review.viewed_count(files.tree.root().files()).is_none() {
+            return Err("Which files you have viewed is still being loaded".into());
+        }
+        let after = after.and_then(|path| files.tree.node_at(path));
+        Ok(BridgeEvent::NextToView {
+            path: review.next_to_view(&files.tree, after),
+            pull_request: id,
+        })
     }
 
     /// The diff of the changes of `of`, from `parent` to `hash`.
@@ -1316,9 +1358,19 @@ impl Bridge {
                 pull_request,
                 path,
                 viewed,
+                goes_on,
             } => {
-                let answer = lock(&self.state).mark_viewed(pull_request, path.as_bstr(), viewed)?;
+                let answer =
+                    lock(&self.state).mark_viewed(pull_request, path.as_bstr(), viewed, goes_on)?;
                 self.tell(answer);
+            }
+            BridgeCommand::FindNextToView {
+                pull_request,
+                after,
+            } => {
+                let after = after.as_ref().map(|path| path.as_bstr());
+                let next = lock(&self.state).next_to_view(pull_request, after)?;
+                (self.listener)(next);
             }
             BridgeCommand::CommentInReview {
                 slot,
@@ -1515,7 +1567,7 @@ impl Bridge {
     }
 }
 
-/// What the frontend waits for that `command` loads.
+/// What the frontend waits for that `command` loads or does.
 fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
     match command {
         BridgeCommand::DiffFile { view, .. }
@@ -1526,6 +1578,9 @@ fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
             Some(FailureOf::Changes {
                 of: ChangesOf::PullRequest { id: id.clone() },
             })
+        }
+        BridgeCommand::MarkViewed { .. } | BridgeCommand::FindNextToView { .. } => {
+            Some(FailureOf::Viewing)
         }
         _ => None,
     }
@@ -2560,6 +2615,25 @@ mod tests {
                 _ => None,
             })?;
             assert_eq!(failure.as_deref(), Some(refusal));
+        }
+        for command in [
+            BridgeCommand::MarkViewed {
+                pull_request: pull_request(),
+                path: "file".into(),
+                viewed: true,
+                goes_on: true,
+            },
+            BridgeCommand::FindNextToView {
+                pull_request: pull_request(),
+                after: None,
+            },
+        ] {
+            session.send(command);
+            let failure = wait_for(&events, |event| match event {
+                BridgeEvent::Failed { of, message } => Some((of, message)),
+                _ => None,
+            })?;
+            assert_eq!(failure, (Some(FailureOf::Viewing), not_open.to_owned()));
         }
         Ok(())
     }

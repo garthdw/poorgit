@@ -38,7 +38,10 @@ fn main() -> Result<()> {
             write(message)?;
         }
     }
-    // It only reads the repository, so what is still running can be left.
+    if let Some(bridge) = bridge {
+        bridge.finish_viewed_marks();
+    }
+    // The rest only reads the repository, so what is still running can be left.
     std::process::exit(0);
 }
 

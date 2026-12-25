@@ -567,7 +567,7 @@ final class PoorgitModel {
 
     func markViewed(path: Data, viewed: Bool) {
         guard let id = pullRequestDetail?.pullRequest.id else { return }
-        session?.send(command: .markViewed(pullRequest: id, path: path, viewed: viewed))
+        session?.send(command: .markViewed(pullRequest: id, path: path, viewed: viewed, goesOn: false))
     }
 
     /// Shows the lines that `thread` is on, in the whole diff.
@@ -865,6 +865,8 @@ final class PoorgitModel {
             if let failure {
                 errorMessage = failure
             }
+        case .nextToView:
+            break // The app doesn't ask for it yet.
         case .reviewChanged(let failure):
             sent(failure: failure)
         case .agentsFound(let agents):
