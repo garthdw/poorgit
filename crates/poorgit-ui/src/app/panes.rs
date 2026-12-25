@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use poorgit_agents::{Agent, Comment as AgentComment, Delivery, Via};
+use poorgit_agents::{Agent, Agents, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
-    Agents, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp, EntityStaging,
+    Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp, EntityStaging,
     FileVersion, OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;

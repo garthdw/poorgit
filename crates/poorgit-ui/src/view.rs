@@ -5,9 +5,9 @@ use crate::keybindings::Keybinding;
 use crate::theme::{self, Theme};
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
-use poorgit_core::{RecentRepository, Review, wording};
+use poorgit_core::{Review, wording};
 use poorgit_filetree::{FileTree, StatusFilter};
-use poorgit_git::{Credential, Head, short_hash};
+use poorgit_git::{Credential, Head, RecentRepository, short_hash};
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
 use ratatui::Frame;
@@ -3704,7 +3704,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = app_with_file(*b"UU", 120, 40);
         app.config.gui.tab_width = 2;
-        app.merge = Some(MergeView::new(poorgit_core::ConflictPicker::new(
+        app.merge = Some(MergeView::new(poorgit_git::ConflictPicker::new(
             "file".into(),
             "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
             poorgit_git::MARKER_SIZE,

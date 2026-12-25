@@ -6,8 +6,8 @@ use poorgit_config::{
 };
 use poorgit_core::{
     BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
-    Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, MoveTo, RebaseFailure,
-    RebaseOp, RecentRepository, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
+    Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, RebaseFailure, RebaseOp,
+    SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -15,8 +15,9 @@ use poorgit_filetree::Layout;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Branch, Commit as GitCommit, CommitChanges, CommitStatus, CommitSubject, DiffSide,
-    FastForwardPreference, File, Head, NewUpstream, Operation, PushTarget, ReflogEntry, Remote,
-    RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
+    FastForwardPreference, File, Head, MoveTo, NewUpstream, Operation, PushTarget,
+    RecentRepository, ReflogEntry, Remote, RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand,
+    UpstreamStatus, Worktree,
 };
 use poorgit_hosting::forge::{Fetched, HostedRemote};
 use poorgit_hosting::pull_request::{Comment, PullRequest, ReviewRequest, Reviewable, ViewedState};

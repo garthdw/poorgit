@@ -8,12 +8,11 @@ use poorgit_diff::CustomPatch;
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
 use poorgit_git::{
     AuthorChange, DiscardLoss, Discards, FastForwardPreference, File, GitCommand, MergeVariant,
-    Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, Stop, TodoChange,
-    TodoCommand, TodoEdit, TodoTarget, loses_more,
+    MoveTo, Operation, OperationStep, PatchStep, Ran, RebaseOnto, RebaseStop, Repo, Stop,
+    TodoChange, TodoCommand, TodoEdit, TodoTarget, loses_more,
 };
 use poorgit_renderer::diff_options;
 
-use crate::commit_moves::MoveTo;
 use crate::commits::CommitOp;
 use crate::error_text;
 use crate::rebase_plan::{Commits, IntoBranch};

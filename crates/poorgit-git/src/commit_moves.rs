@@ -1,6 +1,6 @@
 //! Where commits can be moved to among the others and the branches of a stack.
 
-use poorgit_git::Commit;
+use crate::Commit;
 
 /// Where commits are moved to, by the commits and branches there, whatever is loaded by then.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum MoveTo {
 /// above the commit at `index`, or below the last one for `index` past it, and below the first
 /// `refs_above` of the stack's branches pointing at that commit.
 ///
-/// The stack is what `poorgit_git::update_ref_branches` gives for the commits.
+/// The stack is what `crate::update_ref_branches` gives for the commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
     pub index: usize,
@@ -104,7 +104,7 @@ pub fn refs_at(stack: &[Vec<String>], index: usize) -> &[String] {
 /// lazygit's `moveCommitsToArgs`: the commit that the commits from `start` to `end` go above to be
 /// above that at `index`, below its branches `branches_above`, and the branches pointing at it that
 /// are to point at them instead.
-pub(crate) fn move_commits_to_args(
+pub fn move_commits_to_args(
     stack: &[Vec<String>],
     start: usize,
     end: usize,

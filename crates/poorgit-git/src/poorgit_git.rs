@@ -17,6 +17,8 @@ pub use gix::bstr;
 mod bisect;
 pub mod command_log;
 mod commit_files;
+mod commit_moves;
+mod conflict_picker;
 mod conflicts;
 mod discard;
 mod fixup_base;
@@ -26,6 +28,7 @@ mod lock_errors;
 mod merge;
 mod patches;
 mod rebase;
+mod recent_repositories;
 mod reset;
 mod sequencer;
 mod since;
@@ -202,6 +205,8 @@ pub mod test_support {
 }
 
 pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
+pub use commit_moves::{Destination, MoveTo, move_commits_to_args, refs_at};
+pub use conflict_picker::{ConflictPicker, Pick};
 pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
 };
@@ -219,6 +224,7 @@ pub use rebase::{
     EDIT_TODO_ARG, Operation, OperationStep, Ran, RebaseOnto, Stop, TodoChange, TodoCommand,
     TodoEdit, TodoTarget, edit_todo_file, stopped_for_conflicts,
 };
+pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use since::CommitSubject;

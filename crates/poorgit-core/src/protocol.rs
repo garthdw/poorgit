@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 #[cfg(feature = "agents")]
-use poorgit_agents::{Agent, Comment, Delivery};
+use poorgit_agents::{Agent, Agents, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
@@ -22,12 +22,10 @@ use poorgit_hosting::forge::HostedRemote;
 use poorgit_hosting::pull_request::{
     MergeOffer, ReviewRequest, Reviewable, StackLink, Threads, ViewedState,
 };
-#[cfg(feature = "consumers")]
-use poorgit_renderer::Consumers;
 use poorgit_renderer::Update;
+#[cfg(feature = "consumers")]
+use poorgit_renderer::{Consumers, ConsumersRequest};
 
-#[cfg(feature = "agents")]
-use crate::agents::Agents;
 use crate::bisect::BisectOp;
 use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
@@ -40,8 +38,6 @@ use crate::files::DiffRange;
 use crate::pull_requests::PullRequests;
 use crate::queue::Unfinished;
 use crate::rebase::{MergePlan, RebaseFailure, RebaseOp};
-#[cfg(feature = "consumers")]
-use crate::render::ConsumersRequest;
 use crate::render::{CountedDiff, DiffRequest, DiffSettings, FileLineCounts};
 #[cfg(feature = "reviews")]
 use crate::review::FetchedCommits;

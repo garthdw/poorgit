@@ -2,12 +2,11 @@
 
 use std::cell::LazyCell;
 
-use poorgit_core::reviews::{ListPlace, Rail, place_in_list};
 use poorgit_core::{Review, wording};
 use poorgit_diff::FileInPatch;
 use poorgit_filetree::{Node, Row};
 use poorgit_git::{File, Head};
-use poorgit_hosting::pull_request::{Reviewable, ViewedState};
+use poorgit_hosting::pull_request::{ListPlace, Rail, Reviewable, ViewedState, place_in_list};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};

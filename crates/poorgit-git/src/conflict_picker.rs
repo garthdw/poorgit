@@ -1,7 +1,7 @@
 //! Resolving a file git couldn't merge a conflict at a time, as lazygit's `mergeconflicts` state:
 //! its conflicts, the hunk of one selected to keep, and what it was before each pick, to undo.
 
-use poorgit_git::{Conflict, find_conflicts};
+use crate::{Conflict, find_conflicts};
 
 /// Which part of a conflict to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +186,7 @@ mod tests {
                        <<<<<<< HEAD\nours 2\n||||||| base\nbase 2\n=======\ntheirs 2\n>>>>>>> topic\n";
 
     fn picker() -> ConflictPicker {
-        ConflictPicker::new("file".into(), TWO.into(), poorgit_git::MARKER_SIZE)
+        ConflictPicker::new("file".into(), TWO.into(), crate::MARKER_SIZE)
     }
 
     #[test]

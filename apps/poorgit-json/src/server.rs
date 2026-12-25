@@ -10,8 +10,9 @@ use poorgit_config::{Background, Config};
 use poorgit_core::reviews::Loaded;
 use poorgit_core::{
     Command, CountedDiff, DiffRange, DiffRequest, DiffSettings, Event, FetchTimes, FileLineCounts,
-    FileTree, Layout, Review, Session, Settings, ShownDiff, TreeOptions,
+    Review, Session, Settings, ShownDiff,
 };
+use poorgit_filetree::{FileTree, Layout, Options as TreeOptions};
 use poorgit_git::bstr::{BString, ByteSlice as _};
 use poorgit_git::{File, Repo};
 use poorgit_hosting::forge::{Fetched, Forges};

@@ -11,19 +11,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
-use poorgit_agents::{Agent, Delivery};
+use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
 use poorgit_core::{
-    Agents, Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings,
-    Event, FetchTimes, FetchedCommits, FileTree, Pipe, PipeKind, Review, Session, Settings,
-    ShownDiff, Snapshot, Source, StatusFilter, TreeOptions, WantedOrder, WorkingTreeFiles,
-    commit_cell, todo_count, wording,
+    Change, Command, CommitLayout, CountedLines, DiffRange, DiffRequest, DiffSettings, Event,
+    FetchTimes, FetchedCommits, Review, Session, Settings, ShownDiff, Snapshot, Source,
+    WantedOrder, WorkingTreeFiles, todo_count, wording,
 };
+use poorgit_filetree::{FileTree, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
     CommitChanges, DiffSide, File, Head, LineCounts, Repo, UpstreamStatus, short_hash,
     short_ref_name,
 };
+use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request::Reviewable;
 use poorgit_term::Row as TermRow;
@@ -183,7 +184,7 @@ impl From<LineCounts> for FfiLineCounts {
     }
 }
 
-pub type Layout = poorgit_core::Layout;
+pub type Layout = poorgit_filetree::Layout;
 
 #[uniffi::remote(Enum)]
 pub enum Layout {

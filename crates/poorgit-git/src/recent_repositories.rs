@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use poorgit_git::{Head, Repo};
+use crate::{Head, Repo};
 
 /// A repository opened before, to offer again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +46,8 @@ pub fn recent_repositories(paths: &[PathBuf], open: &Path) -> Vec<RecentReposito
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{git, repo_with};
     use anyhow::Result;
-    use poorgit_git::test_support::{git, repo_with};
     use pretty_assertions::assert_eq;
 
     use super::*;

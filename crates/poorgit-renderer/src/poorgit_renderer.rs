@@ -16,7 +16,8 @@ use poorgit_term::{DiffTerminal, Image, Row};
 use serde::de::DeserializeOwned;
 
 pub use consumers::{
-    Consumer, Consumers, ConsumersValues, consumers_command, next_depth, run_consumers_command,
+    Consumer, Consumers, ConsumersRequest, ConsumersValues, consumers_command, find_consumers,
+    next_depth, run_consumers_command,
 };
 pub use file_order::file_order;
 

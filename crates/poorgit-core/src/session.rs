@@ -9,6 +9,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+#[cfg(feature = "agents")]
+use poorgit_agents::Agents;
 use poorgit_config as config;
 use poorgit_git::bstr::ByteSlice;
 use poorgit_git::command_log::Logged;
@@ -25,7 +27,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
 #[cfg(feature = "agents")]
-use crate::agents::{self, Agents};
+use crate::agents;
 use crate::background_fetch::{BackgroundFetch, FetchTimes};
 use crate::bisect;
 use crate::branches::{self, Checkout};
@@ -35,8 +37,6 @@ use crate::protocol::{Change, Command, Event, OnEvent};
 use crate::pull_requests;
 use crate::queue::{Branches, Queue, Running};
 use crate::rebase::{self, RebaseFailure, RebaseOp, Runner};
-#[cfg(feature = "consumers")]
-use crate::render;
 use crate::render::{DiffLook, DiffSettings, Diffs};
 #[cfg(feature = "reviews")]
 use crate::review::FetchedCommits;
@@ -569,8 +569,9 @@ impl Session {
             }),
             #[cfg(feature = "consumers")]
             Command::FindConsumers(request) => self.shared.spawn_detached(move |shared| {
-                let report = render::find_consumers(&shared.git(), shared.workdir(), &request)
-                    .map_err(error_text);
+                let report =
+                    poorgit_renderer::find_consumers(&shared.git(), shared.workdir(), &request)
+                        .map_err(error_text);
                 Event::ConsumersFound { request, report }
             }),
             #[cfg(feature = "agents")]
@@ -590,7 +591,12 @@ impl Session {
                     .into_iter()
                     .map(|worktree| worktree.path)
                     .collect();
-                let mut found = agents::find_agents(shared.workdir(), &worktrees, &shared.agents);
+                let configured = shared
+                    .agents
+                    .iter()
+                    .map(|agent| (agent.name.as_str(), agent.command.as_str()));
+                let mut found =
+                    poorgit_agents::find_agents(shared.workdir(), &worktrees, configured);
                 found.problems.extend(problem);
                 Event::AgentsFound(found)
             }),
@@ -1259,8 +1265,6 @@ mod tests {
     use tokio::sync::mpsc::{self, UnboundedReceiver};
 
     use super::*;
-    #[cfg(feature = "consumers")]
-    use crate::ConsumersRequest;
     #[cfg(feature = "agents")]
     use crate::DiffSelection;
     #[cfg(feature = "pull-requests")]
@@ -1270,6 +1274,8 @@ mod tests {
         DiscardOp, PaneFile, RebaseFailure, RemoteOp, SelectedLines, SentChange, Snapshot, Source,
         StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
     };
+    #[cfg(feature = "consumers")]
+    use poorgit_renderer::ConsumersRequest;
 
     /// Settings that neither refresh nor fetch on their own.
     fn quiet() -> Settings {

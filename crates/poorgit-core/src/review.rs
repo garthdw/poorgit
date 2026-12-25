@@ -10,12 +10,12 @@ use poorgit_diff::FileLines;
 use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::{BString, ByteSlice};
 use poorgit_git::{CommitSubject, File, short_hash};
+#[cfg(feature = "agents")]
+use poorgit_hosting::pull_request::place_name;
 use poorgit_hosting::pull_request::{
     DiffLine, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
-#[cfg(feature = "agents")]
-use crate::reviews::place_name;
 use crate::reviews::{Commits, place_of, rows_of};
 use crate::{Command, DiffRange, ShownDiff, Source};
 

@@ -4,13 +4,12 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use poorgit_agents::{Agent, Via};
-use poorgit_core::Agents;
-use poorgit_core::reviews::{Item, Loaded, code_of, items, place_name};
+use poorgit_agents::{Agent, Agents, Via};
+use poorgit_core::reviews::Loaded;
 use poorgit_core::{Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
 use poorgit_git::File;
-use poorgit_hosting::pull_request::{State, Threads};
+use poorgit_hosting::pull_request::{Item, State, Threads, code_of, items, place_name};
 
 pub type Checks = poorgit_hosting::pull_request::Checks;
 

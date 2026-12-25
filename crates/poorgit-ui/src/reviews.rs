@@ -3,13 +3,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-pub use poorgit_core::reviews::{
-    Commits, Item, Loaded, Mark, can_stack, code_of, items, place_name, rows_of,
-};
+pub use poorgit_core::reviews::{Commits, Loaded, Mark, rows_of};
 use poorgit_core::{Command, DiffRange, FetchedCommits, Review};
 use poorgit_filetree::{FileTree, Options};
 use poorgit_git::File;
 use poorgit_git::bstr::BString;
+pub use poorgit_hosting::pull_request::{Item, can_stack, code_of, items, place_name};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
 use crate::list::{ListState, Listed, rebuild_tree};
