@@ -40,7 +40,8 @@ pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
 pub use rebase::{FixupsOf, MergePlan, PatchOp, RebaseFailure, RebaseOp};
 pub use render::{
-    CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, Source, diff_tool_command,
+    CountedDiff, CountedLines, DiffRequest, DiffSettings, FileLineCounts, GeneratedFiles, Source,
+    diff_tool_command,
 };
 #[cfg(feature = "reviews")]
 pub use review::{Changes, FetchedCommits, Review};

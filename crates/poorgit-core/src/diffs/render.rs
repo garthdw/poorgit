@@ -197,6 +197,28 @@ impl CountedLines {
     }
 }
 
+/// Whether a diff between commits leaves out generated files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum GeneratedFiles {
+    #[default]
+    Show,
+    /// Leaves them out, naming them above the diff with `hint` on how to show them.
+    Hide { hint: String },
+}
+
+impl GeneratedFiles {
+    pub fn is_hidden(&self) -> bool {
+        matches!(self, Self::Hide { .. })
+    }
+
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            Self::Show => None,
+            Self::Hide { hint } => Some(hint.as_str()),
+        }
+    }
+}
+
 /// What a render is asked to show and at what size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRequest {
@@ -215,9 +237,8 @@ pub struct DiffRequest {
     /// Whether its files are in the order that a renderer's `fileOrderCommand` gives, rather than
     /// by path.
     pub in_order: bool,
-    /// Leaves out the changes to generated files between commits, naming the files above the diff
-    /// with this on how to have them shown.
-    pub hides_generated: Option<String>,
+    /// Whether generated files are left out of a diff between commits.
+    pub generated: GeneratedFiles,
 }
 
 impl DiffRequest {
@@ -244,7 +265,7 @@ impl DiffRequest {
             range: self.source.range()?,
             ignore_whitespace: self.settings.ignore_whitespace,
             rename_threshold: self.settings.rename_threshold,
-            hides_generated: self.hides_generated.is_some(),
+            hides_generated: self.generated.is_hidden(),
         })
     }
 
@@ -677,8 +698,7 @@ impl Diffs {
 
     /// The generated files to leave out of the diff `request` is for, if any.
     fn hidden_in(&self, request: &DiffRequest) -> Result<Option<Hidden>> {
-        let Some((hint, range)) = (request.hides_generated.as_ref()).zip(request.source.range())
-        else {
+        let Some((hint, range)) = (request.generated.hint()).zip(request.source.range()) else {
             return Ok(None);
         };
         let changed = self.changed_in(range, request.settings.rename_threshold)?;
@@ -829,7 +849,7 @@ mod tests {
                 rows: 40,
                 settings: DiffSettings::default(),
                 in_order: false,
-                hides_generated: None,
+                generated: GeneratedFiles::Show,
             };
             request.line_counts(&counts)
         };

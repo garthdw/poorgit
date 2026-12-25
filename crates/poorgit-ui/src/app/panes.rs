@@ -1284,7 +1284,7 @@ impl App {
             rows: section.height.max(1),
             settings: DiffSettings::from(&self.config.git),
             in_order: false,
-            hides_generated: None,
+            generated: poorgit_core::GeneratedFiles::Show,
         };
         let requests = [
             request(unstaged, PaneId::Main),
@@ -1400,9 +1400,13 @@ impl App {
             return effects;
         };
         let gutter = self.gutter_width(&source);
-        let hides_generated = (source.range())
+        let generated = (source.range())
             .filter(|range| self.generated_shown.as_ref() != Some(range))
-            .map(|_| self.how_to_show_generated());
+            .map_or(poorgit_core::GeneratedFiles::Show, |_| {
+                poorgit_core::GeneratedFiles::Hide {
+                    hint: self.how_to_show_generated(),
+                }
+            });
         // Not a commit's in its panel, where moving through them would ask for the order of each.
         let is_whole_review = paths.is_empty()
             && matches!(
@@ -1418,7 +1422,7 @@ impl App {
             rows: section.height.max(1),
             settings: DiffSettings::from(&self.config.git),
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
-            hides_generated,
+            generated,
         };
         effects.extend(self.line_counts.want(&request).map(Effect::Core));
         let page = self.page(PaneId::Main);
@@ -4198,7 +4202,7 @@ diff --git a/file1 b/file1
             range: ("start".to_owned().into(), review_commits(7).head),
             ignore_whitespace: request.settings.ignore_whitespace,
             rename_threshold: request.settings.rename_threshold,
-            hides_generated: request.hides_generated.is_some(),
+            hides_generated: request.generated.is_hidden(),
         };
         let diff = counted_diff(&request);
         assert_eq!(app.shown_line_counts(PaneId::Main), None);

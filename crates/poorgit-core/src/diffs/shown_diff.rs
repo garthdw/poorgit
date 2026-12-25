@@ -162,7 +162,7 @@ mod tests {
             rows: 40,
             settings: DiffSettings::default(),
             in_order: false,
-            hides_generated: None,
+            generated: crate::GeneratedFiles::Show,
         };
         let mut diff = ShownDiff::new(request, None);
         let mut read = |from, rows: &[&str], done| {

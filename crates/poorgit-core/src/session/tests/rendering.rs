@@ -31,7 +31,7 @@ async fn renders_diffs_probes_renderers_and_finds_agents() -> Result<()> {
         rows: 20,
         settings,
         in_order: false,
-        hides_generated: None,
+        generated: GeneratedFiles::Show,
     };
     session.send(Command::Render {
         slot: 0,
@@ -113,7 +113,7 @@ fn plain_diff(source: Source, path: &str) -> DiffRequest {
         rows: 20,
         settings: DiffSettings::default(),
         in_order: false,
-        hides_generated: None,
+        generated: GeneratedFiles::Show,
     }
 }
 
@@ -291,7 +291,7 @@ async fn renders_files_in_order_once_it_is_known() -> Result<()> {
             rows: 20,
             settings: DiffSettings::default(),
             in_order,
-            hides_generated: None,
+            generated: GeneratedFiles::Show,
         },
         rows_wanted: usize::MAX,
     };
@@ -396,7 +396,13 @@ async fn leaves_generated_files_out_of_a_diff_between_commits() -> Result<()> {
                 rows: 20,
                 settings: DiffSettings::default(),
                 in_order: false,
-                hides_generated: hides.then(|| "press x".to_owned()),
+                generated: if hides {
+                    GeneratedFiles::Hide {
+                        hint: "press x".to_owned(),
+                    }
+                } else {
+                    GeneratedFiles::Show
+                },
             },
             rows_wanted: usize::MAX,
         });
@@ -632,7 +638,7 @@ async fn dropping_the_session_stops_a_paused_render() -> Result<()> {
             rows: 20,
             settings: DiffSettings::default(),
             in_order: false,
-            hides_generated: None,
+            generated: GeneratedFiles::Show,
         },
         rows_wanted: 1,
     });

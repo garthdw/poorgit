@@ -1621,21 +1621,33 @@ mod tests {
     #[test]
     fn shows_the_generated_files_of_one_review_at_a_time() {
         let mut app = app_with_review_files(&UNVIEWED);
-        let hint = Some("press <ctrl+g> to show them".to_owned());
-        assert_eq!(pending_request(&app).hides_generated, hint);
+        let hint = poorgit_core::GeneratedFiles::Hide {
+            hint: "press <ctrl+g> to show them".to_owned(),
+        };
+        assert_eq!(pending_request(&app).generated, hint);
         key(&mut app, "<ctrl+g>");
-        assert_eq!(pending_request(&app).hides_generated, None);
+        assert_eq!(
+            pending_request(&app).generated,
+            poorgit_core::GeneratedFiles::Show
+        );
         key(&mut app, "j");
-        assert_eq!(pending_request(&app).hides_generated, None, "its next file");
+        assert_eq!(
+            pending_request(&app).generated,
+            poorgit_core::GeneratedFiles::Show,
+            "its next file"
+        );
         key(&mut app, "<ctrl+g>");
-        assert_eq!(pending_request(&app).hides_generated, hint);
+        assert_eq!(pending_request(&app).generated, hint);
     }
 
     #[test]
     fn hides_no_generated_files_of_the_working_tree() {
         let (mut app, _) = app_with(vec![file(b" M", "Cargo.lock")]);
         key(&mut app, "j");
-        assert_eq!(pending_request(&app).hides_generated, None);
+        assert_eq!(
+            pending_request(&app).generated,
+            poorgit_core::GeneratedFiles::Show
+        );
         let effects = key(&mut app, "<ctrl+g>");
         assert!(
             !effects

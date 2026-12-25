@@ -1423,7 +1423,11 @@ impl CoreSession {
             rows,
             settings: self.diff_settings,
             in_order,
-            hides_generated: view.hides_generated,
+            generated: view
+                .hides_generated
+                .map_or(poorgit_core::GeneratedFiles::Show, |hint| {
+                    poorgit_core::GeneratedFiles::Hide { hint }
+                }),
         };
         let (event, count) = {
             let mut guard = lock(&self.state);

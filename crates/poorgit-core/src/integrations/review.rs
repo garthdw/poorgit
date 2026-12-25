@@ -729,7 +729,7 @@ mod tests {
             rows: 40,
             settings: DiffSettings::default(),
             in_order: false,
-            hides_generated: None,
+            generated: crate::GeneratedFiles::Show,
         };
         let mut rendering = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.

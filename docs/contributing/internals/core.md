@@ -9,6 +9,19 @@ weight: 5
 
 `poorgit-core` is what any frontend of poorgit needs, with no UI in it: the TUI uses it, and so does the desktop app, through `poorgit-ffi`. It never depends on ratatui or crossterm, which a test checks. [#155](https://github.com/garthdw/poorgit/issues/155) tracks moving into it what the TUI and the desktop app still each decide for themselves.
 
+## Module layout
+
+`crates/poorgit-core/src/` keeps `poorgit_core.rs`, `session.rs`, `protocol.rs`, and `settings.rs` at the top level and nests the rest using the repository's `foo.rs` + `foo/*.rs` convention (no `mod.rs`):
+
+- `session/`: `queue.rs`, `workflow.rs`, `background_fetch.rs`, and `tests.rs` + `tests/*.rs` split by area.
+- `protocol/`: `change_names.rs`.
+- `ops/`: `staging.rs`, `branches.rs`, `commits.rs`, `sync.rs`, `stash.rs`, `bisect.rs`, `submodules.rs`, `rebase.rs`, `rebase_plan.rs`, `copying.rs`.
+- `diffs/`: `render.rs`, `shown_diff.rs`, `diff_selection.rs`, `files.rs`, `files_to_open.rs`.
+- `integrations/`: `pull_requests.rs`, `reviews.rs`, `review.rs`, `agents.rs`.
+- `frontend/`: `rules.rs`, `choices.rs`, `wording.rs`, `amended.rs`.
+
+Pure domain logic with no `Session`/`Command`/`Event` dependency lives in the leaf crates instead (`poorgit-git`, `poorgit-hosting`, `poorgit-agents`, `poorgit-renderer`, `poorgit-filetree`, `poorgit-graph`), and frontends import those crates directly rather than through `poorgit-core` re-exports.
+
 ## Sessions
 
 A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache, render defaults and the program git runs as its [sequence editor](rebase.md#poorgit-as-the-sequence-editor)), the process's `FetchTimes` and a callback for its events. `load_config` reads `config.yml` and has its `git.path` run, and `Settings::from_config` takes from it what a session works by, for each frontend to add its own to. The frontend sends the session a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
@@ -63,7 +76,7 @@ The frontend keeps the `Snapshot` it is given: the TUI moves its lists into its 
 
 Whatever changes the repository is a `Change`, sent as `Command::Change`. No other command changes its branches, index or files, except that a refresh stages resolved conflicts under `git.autoStageResolvedConflicts`. `Shared::change` makes a change and gives the event that answers it.
 
-Changes start in the order they are sent, each once the event of the one before is out (`poorgit_core::queue`). Only one kind runs beside another: a change to the working tree, the index, the stash or what is checked out may start while a fetch, a push or a deletion on a remote is running, as a push can take minutes in its `pre-push` hook. Nothing overtakes a change that waits, or a commit could end up in a push queued before it. `Lane::of` says which kind each change is.
+Changes start in the order they are sent, each once the event of the one before is out (`session/queue.rs`). Only one kind runs beside another: a change to the working tree, the index, the stash or what is checked out may start while a fetch, a push or a deletion on a remote is running, as a push can take minutes in its `pre-push` hook. Nothing overtakes a change that waits, or a commit could end up in a push queued before it. `Lane::of` says which kind each change is.
 
 A change that fails cancels those waiting that depend on it: any that share the working tree or a branch with it, or with one already cancelled. So a commit that fails cancels the push of its branch, but not the push of another, and a checkout that fails cancels the commit meant for the other branch. `Touched::by` says what each change touches. A branch that only `rebase.updateRefs` would move isn't counted. What is checked out is read as each change starts, and followed through the checkouts that wait. After `CheckoutPrevious` it could be any branch, so what may share one is cancelled.
 
@@ -71,7 +84,7 @@ A change that stops to ask the user something, such as a rejected push, holds ev
 
 `Cancelled` follows the event of the change that failed, or the `Answer` that declined it, and lists the changes, which get no events of their own, so a frontend must let go of whatever it holds for them. The TUI shows an alert once what the failure opened is closed. What a frontend sends after it learns of a failure isn't cancelled by it.
 
-`Cancel` takes a change out of the queue by its `SentChange::id`, with those that depend on it, as if it had failed. `Cancelled` then has `by_user` set, and lists the change itself first. A `Fetch`, `FetchRemote`, `Push` or `PushTag` that is already running is stopped instead (`SyncOp::can_be_stopped`), by hanging up its process group, hooks included, through the `Stopper` that its `Running` holds. Its own `Synced` then says `SyncFailure::Stopped`, or that it succeeded if it was done first. `Cancel` does nothing to any other that runs, which could be left half done, or to one that is done.
+`Cancel` takes a change out of the queue by its `SentChange::id`, with those that depend on it, as if it had failed. `Cancelled` then has `reason: CancelReason::ByUser`, and lists the change itself first. A `Fetch`, `FetchRemote`, `Push` or `PushTag` that is already running is stopped instead (`SyncOp::can_be_stopped`), by hanging up its process group, hooks included, through the `Stopper` that its `Running` holds. Its own `Synced` then says `SyncFailure::Stopped`, or that it succeeded if it was done first. `Cancel` does nothing to any other that runs, which could be left half done, or to one that is done.
 
 `QueueChanged` lists the changes that run and those that can't start yet, whenever either list changes. `Change::name` tells them apart, saying what each is to. A change counts as waiting only until the one before it is made, though it starts once that one's event is out. So a change sent in answer to an event isn't listed as waiting. The TUI's footer shows the first and how many follow, such as `Queued: Push topic and 2 more`, once they have waited 300 ms. By then, a branch, tag, remote or worktree whose changes all wait shows `Queued` in place of what is under way on it (`Statuses::shown_on`). The TUI refuses only a sync that is the same as one still pending, with nothing but fetches and pushes sent since, as a key pressed twice would send (`Syncing::changed_since`). Its queue menu (`&`) lists both, and sends `Cancel`. While it is open, changes that finish stay in it, marked as such, and new ones go at the end, so that no other change moves to where the user is about to press enter (`queue_items`). The desktop app doesn't show the queue yet.
 
@@ -87,7 +100,7 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 | `Ignore` | `FileWritten`, for `.gitignore` or `info/exclude` |
 | `Discard` | `Discarded`, after `Started` if it went ahead |
 | `Branch` | `BranchDone`; a checkout this way goes ahead only if it loses nothing |
-| `Checkout` | `BranchDone`, stashing around the checkout if the user chose to |
+| `Checkout` | `BranchDone`, holding a `CheckoutOp` and stashing around the checkout if the user chose to |
 | `AddWorktree` | `WorktreeAdded` |
 | `Bisect` | `Bisected`, with [the bisect](#bisecting) under way after it, if any |
 | `Rebase` | `Rebased`, after `Started` if it went ahead, or with what it would lose or the conflicts it stopped for; continuing or skipping a rebase that a custom patch's move stopped takes the steps it has left (see [Workflows](#workflows)) |
@@ -104,11 +117,11 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 
 ## Losses to accept
 
-`Change::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with what it would lose. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps nothing of the op between the two. A frontend can drop the question, unless changes wait behind it: then it is an `Asked`, which [has to be answered](#changes). Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
+`Change::Discard` carries a `DiscardOp` and the `DiscardLoss`es already `accepted`. When the op would lose more than that, the session does nothing and answers `Discarded` with `Err(LossFailure::Losing(...))`. The frontend asks the user, then sends the same op again with those losses accepted. The session keeps nothing of the op between the two. A frontend can drop the question, unless changes wait behind it: then it is an `Asked`, which [has to be answered](#changes). Discarding lines asks first whenever `ask` says so, and refuses to go ahead if the lines are no longer those that were accepted.
 
-A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` answers with what applying or popping would lose; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
+A checkout, a branch deletion, a rebase or a stash works the same way. `BranchDone` fails with `BranchFailure::Losing` or `ChangesInTheWay`, `Rebased` with `RebaseFailure::WouldLose`, and `StashDone` with `Err(LossFailure::Losing(...))`; the frontend sends the `Checkout`, `BranchDeletion`, `Rebase` or `Stash` again with what the user accepted.
 
-Staging and discarding live in `poorgit_core::staging`, branch changes in `poorgit_core::branches`, rebasing, merging and custom patches in `poorgit_core::rebase`, syncing, remotes and tags in `poorgit_core::sync`, stashing in `poorgit_core::stash`, pull requests in `poorgit_core::pull_requests`, and reviews in `poorgit_core::reviews`.
+Staging and discarding live in `ops/staging.rs`, branch changes in `ops/branches.rs`, rebasing, merging and custom patches in `ops/rebase.rs`, syncing, remotes and tags in `ops/sync.rs`, stashing in `ops/stash.rs`, pull requests in `integrations/pull_requests.rs`, and reviews in `integrations/reviews.rs`.
 
 ## Reviewing a diff
 
@@ -174,7 +187,7 @@ Dropping a session stops its timers and renders, even one waiting to read more r
 
 ## Pull requests of the branches
 
-After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into, and `SetGithubBaseRemote`, the answer, has them fetched again. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
+After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Follower` coordinates the cache, tracker and fetch loop, and `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into, and `SetGithubBaseRemote`, the answer, has them fetched again. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
 
 ## Choices
 

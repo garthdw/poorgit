@@ -76,6 +76,8 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 - The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`.
 - `poorgit-core` never depends on ratatui or crossterm. `apps/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
+- Frontends (`poorgit-ui`, `poorgit-ffi`, `poorgit-json`) keep explicit dependencies on leaf crates rather than importing them through `poorgit-core` re-exports.
+- Leaf crates stay ignorant of `Session`, `Command`, and `Event`.
 - `poorgit-platform` depends on no other poorgit crate, so that any of them can use it.
 - Start other programs with `poorgit_platform::command`, or `pty::command` for a pty, never `Command::new`. They leave out `GIT_DIR` and the other variables of a repository that git started poorgit for, such as from an alias or a hook.
 
