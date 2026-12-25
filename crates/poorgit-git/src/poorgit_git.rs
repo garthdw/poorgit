@@ -416,8 +416,7 @@ impl IndexCopy {
         let copy = Self {
             directory: tempfile::tempdir().context("couldn't make a directory")?,
         };
-        let index = GitCommand::reading(workdir, ["rev-parse", "--git-path", "index"]).stdout()?;
-        let index = workdir.join(gix::path::from_bstr(index.trim_end().as_bstr())?);
+        let index = gix::discover(workdir)?.index_path();
         // A repository without commits may have no index yet, which git starts afresh.
         if index.is_file() {
             std::fs::copy(&index, copy.path()).context("couldn't copy the index")?;

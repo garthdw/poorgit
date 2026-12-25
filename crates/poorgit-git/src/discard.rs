@@ -638,17 +638,24 @@ impl Repo {
         &self,
         paths: &[impl AsRef<BStr>],
     ) -> Result<BTreeMap<BString, BString>> {
-        if paths.is_empty() || !self.has_commits()? {
+        if paths.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let entries = self.git_on_paths(self.reading(&["ls-tree", "-z", "HEAD", "--"]), paths)?;
-        Ok(nul_separated(&entries)
-            .filter_map(|entry| {
-                let (entry, path) = entry.split_once_str("\t")?;
-                let (mode, _) = entry.split_once_str(" ")?;
-                (mode != b"040000").then(|| (path.into(), mode.into()))
-            })
-            .collect())
+        let Some(head_id) = self.head_id()? else {
+            return Ok(BTreeMap::new());
+        };
+        let tree = self.repo.find_commit(head_id)?.tree()?;
+        let mut modes = BTreeMap::new();
+        for path in paths {
+            let path = path.as_ref();
+            if let Some(entry) = tree.lookup_entry_by_path(gix::path::from_bstr(path)?)?
+                && !entry.mode().is_tree()
+            {
+                let mode = format!("{:06o}", entry.mode().value());
+                modes.insert(path.to_owned(), mode.into());
+            }
+        }
+        Ok(modes)
     }
 
     /// What `command`, whose last argument is `--`, prints for `paths`, unless there are none. The
