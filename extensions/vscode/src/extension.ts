@@ -123,11 +123,48 @@ export function activate(context: vscode.ExtensionContext): void {
       isGoingOn = false;
     }
   };
-  /** Asks which changes to show of the pull request of `node`, or else of the diff that is open. */
-  const showChangesSince = async (node?: FilesNode) => {
-    const uri = vscode.window.activeTextEditor?.document.uri;
+  /** The pull request that a command is for: that of the item of the list it is given, or else of the diff that is open. */
+  const numberOf = (node?: Node): number | undefined => {
     // From an editor's menu, it is given the document's URI.
-    const number = node?.kind === "files" ? node.number : uri?.scheme === DIFF ? shownBy(uri).number : undefined;
+    switch (node?.kind) {
+      case "pullRequest":
+        return node.pullRequest.number;
+      case "files":
+        return node.number;
+    }
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    return uri?.scheme === DIFF ? shownBy(uri).number : undefined;
+  };
+  /** Has the user choose one of the changes that `method` offers for a pull request, and makes it once they confirm. */
+  const offer = async (node: Node | undefined, method: "loadStackLink") => {
+    const number = numberOf(node);
+    if (number === undefined) {
+      return;
+    }
+    try {
+      const { id, title, offers } = await inProgress("Asking GitHub", () => reviews.offers(number, method));
+      const items = offers.map(({ label, question }, index) => ({ label, question, index }));
+      const chosen = items.length > 1 ? await vscode.window.showQuickPick(items, { title }) : items[0];
+      if (!chosen) {
+        return;
+      }
+      const { index, question } = chosen;
+      const verb = question.verb.charAt(0).toUpperCase() + question.verb.slice(1);
+      const options = { modal: true, detail: question.detail };
+      if ((await vscode.window.showInformationMessage(question.title, options, verb)) !== verb) {
+        return;
+      }
+      const done = await inProgress("Sending to GitHub", () => reviews.makeChange(id, index));
+      if (done !== null) {
+        vscode.window.showInformationMessage(done);
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(messageOf(error));
+    }
+  };
+  /** Asks which changes to show of a pull request. */
+  const showChangesSince = async (node?: Node) => {
+    const number = numberOf(node);
     if (number === undefined) {
       return;
     }
@@ -192,6 +229,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("poorgit.showDiff", openDiff),
     vscode.commands.registerCommand("poorgit.showChangesSince", showChangesSince),
+    vscode.commands.registerCommand("poorgit.stack", (node?: Node) => offer(node, "loadStackLink")),
     vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
     vscode.commands.registerCommand("poorgit.nextToView", () => goOn(false)),
     // VS Code expands an item that is clicked only if it has no command.
@@ -282,6 +320,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
           `\n\n${headBranch} → ${baseBranch}${status}`,
         );
         item.iconPath = new vscode.ThemeIcon(isDraft ? "git-pull-request-draft" : "git-pull-request");
+        item.contextValue = "pullRequest";
         item.command = { command: "poorgit.showPullRequest", title: "Show Pull Request", arguments: [node] };
         return item;
       }
@@ -368,6 +407,11 @@ function choiceLabel(choice: ChangesChoice): string {
         ? `Last commit: ${choice.subject}`
         : `Last ${choice.count} commits, from: ${choice.subject}`;
   }
+}
+
+/** Says `title` in the status bar until `task` is done. */
+function inProgress<T>(title: string, task: () => Promise<T>): Thenable<T> {
+  return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, task);
 }
 
 function messageOf(error: unknown): string {

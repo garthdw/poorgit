@@ -94,6 +94,12 @@
         "title": "Show Changes Since...",
         "category": "poorgit",
         "icon": "$(history)"
+      },
+      {
+        "command": "poorgit.stack",
+        "title": "Stack with Those It Builds On...",
+        "category": "poorgit",
+        "icon": "$(layers)"
       }
     ],
     "keybindings": [
@@ -135,6 +141,10 @@
         {
           "command": "poorgit.showChangesSince",
           "when": "resourceScheme == poorgit-diff"
+        },
+        {
+          "command": "poorgit.stack",
+          "when": "resourceScheme == poorgit-diff"
         }
       ],
       "view/item/context": [
@@ -142,6 +152,11 @@
           "command": "poorgit.showChangesSince",
           "when": "view == poorgit.pullRequests && viewItem == files",
           "group": "inline"
+        },
+        {
+          "command": "poorgit.stack",
+          "when": "view == poorgit.pullRequests && viewItem == pullRequest",
+          "group": "1_poorgit@2"
         }
       ],
       "view/title": [

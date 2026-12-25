@@ -13,6 +13,7 @@ import {
   type DiffView,
   type Event,
   type Initialized,
+  type Offered,
   type Path,
   type PullRequest,
   type Row,
@@ -78,6 +79,12 @@ export class Reviews implements vscode.Disposable {
   private nextDiffId = 1;
   /** The answer to `nextToView`. */
   private next: PromiseWithResolvers<string | null> | undefined;
+  /** What can be done with each pull request that this is being asked of, by its ID. */
+  private readonly offering = new Map<string, PromiseWithResolvers<Offered>>();
+  /** The change being made. */
+  private change: PromiseWithResolvers<string | null> | undefined;
+  /** Settled once the changes asked for are made. Each waits for the last, as no answer names its own. */
+  private lastChanged: Promise<unknown> = Promise.resolve();
   /** The pull requests whose marks on viewed files are being sent, by ID. */
   private readonly saving = new Set<string>();
   private canOrder = false;
@@ -268,6 +275,40 @@ export class Reviews implements vscode.Disposable {
     return promise;
   }
 
+  /** How a pull request can be put in a stack. */
+  async offers(number: number, method: "loadStackLink"): Promise<Offered> {
+    const pullRequest = await this.find(number);
+    if (!pullRequest) {
+      throw new Error(`Pull request #${number} is no longer open`);
+    }
+    const { id } = pullRequest;
+    const offered = pending<Offered>();
+    this.offering.get(id)?.reject(new Error("It was asked for again"));
+    this.offering.set(id, offered);
+    this.send({ method, params: { id } });
+    return offered.promise;
+  }
+
+  /** Makes one of the changes offered, and gives what to tell the user. */
+  makeChange(offered: number, index: number): Promise<string | null> {
+    return this.changeReview({ method: "makeChange", params: { offered, index } });
+  }
+
+  private changeReview(command: Command): Promise<string | null> {
+    const { client } = this;
+    const changed = this.lastChanged.then(() => {
+      if (!client || client !== this.client) {
+        throw new Error(REFRESHED);
+      }
+      this.change = pending();
+      const { promise } = this.change;
+      this.send(command);
+      return promise;
+    });
+    this.lastChanged = changed.catch(() => {}); // Whoever asked for it is told why it failed.
+    return changed;
+  }
+
   /** Forgets everything, and has the next request start `poorgit-json` again. */
   reset(): void {
     this.resets++;
@@ -321,6 +362,12 @@ export class Reviews implements vscode.Disposable {
     this.renderings.clear();
     this.next?.reject(failure);
     this.next = undefined;
+    for (const offered of this.offering.values()) {
+      offered.reject(failure);
+    }
+    this.offering.clear();
+    this.change?.reject(failure);
+    this.change = undefined;
   }
 
   private send(command: Command): void {
@@ -501,6 +548,23 @@ export class Reviews implements vscode.Disposable {
         this.next?.resolve(event.params.path);
         this.next = undefined;
         return;
+      case "changesOffered": {
+        const { pullRequest, ...offered } = event.params;
+        this.offering.get(pullRequest)?.resolve(offered);
+        this.offering.delete(pullRequest);
+        return;
+      }
+      case "reviewChanged": {
+        const { done, failure } = event.params;
+        const { change } = this;
+        this.change = undefined;
+        if (failure === null) {
+          change?.resolve(done);
+        } else {
+          change?.reject(new Error(failure));
+        }
+        return;
+      }
       case "renderNotice":
         this.log.warn(event.params.message);
         return;
@@ -517,6 +581,9 @@ export class Reviews implements vscode.Disposable {
           } else {
             this.onFailed(message);
           }
+        } else if (of?.kind === "offering") {
+          this.offering.get(of.pullRequest)?.reject(new Error(message));
+          this.offering.delete(of.pullRequest);
         } else if (of?.of.kind === "pullRequest") {
           this.opened.get(of.of.id)?.loaded.reject(new Error(message));
         }
