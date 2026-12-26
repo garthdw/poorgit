@@ -992,7 +992,7 @@ impl Repo {
     }
 
     fn pop_with_index(&self) -> Result<()> {
-        let popped = self.stash(&["pop", "--index"], 0);
+        let popped = self.apply_stash(&["pop", "--index", "--quiet"], 0);
         // git changes nothing where what was staged doesn't apply.
         if popped.is_err() && !self.has_changes_to_tracked_files()? {
             if self.only_staged_in("stash@{0}")?.is_empty() {
@@ -1364,16 +1364,16 @@ impl Repo {
 
     /// Applies stash entry `index`, keeping it.
     pub fn stash_apply(&self, index: usize) -> Result<()> {
-        self.stash(&["apply"], index)
+        self.apply_stash(&["apply", "--quiet"], index)
     }
 
     /// Applies stash entry `index` and drops it.
     pub fn stash_pop(&self, index: usize) -> Result<()> {
-        self.stash(&["pop"], index)
+        self.apply_stash(&["pop", "--quiet"], index)
     }
 
     pub fn stash_drop(&self, index: usize) -> Result<()> {
-        self.stash(&["drop"], index)
+        self.run_git(&["stash", "drop", &stash_ref(index)])
     }
 
     /// Gives stash entry `index` a new message, as lazygit does: dropped, then stored again with
@@ -1390,8 +1390,42 @@ impl Repo {
         self.run_git(&args)
     }
 
-    fn stash(&self, subcommand: &[&str], index: usize) -> Result<()> {
-        self.run_git(&[&["stash"], subcommand, &[&stash_ref(index)]].concat())
+    fn apply_stash(&self, subcommand: &[&str], index: usize) -> Result<()> {
+        let stash = stash_ref(index);
+        let args = [&["stash"], subcommand, &[stash.as_str()]].concat();
+        let output = self.writing(&args).output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // `--quiet` drops git's `CONFLICT` lines along with its trailing `git status`.
+        if output.status.code() == Some(1) {
+            let conflicted = self.conflicted_paths()?;
+            if !conflicted.is_empty() {
+                let mut lines: Vec<String> = conflicted
+                    .into_iter()
+                    .map(|path| format!("CONFLICT: {path}"))
+                    .collect();
+                let said = failure_output(&output);
+                if !said.is_empty() {
+                    lines.push(said.to_str_lossy().into_owned());
+                }
+                bail!("git {} failed: {}", display_args(&args), lines.join("\n"));
+            }
+        }
+        check_output(&args, output)?;
+        Ok(())
+    }
+
+    fn conflicted_paths(&self) -> Result<Vec<String>> {
+        let index = self.repo.open_index()?;
+        let mut paths: Vec<String> = index
+            .entries()
+            .iter()
+            .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+            .map(|entry| entry.path(&index).to_str_lossy().into_owned())
+            .collect();
+        paths.dedup();
+        Ok(paths)
     }
 
     /// Stages every change, untracked files included, unless there are conflicts to resolve.
@@ -1845,14 +1879,21 @@ fn repository_in(directory: &Path) -> Result<[PathBuf; 2]> {
 /// `output`'s stdout, or an error with what git said unless it succeeded.
 fn check_output(args: &[impl AsRef<OsStr>], output: Output) -> Result<Vec<u8>> {
     if !output.status.success() {
-        // Some commands, such as a `stash pop` that conflicts, say why on stdout.
-        let said = match output.stderr.trim() {
-            b"" => output.stdout.trim(),
-            stderr => stderr,
-        };
-        bail!("git {} failed: {}", display_args(args), said.to_str_lossy());
+        bail!(
+            "git {} failed: {}",
+            display_args(args),
+            failure_output(&output).to_str_lossy()
+        );
     }
     Ok(output.stdout)
+}
+
+fn failure_output(output: &Output) -> &[u8] {
+    // Some commands, such as a `stash pop` that conflicts, say why on stdout.
+    match output.stderr.trim() {
+        b"" => output.stdout.trim(),
+        stderr => stderr,
+    }
 }
 
 /// The commands that show a diff, a commit or a log, which need nothing of the repository but
@@ -6003,9 +6044,18 @@ mod tests {
         scratch.commit_all("three")?;
         let error = repo.stash_pop(0).err().map(|error| error.to_string());
         assert!(
+            error.as_deref().is_some_and(|error| {
+                error.contains("CONFLICT: a")
+                    && error.contains("The stash entry is kept in case you need it again.")
+            }),
+            "{error:?}"
+        );
+        scratch.git(&["reset", "-q", "--hard"])?;
+        let error = repo.stash_apply(0).err().map(|error| error.to_string());
+        assert!(
             error
                 .as_deref()
-                .is_some_and(|error| error.contains("CONFLICT")),
+                .is_some_and(|error| error.contains("CONFLICT: a")),
             "{error:?}"
         );
         Ok(())
