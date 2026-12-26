@@ -2827,7 +2827,7 @@ dependencies = [
 [[package]]
 name = "osc1717e"
 version = "0.2.0"
-source = "git+https://github.com/garthdw/osc1717e?tag=v0.2.0#4ae0d09c88a172686bf5806c82b9c5aeba2fc8de"
+source = "git+https://github.com/garthdw/osc1717e?tag=v0.2.1#c26085bfd3a985114106fbaba6ea4fa1bd427a5a"
 
 [[package]]
 name = "page_size"
