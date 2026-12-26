@@ -53,8 +53,6 @@ suite("extension", () => {
   teardown(async () => {
     await executeCommand("workbench.action.closeAllEditors");
     github.reset();
-    // Or the next test may be shown the commit that this one pushed.
-    await executeCommand("poorgit.refresh");
   });
 
   test("does every command that it declares", async () => {
@@ -146,6 +144,10 @@ suite("extension", () => {
     const requests = github.requestsWith("submitPullRequestReview(");
     assert.equal(requests.length, 1);
     assert.match(requests[0] ?? "", /body=Still good/);
+
+    // Or the next test may still be shown the commit.
+    github.reset();
+    await executeCommand("poorgit.refresh");
   });
 
   test("starts poorgit-json again when it stops, but only once by itself", async () => {
