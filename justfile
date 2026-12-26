@@ -58,6 +58,10 @@ docs-keybindings:
 docs-schema:
     UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_config_schema
 
+# Write the VS Code extension's types from the messages of poorgit-json
+protocol-types:
+    UPDATE_DOCS=1 cargo test -p poorgit-json writes_the_types_for_typescript
+
 # Redraw the screenshots in docs/media
 docs-images:
     scripts/screenshots

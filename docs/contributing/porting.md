@@ -43,7 +43,7 @@ To see what the fork adds over lazygit: `git -C "$LAZYGIT" log --oneline --no-me
 
 ## Settings
 
-When you implement a feature, add its settings to `poorgit-config` (its keys to `poorgit-ui`'s `keybindings.rs`) and to [Configuration](../configuration.md), with the names and defaults of lazygit's `pkg/config/user_config.go`. Its doc comment becomes its description in the config schema, so [write the schema again](testing.md#update-the-keybindings-page-and-the-config-schema). Don't add a setting ahead of its feature.
+When you implement a feature, add its settings to `poorgit-config` (its keys to `poorgit-ui`'s `keybindings.rs`) and to [Configuration](../configuration.md), with the names and defaults of lazygit's `pkg/config/user_config.go`. Its doc comment becomes its description in the config schema, so [write the schema again](testing.md#update-what-is-written-from-the-code). Don't add a setting ahead of its feature.
 
 `scripts/lazygit-settings.sh` writes the list of lazygit's settings, which poorgit skips without a notice. `scripts/lazygit-icons.sh` writes its file icons. Run both after you update the fork.
 

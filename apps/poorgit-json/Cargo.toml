@@ -19,3 +19,4 @@ serde_json.workspace = true
 poorgit-git = { workspace = true, features = ["test-support"] }
 pretty_assertions.workspace = true
 tempfile.workspace = true
+ts-rs.workspace = true

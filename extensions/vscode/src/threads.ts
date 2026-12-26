@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import type { Agent, Agents, Comment, CommentTarget, Thread } from "./client";
+import type { Agent, Agents, Comment, CommentTarget, Thread } from "./protocol";
 import type { Diff, Review, Reviews } from "./reviews";
 
 /** The diff in a document, and what was said on its pull request, which changes as that does. */
