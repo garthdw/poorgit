@@ -29,6 +29,7 @@ export class Fixture {
   private readonly requests: string;
   private readonly answers: string;
   private readonly initial: string;
+  private readonly moved: string;
 
   /** The one that `create` made in `directory`, which the tests are told of. */
   constructor(private readonly directory = process.env[DIRECTORY] ?? "") {
@@ -36,6 +37,7 @@ export class Fixture {
     this.requests = path.join(directory, "requests");
     this.answers = path.join(directory, "answers.json");
     this.initial = path.join(directory, "initial.json");
+    this.moved = path.join(directory, "moved.json");
   }
 
   static create(directory: string): Fixture {
@@ -56,7 +58,9 @@ export class Fixture {
     git("remote", "add", "origin", "git@github.com:me/repo.git");
     const base = commit({ count: "one\ntwo\n", main: "count(two)\n" });
     const head = commit({ count: "one\n2\n", main: "count(2)\n" });
+    const newer = commit({ count: "one\nII\n" });
     fs.writeFileSync(fixture.initial, JSON.stringify(answers(base, head)));
+    fs.writeFileSync(fixture.moved, JSON.stringify(answers(base, newer)));
     fixture.reset();
     fs.writeFileSync(fixture.gh, ghScript(fixture.requests, fixture.answers), { mode: 0o755 });
     return fixture;
@@ -71,6 +75,11 @@ export class Fixture {
   reset(): void {
     fs.copyFileSync(this.initial, this.answers);
     fs.writeFileSync(this.requests, "");
+  }
+
+  /** Has the pull request get a commit that changes `count` again. */
+  pushCommit(): void {
+    fs.copyFileSync(this.moved, this.answers);
   }
 
   /** What was asked of `gh` that has `text` in it. */
@@ -152,6 +161,12 @@ function answers(base: string, head: string): Answer[] {
   return [
     { text: "arkFileAsViewed", data: {} },
     { text: "mergePullRequest(", data: {} },
+    { text: "addPullRequestReviewThread(", data: { addPullRequestReviewThread: { thread: { id: "new" } } } },
+    { text: "submitPullRequestReview(", data: {} },
+    {
+      text: "states: PENDING) { nodes { id } }",
+      data: { node: { headRefOid: head, reviews: { nodes: [{ id: "review" }] } } },
+    },
     { text: "entries(first", data: { node: { stack: null, stackEntry: null } } },
     { text: "mergeStateStatus isMergeQueueEnabled", data: { node: merges } },
     { text: "viewerViewedState", data: { node: { files } } },
