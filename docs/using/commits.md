@@ -126,7 +126,7 @@ The list marks generated files, such as lockfiles, with `generated`. poorgit lea
 
 This applies to the files of a commit, a range of commits and a [pull request](pull-requests.md#go-through-its-files). The diff of a single commit in the commits panel, and your uncommitted changes, show everything.
 
-A file is generated if it has the `linguist-generated` attribute, which GitHub reads too, or is a well-known lockfile, such as `Cargo.lock` or `package-lock.json`. Set the attribute in `.gitattributes`:
+A file is generated if it has the `linguist-generated` attribute, which GitHub reads too, or is a well-known lockfile, such as `Cargo.lock`, `package-lock.json` or `go.sum`. Set the attribute in `.gitattributes`:
 
 ```text
 api/generated/** linguist-generated
