@@ -225,7 +225,8 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       return children;
     } catch (error) {
       // VS Code shows no `viewsWelcome` in a view that has a message, so this says what to do too.
-      this.onProblem(parent ? messageOf(error) : `${messageOf(error)}\n\n${LOG_IN}`);
+      // It also drops line breaks from the message.
+      this.onProblem(parent ? messageOf(error) : messageOf(error).replace(/[.\s]*$/, `. ${LOG_IN}`));
       return [];
     }
   }
