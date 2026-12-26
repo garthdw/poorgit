@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import type { Color, Row, Style } from "./client";
+import type { Color, Row, Style } from "./protocol";
 
 const ANSI = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"];
 

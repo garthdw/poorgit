@@ -13,7 +13,7 @@ Both are a prototype for [the VS Code extension](https://github.com/garthdw/poor
 
 ## The protocol
 
-Messages are JSON-RPC 2.0, one on each line. The types are in `apps/poorgit-json/src/protocol.rs`, and `extensions/vscode/src/client.ts` restates them by hand, so change both.
+Messages are JSON-RPC 2.0, one on each line. The types are in `apps/poorgit-json/src/protocol.rs`. The extension's, in `extensions/vscode/src/protocol.ts`, are [written from them](../testing.md#update-what-is-written-from-the-code) with [ts-rs](https://github.com/Aleph-Alpha/ts-rs). A field that isn't always sent needs `ts(optional)`, or `serde(default)` if it is a `bool`, or TypeScript is told that it is always there.
 
 `initialize` comes first, with `protocolVersion`, `repository` and `isDark`. It is the only request. Its answer has `renderers`, the names of the diff renderers, and `canOrderFiles`, whether one of them has a `fileOrderCommand`. It fails if the version isn't the CLI's.
 
