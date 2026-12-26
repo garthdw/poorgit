@@ -155,5 +155,15 @@ jobs:
         with:
           node-version: 24
 
+      # The server that has VS Code can't always be reached, and isn't needed once it is cached.
+      - if: steps.changes.outputs.code
+        id: oldest
+        run: echo "vscode=$(jq -r .engines.vscode extensions/vscode/package.json)" >>"$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.code
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: extensions/vscode/.vscode-test/vscode-*
+          key: vscode-${{ runner.os }}-${{ steps.oldest.outputs.vscode }}
+
       - if: steps.changes.outputs.code
         run: xvfb-run --auto-servernum scripts/check vscode
