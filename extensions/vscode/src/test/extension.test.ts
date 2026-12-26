@@ -3,9 +3,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import * as vscode from "vscode";
 
-import { refuseMerges, requestsWith } from "./fixture";
+import { Fixture } from "./fixture";
 
 const { executeCommand } = vscode.commands;
+const github = new Fixture();
 
 /** Waits until `find` gives something. Mocha stops a test that waits for too long. */
 async function waitFor<T>(find: () => T | undefined | false | Promise<T | undefined | false>): Promise<T> {
@@ -32,7 +33,10 @@ suite("extension", () => {
     await executeCommand("poorgit.pullRequests.focus");
     await waitFor(() => vscode.extensions.getExtension("garthdw.poorgit")?.isActive);
   });
-  teardown(() => executeCommand("workbench.action.closeAllEditors"));
+  teardown(async () => {
+    await executeCommand("workbench.action.closeAllEditors");
+    github.reset();
+  });
 
   test("does every command that it declares", async () => {
     const { contributes } = vscode.extensions.getExtension("garthdw.poorgit")?.packageJSON;
@@ -50,11 +54,11 @@ suite("extension", () => {
     assert.equal(document.languageId, "poorgit-diff");
     await executeCommand("poorgit.toggleViewed");
     await editorWith("+count(2)");
-    await waitFor(() => requestsWith("markFileAsViewed").some((request) => request.includes("=count")));
+    await waitFor(() => github.requestsWith("markFileAsViewed").some((request) => request.includes("=count")));
   });
 
   test("keeps the message of a merge that is refused, and then merges with it", async () => {
-    refuseMerges("Base branch was modified");
+    github.answer({ text: "mergePullRequest(", refusal: "Base branch was modified" });
     await executeCommand("poorgit.showDiff", 7, "count");
     await editorWith("+2");
     const merged = executeCommand("poorgit.merge");
@@ -69,12 +73,12 @@ suite("extension", () => {
     await vscode.window.activeTextEditor?.edit((edit) => edit.insert(new vscode.Position(0, 0), "Mine: "));
 
     await executeCommand("poorgit.sendMessage");
-    assert.equal(requestsWith("mergePullRequest(").length, 1);
+    assert.equal(github.requestsWith("mergePullRequest(").length, 1);
     assert.equal(vscode.window.activeTextEditor?.document, document);
 
-    refuseMerges(undefined);
+    github.answer({ text: "mergePullRequest(", data: {} });
     await executeCommand("poorgit.sendMessage");
-    const [, request] = requestsWith("mergePullRequest(");
+    const [, request] = github.requestsWith("mergePullRequest(");
     assert.match(request ?? "", /Mine: Count with digits \(#7\)/);
     await waitFor(() => vscode.window.activeTextEditor?.document !== document);
   });

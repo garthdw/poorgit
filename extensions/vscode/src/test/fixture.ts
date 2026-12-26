@@ -15,50 +15,83 @@ const ISOLATED = {
 /** Tells the tests where the fixture is. */
 const DIRECTORY = "POORGIT_TEST_DIRECTORY";
 
-/** Makes a repository whose pull request #7 changes `count` and `main`, and a `gh` that knows of it. */
-export function createFixture(directory: string): { repository: string; env: Record<string, string> } {
-  const repository = path.join(directory, "repository");
-  fs.mkdirSync(repository);
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: repository, env: { ...process.env, ...ISOLATED }, encoding: "utf8" }).trim();
-  const commit = (files: Record<string, string>) => {
-    for (const [name, content] of Object.entries(files)) {
-      fs.writeFileSync(path.join(repository, name), content);
-    }
-    git("add", ".");
-    git("commit", "-q", "-m", "change");
-    return git("rev-parse", "HEAD");
-  };
-  git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", "git@github.com:me/repo.git");
-  const base = commit({ count: "one\ntwo\n", main: "count(two)\n" });
-  const head = commit({ count: "one\n2\n", main: "count(2)\n" });
-  const gh = path.join(directory, "gh");
-  fs.writeFileSync(gh, ghScript(directory, answers(base, head)), { mode: 0o755 });
-  return { repository, env: { ...ISOLATED, GH_PATH: gh, XDG_CONFIG_HOME: directory, [DIRECTORY]: directory } };
+/** What `gh` answers a request that has `text` in it. */
+interface Answer {
+  text: string;
+  data?: unknown;
+  /** Why it fails instead. */
+  refusal?: string;
 }
 
-/** What was asked of `gh` that has `text` in it. */
-export function requestsWith(text: string): string[] {
-  const requests: string[] = fs.readFileSync(inFixture("requests"), "utf8").split("\0");
-  return requests.filter((request) => request.includes(text));
-}
+/** A repository whose pull request #7 changes `count` and `main`, and a `gh` that knows of it. */
+export class Fixture {
+  readonly repository: string;
+  private readonly requests: string;
+  private readonly answers: string;
+  private readonly initial: string;
 
-/** Has `gh` refuse to merge for `reason`, or not any more. */
-export function refuseMerges(reason: string | undefined): void {
-  if (reason === undefined) {
-    fs.rmSync(inFixture("refusal"));
-  } else {
-    fs.writeFileSync(inFixture("refusal"), reason);
+  /** The one that `create` made in `directory`, which the tests are told of. */
+  constructor(private readonly directory = process.env[DIRECTORY] ?? "") {
+    this.repository = path.join(directory, "repository");
+    this.requests = path.join(directory, "requests");
+    this.answers = path.join(directory, "answers.json");
+    this.initial = path.join(directory, "initial.json");
+  }
+
+  static create(directory: string): Fixture {
+    const fixture = new Fixture(directory);
+    const { repository } = fixture;
+    fs.mkdirSync(repository);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repository, env: { ...process.env, ...ISOLATED }, encoding: "utf8" }).trim();
+    const commit = (files: Record<string, string>) => {
+      for (const [name, content] of Object.entries(files)) {
+        fs.writeFileSync(path.join(repository, name), content);
+      }
+      git("add", ".");
+      git("commit", "-q", "-m", "change");
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "main");
+    git("remote", "add", "origin", "git@github.com:me/repo.git");
+    const base = commit({ count: "one\ntwo\n", main: "count(two)\n" });
+    const head = commit({ count: "one\n2\n", main: "count(2)\n" });
+    fs.writeFileSync(fixture.initial, JSON.stringify(answers(base, head)));
+    fixture.reset();
+    fs.writeFileSync(fixture.gh, ghScript(fixture.requests, fixture.answers), { mode: 0o755 });
+    return fixture;
+  }
+
+  /** What poorgit runs with. */
+  get env(): Record<string, string> {
+    return { ...ISOLATED, GH_PATH: this.gh, XDG_CONFIG_HOME: this.directory, [DIRECTORY]: this.directory };
+  }
+
+  /** Has `gh` answer as at first, and forgets what it was asked. */
+  reset(): void {
+    fs.copyFileSync(this.initial, this.answers);
+    fs.writeFileSync(this.requests, "");
+  }
+
+  /** What was asked of `gh` that has `text` in it. */
+  requestsWith(text: string): string[] {
+    const requests: string[] = fs.readFileSync(this.requests, "utf8").split("\0");
+    return requests.filter((request) => request.includes(text));
+  }
+
+  /** Has `gh` give `answer` from now on. */
+  answer(answer: Answer): void {
+    const answers: Answer[] = JSON.parse(fs.readFileSync(this.answers, "utf8"));
+    fs.writeFileSync(this.answers, JSON.stringify([answer, ...answers]));
+  }
+
+  private get gh(): string {
+    return path.join(this.directory, "gh");
   }
 }
 
-function inFixture(name: string): string {
-  return path.join(process.env[DIRECTORY] ?? "", name);
-}
-
 /** By text in the query, the first that matches. */
-function answers(base: string, head: string): [string, unknown][] {
+function answers(base: string, head: string): Answer[] {
   const pullRequest = {
     id: "PR",
     number: 7,
@@ -117,34 +150,35 @@ function answers(base: string, head: string): [string, unknown][] {
     reviews: { nodes: [] },
   };
   return [
-    ["arkFileAsViewed", {}],
-    ["mergePullRequest(", {}],
-    ["entries(first", { node: { stack: null, stackEntry: null } }],
-    ["mergeStateStatus isMergeQueueEnabled", { node: merges }],
-    ["viewerViewedState", { node: { files } }],
-    ["PullRequest { headRefOid }", { node: { headRefOid: head } }],
-    ["reviewThreads", { node: threads }],
-    ["pullRequests(", { repository: { defaultBranchRef: { name: "main" }, pullRequests: { nodes: [pullRequest] } } }],
+    { text: "arkFileAsViewed", data: {} },
+    { text: "mergePullRequest(", data: {} },
+    { text: "entries(first", data: { node: { stack: null, stackEntry: null } } },
+    { text: "mergeStateStatus isMergeQueueEnabled", data: { node: merges } },
+    { text: "viewerViewedState", data: { node: { files } } },
+    { text: "PullRequest { headRefOid }", data: { node: { headRefOid: head } } },
+    { text: "reviewThreads", data: { node: threads } },
+    {
+      text: "pullRequests(",
+      data: { repository: { defaultBranchRef: { name: "main" }, pullRequests: { nodes: [pullRequest] } } },
+    },
   ];
 }
 
-function ghScript(directory: string, answers: [string, unknown][]): string {
+function ghScript(requests: string, answers: string): string {
   return `#!/usr/bin/env node
 const fs = require("node:fs");
-const directory = ${JSON.stringify(directory)};
 const asked = process.argv.slice(2).join(" ");
-fs.appendFileSync(directory + "/requests", asked + "\\0");
-const answer = ${JSON.stringify(answers)}.find(([text]) => asked.includes(text));
-if (asked.includes("mergePullRequest(") && fs.existsSync(directory + "/refusal")) {
-  console.error(fs.readFileSync(directory + "/refusal", "utf8"));
-  process.exitCode = 1;
-} else if (asked.startsWith("auth ")) {
+fs.appendFileSync(${JSON.stringify(requests)}, asked + "\\0");
+const answers = JSON.parse(fs.readFileSync(${JSON.stringify(answers)}, "utf8"));
+const refusal = "not expected by the test: " + asked;
+const answer = answers.find(({ text }) => asked.includes(text)) ?? { refusal };
+if (asked.startsWith("auth ")) {
   console.log("token");
-} else if (answer) {
-  console.log(JSON.stringify({ data: answer[1] }));
-} else {
-  console.error("not expected by the test: " + asked);
+} else if (answer.refusal) {
+  console.error(answer.refusal);
   process.exitCode = 1;
+} else {
+  console.log(JSON.stringify({ data: answer.data }));
 }
 `;
 }
