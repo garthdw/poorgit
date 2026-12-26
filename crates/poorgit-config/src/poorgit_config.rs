@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -8,6 +9,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
+use serde_saphyr::path_map::PathKey;
 
 mod app_state;
 mod os;
@@ -673,7 +675,25 @@ pub struct Loaded<K = IgnoredAny> {
     pub config: Config<K>,
     /// Settings neither poorgit nor lazygit has, such as misspellings. lazygit settings poorgit
     /// doesn't implement yet aren't among them, so a config copied from lazygit loads quietly.
-    pub unknown_keys: Vec<String>,
+    pub unknown_keys: Vec<UnknownKey>,
+}
+
+/// A setting in a config file that neither poorgit nor lazygit has.
+#[derive(Debug, PartialEq)]
+pub struct UnknownKey {
+    pub path: String,
+    /// None where the parser can't tell.
+    pub line: Option<u64>,
+}
+
+impl fmt::Display for UnknownKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.path)?;
+        match self.line {
+            Some(line) => write!(formatter, " (line {line})"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// `config.yml` in `config_dir`, or without one in poorgit's directory under `$XDG_CONFIG_HOME` or
@@ -720,24 +740,48 @@ fn is_lazygit_setting(path: &str) -> bool {
     LAZYGIT_SETTINGS.lines().any(|setting| setting == path)
 }
 
+/// Where `path` is in the YAML. Built from its parts, as a key may itself contain a dot.
+fn path_key(path: &serde_ignored::Path<'_>) -> Option<PathKey> {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => Some(PathKey::new()),
+        Path::Seq { parent, index } => Some(path_key(parent)?.join_index(*index)),
+        Path::Map { parent, key } => Some(path_key(parent)?.join_key(key.as_str())),
+        Path::Some { parent } | Path::NewtypeStruct { parent } => path_key(parent),
+        // The variant's name may be a key in the YAML, and isn't given.
+        Path::NewtypeVariant { .. } => None,
+    }
+}
+
 /// Reads `yaml` as [`load`] reads a file.
 pub fn parse<K: DeserializeOwned + Default>(yaml: &str) -> Result<Loaded<K>> {
+    if yaml.trim().is_empty() {
+        return Ok(Loaded::default());
+    }
+    // lazygit reads YAML 1.2, where `n` and `yes` are strings, not booleans.
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
     let mut unknown_keys = Vec::new();
-    let config: Config<K> = if yaml.trim().is_empty() {
-        Config::default()
-    } else {
-        // lazygit reads YAML 1.2, where `n` and `yes` are strings, not booleans.
-        let mut options = serde_saphyr::Options::default();
-        options.strict_booleans = true;
+    let (config, positions) =
         serde_saphyr::with_deserializer_from_str_with_options(yaml, options, |deserializer| {
-            serde_ignored::deserialize(deserializer, |path| {
-                let path = path.to_string();
-                if !is_lazygit_setting(&path) {
-                    unknown_keys.push(path);
-                }
+            deserializer.with_path_map(|deserializer| {
+                serde_ignored::deserialize(deserializer, |path| {
+                    let name = path.to_string();
+                    if !is_lazygit_setting(&name) {
+                        unknown_keys.push((name, path_key(&path)));
+                    }
+                })
             })
-        })?
-    };
+        })?;
+    let unknown_keys = unknown_keys
+        .into_iter()
+        .map(|(path, key)| UnknownKey {
+            path,
+            line: key
+                .and_then(|key| positions.key_locations_exact(&key))
+                .map(|key| key.reference_location.line()),
+        })
+        .collect();
     Ok(Loaded {
         config,
         unknown_keys,
@@ -823,12 +867,20 @@ mod tests {
         super::parse(yaml)
     }
 
+    fn unknown_keys(loaded: &Loaded) -> Vec<String> {
+        loaded
+            .unknown_keys
+            .iter()
+            .map(UnknownKey::to_string)
+            .collect()
+    }
+
     #[test]
     fn reads_branch_color_patterns_in_the_order_written() -> Result<()> {
         let loaded = parse(
             "gui:\n  theme:\n    branchColorPatterns:\n      main: \"#ff5ea0\"\n      \"^feat/\": magenta\n      \"^bug/\": \"#ff6e5e\"\n",
         )?;
-        assert_eq!(loaded.unknown_keys, Vec::<String>::new());
+        assert_eq!(loaded.unknown_keys, []);
         let patterns: Vec<(&str, &str)> = loaded
             .config
             .gui
@@ -883,7 +935,7 @@ mod tests {
         let jump = parse("gui:\n  scrollOffBehavior: jump\n")?.config;
         assert_eq!(jump.gui.scroll_off(), None);
         assert_eq!(config.refresher.refresh_interval, 3);
-        assert_eq!(loaded.unknown_keys, Vec::<String>::new());
+        assert_eq!(loaded.unknown_keys, []);
         Ok(())
     }
 
@@ -904,7 +956,10 @@ mod tests {
         assert_eq!(renderers[0].entity_patch_command, "semdiff patch");
         assert_eq!(renderers[0].consumers_command, "semdiff impact");
         assert_eq!(renderers[0].file_order_command, "semdiff --json");
-        assert_eq!(loaded.unknown_keys, ["git.diffRenderers.2.typo"]);
+        assert_eq!(
+            unknown_keys(&loaded),
+            ["git.diffRenderers.2.typo (line 12)"]
+        );
         Ok(())
     }
 
@@ -922,7 +977,7 @@ mod tests {
             .map(|renderer| renderer.selected_line_bg_blend.percent())
             .collect();
         assert_eq!(blends, [50, 0]);
-        assert_eq!(loaded.unknown_keys, Vec::<String>::new());
+        assert_eq!(loaded.unknown_keys, []);
         assert!(
             parse("git:\n  diffRenderers:\n    - selectedLineBgBlend: 101\n").is_err(),
             "a percentage"
@@ -976,7 +1031,17 @@ mod tests {
              os:\n  edit: vim\nnonsense: true\n",
         )?;
         assert!(!loaded.config.gui.show_file_tree);
-        assert_eq!(loaded.unknown_keys, ["gui.notASetting", "nonsense"]);
+        assert_eq!(
+            unknown_keys(&loaded),
+            ["gui.notASetting (line 4)", "nonsense (line 7)"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_line_of_an_unknown_setting_with_a_dot_in_its_name() -> Result<()> {
+        let loaded = parse("# mine\ngui:\n  not.a.setting:\n    nested: 1\n")?;
+        assert_eq!(unknown_keys(&loaded), ["gui.not.a.setting (line 3)"]);
         Ok(())
     }
 

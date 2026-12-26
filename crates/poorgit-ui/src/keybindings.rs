@@ -1010,7 +1010,7 @@ mod tests {
             config.keybinding.branches.copy_pull_request_url,
             keys(&["Y"])
         );
-        assert_eq!(loaded.unknown_keys, Vec::<String>::new());
+        assert_eq!(loaded.unknown_keys, []);
         Ok(())
     }
 
@@ -1039,7 +1039,10 @@ mod tests {
     #[test]
     fn warns_of_keys_lazygit_does_not_have_either() -> Result<()> {
         let loaded = parse("keybinding:\n  universal:\n    notAKey: x\n")?;
-        assert_eq!(loaded.unknown_keys, ["keybinding.universal.notAKey"]);
+        let unknown_keys: Vec<&str> = (loaded.unknown_keys.iter())
+            .map(|key| key.path.as_str())
+            .collect();
+        assert_eq!(unknown_keys, ["keybinding.universal.notAKey"]);
         Ok(())
     }
 }
