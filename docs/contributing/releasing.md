@@ -23,6 +23,12 @@ A release holds only the terminal app, for macOS and Linux. The desktop app [isn
 3. Approve the workflow's `release` environment when it asks.
 4. When the workflow finishes, run `brew install garthdw/tap/poorgit` and `poorgit --version`.
 
+## If the macOS build can't link
+
+The macOS binary is built on Linux, without Apple's SDK. The linker finds the frameworks that poorgit uses in `.github/macos-frameworks`, which lists their symbols. If a dependency needs another one, the build fails with `undefined symbol` or `unable to find system framework`. Add the symbol to its framework's `.tbd` file, or add a file for the framework.
+
+A build on a Mac doesn't show this, as it uses the SDK that is installed.
+
 ## Try the packaging first
 
 `goreleaser release --snapshot --clean` builds the archives and the formula into `dist/`, and publishes nothing. It needs two things that the workflow makes:

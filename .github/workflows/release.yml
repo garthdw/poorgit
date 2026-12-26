@@ -40,6 +40,9 @@ jobs:
         env:
           # Rust's own minimum. Zig's default is newer and shuts out older Macs.
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Zig has macOS's libSystem but not its frameworks, whose SDK can't be redistributed. These
+          # stubs name the symbols that poorgit uses, for the linker; macOS has the real ones.
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -Lframework=${{ github.workspace }}/.github/macos-frameworks
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
