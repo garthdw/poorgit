@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices'
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ _FSEventStreamCreate, _FSEventStreamInvalidate, _FSEventStreamRelease,
+               _FSEventStreamSetDispatchQueue, _FSEventStreamStart, _FSEventStreamStop ]
+...

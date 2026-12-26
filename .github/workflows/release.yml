@@ -3,9 +3,21 @@ name: release
 on:
   release:
     types: [published]
+  # Builds the binaries without publishing them, as a release that can't be built is already public.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/macos-frameworks/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -40,6 +52,9 @@ jobs:
         env:
           # Rust's own minimum. Zig's default is newer and shuts out older Macs.
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Zig has macOS's libSystem but not its frameworks, whose SDK can't be redistributed. These
+          # stubs name the symbols that poorgit uses, for the linker; macOS has the real ones.
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -Lframework=${{ github.workspace }}/.github/macos-frameworks
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -48,7 +63,10 @@ jobs:
           if-no-files-found: error
 
   goreleaser:
+    if: github.event_name == 'release'
     needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
