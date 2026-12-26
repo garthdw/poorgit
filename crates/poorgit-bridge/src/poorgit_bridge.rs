@@ -30,7 +30,7 @@ use poorgit_git::{
 use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request::{
-    ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState,
+    MergeOffer, ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState,
 };
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -270,7 +270,7 @@ pub enum FailureOf {
     },
     /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
-    /// What can be offered for this pull request, such as `LoadStackLink`.
+    /// What can be offered for this pull request: `LoadStackLink` or `LoadMerges`.
     Offering {
         pull_request: String,
     },
@@ -470,11 +470,18 @@ pub enum BridgeCommand {
     LoadStackLink {
         id: String,
     },
+    /// Finds how a pull request listed can be merged, now or once it is ready, answered as
+    /// `LoadStackLink` is.
+    LoadMerges {
+        id: String,
+    },
     /// Makes one of the changes that `ChangesOffered` gave with this ID, by its index there,
     /// answered by `ReviewChanged`.
     MakeChange {
         offered: u32,
         index: u32,
+        /// What the user made of `Question::message`.
+        message: Option<String>,
     },
     FindAgents,
     /// Gives a comment on the diff in `slot` to the agent that `AgentsFound` listed by this id.
@@ -640,6 +647,13 @@ impl BridgeEvent {
             message,
         }
     }
+
+    fn cant_offer(pull_request: String, message: String) -> Self {
+        Self::Failed {
+            of: Some(FailureOf::Offering { pull_request }),
+            message,
+        }
+    }
 }
 
 struct BridgeState {
@@ -785,15 +799,53 @@ impl BridgeState {
         event
     }
 
-    fn make_change(&self, offered: u32, index: u32) -> Result<Command, String> {
+    /// Offers how to merge `pull_request`, or says why it can't be merged.
+    fn offer_merges(
+        &mut self,
+        pull_request: Reviewable,
+        merges: Result<MergeOffer, String>,
+    ) -> Answer {
+        let mut has_moved = false;
+        let (title, offers) = match merges {
+            Ok(MergeOffer::Ways(merges)) => {
+                let listed = &self.pull_requests;
+                let first = merges.first();
+                has_moved = first.is_some_and(|it| merging::has_moved(listed, &pull_request, it));
+                let title = first.map(|it| merging::merges_title(listed, &pull_request, it));
+                let offers = offers::merges(listed, &pull_request, merges);
+                (title.unwrap_or_default(), offers)
+            }
+            Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
+                let offer = offers::turning_off(auto_merge);
+                (offer.0.label.clone(), vec![offer])
+            }
+            Err(message) => return BridgeEvent::cant_offer(pull_request.id, message).into(),
+        };
+        let reload = has_moved.then_some(Command::Review(ReviewCommand::LoadReviews));
+        Answer::new([self.offer(pull_request, title, offers)], reload)
+    }
+
+    fn make_change(
+        &self,
+        offered: u32,
+        index: u32,
+        message: Option<String>,
+    ) -> Result<Command, String> {
         let offered = self.offered.get(offered as usize);
         let (pull_request, change) = offered
             .and_then(|it| Some((&it.pull_request, it.changes.get(index as usize)?)))
             .ok_or("That wasn't offered")?;
+        let mut change = change.clone();
+        if let (ReviewChange::Merge(merge), Some(text)) = (&mut change, message) {
+            if text.trim().is_empty() {
+                return Err("The commit needs a message".into());
+            }
+            merge.message = Some(merging::written_message(text.trim()));
+        }
         Ok(Command::Review(ReviewCommand::Submit(Box::new(
             ReviewRequest {
                 pull_request: pull_request.clone(),
-                change: change.clone(),
+                change,
             },
         ))))
     }
@@ -1659,8 +1711,19 @@ impl Bridge {
                         pull_request,
                     ))));
             }
-            BridgeCommand::MakeChange { offered, index } => {
-                let change = lock(&self.state).make_change(offered, index)?;
+            BridgeCommand::LoadMerges { id } => {
+                let pull_request = lock(&self.state).listed(&id)?.clone();
+                self.session
+                    .send(Command::Review(ReviewCommand::LoadMerges(Box::new(
+                        pull_request,
+                    ))));
+            }
+            BridgeCommand::MakeChange {
+                offered,
+                index,
+                message,
+            } => {
+                let change = lock(&self.state).make_change(offered, index, message)?;
                 self.session.send(change);
             }
             BridgeCommand::FindAgents => {
@@ -1833,9 +1896,11 @@ fn waited_for(command: &BridgeCommand) -> Option<FailureOf> {
         BridgeCommand::ShowChangesSince { .. }
         | BridgeCommand::MarkViewed { .. }
         | BridgeCommand::FindNextToView { .. } => Some(FailureOf::Viewing),
-        BridgeCommand::LoadStackLink { id } => Some(FailureOf::Offering {
-            pull_request: id.clone(),
-        }),
+        BridgeCommand::LoadStackLink { id } | BridgeCommand::LoadMerges { id } => {
+            Some(FailureOf::Offering {
+                pull_request: id.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -2051,6 +2116,18 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         Event::Review(ReviewEvent::Reviewed { request, result }) => {
             let done = result.is_ok().then(|| merging::done(&request));
             let has_changed = done.is_some();
+            if let ReviewChange::Merge(merge) = &request.change
+                && has_changed
+                && merge.is_immediate()
+            {
+                let merged = merge.numbers(&request.pull_request);
+                let state = &mut *guard;
+                (state.rechecks).await_retargeting(
+                    &state.pull_requests,
+                    &request.pull_request,
+                    &merged,
+                );
+            }
             guard.review_changed(request.pull_request.id, done, result.err(), has_changed)
         }
         Event::Review(ReviewEvent::StackLinkLoaded { pull_request, link }) => match link {
@@ -2061,14 +2138,12 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                     .offer(*pull_request, title, vec![(offer, change)])
                     .into()
             }
-            Err(message) => BridgeEvent::Failed {
-                of: Some(FailureOf::Offering {
-                    pull_request: pull_request.id,
-                }),
-                message,
-            }
-            .into(),
+            Err(message) => BridgeEvent::cant_offer(pull_request.id, message).into(),
         },
+        Event::Review(ReviewEvent::MergesLoaded {
+            pull_request,
+            merges,
+        }) => guard.offer_merges(*pull_request, merges),
         Event::Agent(AgentEvent::AgentsFound(found)) => {
             let agents = project_agents(&found);
             guard.agents = found;

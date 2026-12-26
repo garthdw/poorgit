@@ -89,9 +89,14 @@ pub enum Command {
     LoadStackLink {
         id: String,
     },
+    LoadMerges {
+        id: String,
+    },
     MakeChange {
         offered: u32,
         index: u32,
+        /// What the user made of `Question::message`.
+        message: Option<String>,
     },
 }
 
@@ -158,7 +163,16 @@ impl From<Command> for BridgeCommand {
                 after: after.map(Into::into),
             },
             Command::LoadStackLink { id } => Self::LoadStackLink { id },
-            Command::MakeChange { offered, index } => Self::MakeChange { offered, index },
+            Command::LoadMerges { id } => Self::LoadMerges { id },
+            Command::MakeChange {
+                offered,
+                index,
+                message,
+            } => Self::MakeChange {
+                offered,
+                index,
+                message,
+            },
         }
     }
 }
@@ -431,7 +445,8 @@ impl Event {
 #[derive(Debug, Serialize)]
 pub struct Offer {
     pub label: String,
-    pub question: Question,
+    /// What to ask before making it, or `None` where having chosen it says enough.
+    pub question: Option<Question>,
 }
 
 /// What to ask the user before making a change.
@@ -441,18 +456,20 @@ pub struct Question {
     pub detail: String,
     /// What the button that makes it says, in lower case.
     pub verb: String,
+    /// The message to start from of the commit that it makes, for the user to edit first.
+    pub message: Option<String>,
 }
 
 impl From<poorgit_bridge::Offer> for Offer {
     fn from(offer: poorgit_bridge::Offer) -> Self {
-        let question = offer.question;
         Self {
             label: offer.label,
-            question: Question {
+            question: offer.question.map(|question| Question {
                 title: question.title,
                 detail: question.detail,
                 verb: question.verb,
-            },
+                message: question.message,
+            }),
         }
     }
 }
@@ -502,7 +519,7 @@ pub enum FailureOf {
     },
     /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
-    /// What can be offered for this pull request, such as `LoadStackLink`.
+    /// What can be offered for this pull request: `LoadStackLink` or `LoadMerges`.
     #[serde(rename_all = "camelCase")]
     Offering {
         pull_request: String,

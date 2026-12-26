@@ -7,7 +7,7 @@ weight: 165
 
 # The JSON CLI and the VS Code extension
 
-Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They can put pull requests in a stack. They have no way to comment, review or merge yet.
+Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They can merge pull requests and put them in a stack. They have no way to comment or review yet.
 
 `apps/poorgit-json` is a process for each open repository. It takes the commands of [the bridge](desktop-app.md#the-bridge) over stdin, and sends its events over stdout. It keeps no state of its own. It stops when stdin closes, once [the marks on viewed files](pull-requests.md#a-pull-requests-files) that it holds back are sent. Logs go to stderr.
 
@@ -32,7 +32,7 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `showChangesSince` a commit, or all changes | `pullRequestReady` and `commitFilesLoaded` again, for only those changes |
 | `markViewed` | `commitFilesLoaded` with the mark, `viewedMarksChanged` as it is sent and once it is, and with `goesOn`, `nextToView` |
 | `findNextToView` | `nextToView`, with no path once the user has viewed every file |
-| `loadStackLink` | `changesOffered`, worded for the user to confirm |
+| `loadStackLink`, `loadMerges` | `changesOffered`, worded for the user to choose from and confirm |
 | `makeChange`, by its place in what `changesOffered` gave | `reviewChanged`, then `pullRequestsLoaded` |
 
 - `failed` says what couldn't be loaded or done: a pull request, a diff, what to offer for a pull request, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
@@ -53,7 +53,9 @@ The list has the pull requests in the TUI's order, with the same marks for those
 
 A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
 
-**Stack with Those It Builds On...**, in a pull request's menu or the command palette, does as `s` in the TUI. The core words the question and says what was done, so neither is in TypeScript.
+**Stack with Those It Builds On...**, in a pull request's menu or the command palette, does as `s` in the TUI. **Merge...**, there or `m` in a diff, does as `m` in the TUI, for a stack and for auto-merge too. The core words the questions and says what was done, so neither is in TypeScript.
+
+VS Code has no box for text of several lines, so `messages.ts` opens the message of a merge commit in an editor. A line above the text says what is done with it, and that line, the check mark in the title or `<cmd+enter>` does it. The editor closes once that succeeds, and otherwise stays open with the text.
 
 The clock beside **Files**, or `W` in a diff, chooses which changes to show, as in the TUI. A refresh loads new commits, and keeps that choice.
 

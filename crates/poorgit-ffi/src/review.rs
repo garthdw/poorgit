@@ -77,7 +77,7 @@ pub type FfiOffer = poorgit_bridge::Offer;
 #[uniffi::remote(Record)]
 pub struct FfiOffer {
     pub label: String,
-    pub question: FfiQuestion,
+    pub question: Option<FfiQuestion>,
 }
 
 pub type FfiQuestion = poorgit_bridge::Question;
@@ -87,6 +87,7 @@ pub struct FfiQuestion {
     pub title: String,
     pub detail: String,
     pub verb: String,
+    pub message: Option<String>,
 }
 
 pub type FfiChangesChoice = poorgit_bridge::ChangesChoice;

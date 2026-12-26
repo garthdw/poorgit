@@ -32,7 +32,9 @@ export type Command =
   /** Asks how to put a pull request in a stack with those that it builds on. */
   | { method: "loadStackLink"; params: { id: string } }
   /** Makes the change at `index` of the `offers` that `changesOffered` gave as `offered`. */
-  | { method: "makeChange"; params: { offered: number; index: number } };
+  | { method: "makeChange"; params: { offered: number; index: number; message: string | null } }
+  /** Asks how a pull request can be merged, now or once it is ready. */
+  | { method: "loadMerges"; params: { id: string } };
 
 export type Event =
   | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
@@ -65,7 +67,7 @@ export type FailureOf =
   | { kind: "diff"; id: number }
   /** `showChangesSince`, `markViewed` or `findNextToView`. */
   | { kind: "viewing" }
-  /** `loadStackLink`. */
+  /** `loadStackLink` or `loadMerges`. */
   | { kind: "offering"; pullRequest: string };
 
 /** What can be done with a pull request, for the user to choose from. */
@@ -77,7 +79,18 @@ export interface Offered {
 
 export interface Offer {
   label: string;
-  question: { title: string; detail: string; verb: string };
+  /** Null where having chosen it says enough. */
+  question: Question | null;
+}
+
+export interface Question {
+  title: string;
+  /** Of several lines. */
+  detail: string;
+  /** What the button that does it says, in lower case. */
+  verb: string;
+  /** The commit's message for the user to edit first, or null if it makes none. */
+  message: string | null;
 }
 
 /** To give back as it came: one that isn't UTF-8 is its bytes. `displayPath` is for the user. */
