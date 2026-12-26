@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 #[cfg(feature = "agents")]
@@ -95,6 +95,8 @@ struct Shared {
     queued_refresh: Mutex<Option<Locks>>,
     /// Told after each refresh.
     refreshed: Notify,
+    /// Told whenever work that quitting waits for may have changed.
+    settling: Settling,
     /// Never locked while waiting for `repo`, which is held across commands.
     workflow: Mutex<Workflow>,
     /// The session's, weak for dropping it to drop the senders of answers that will never come.
@@ -184,6 +186,7 @@ impl Session {
             limit_commits: AtomicBool::new(true),
             queued_refresh: Mutex::default(),
             refreshed: Notify::new(),
+            settling: Settling::default(),
             workflow: Mutex::default(),
             credential_answer: Arc::downgrade(&credential_answer),
             terminal_answer: Arc::downgrade(&terminal_answer),
@@ -240,6 +243,53 @@ impl Session {
     #[cfg(feature = "reviews")]
     pub fn finish_viewed_marks(&self) {
         self.shared.viewed_marks.finish();
+    }
+
+    /// Stops background timers, hurries marks on viewed files, and waits until running changes
+    /// and viewed marks settle, calling `on_update` whenever the remaining items change.
+    pub fn finish(&self, mut on_update: impl FnMut(&[String])) {
+        self.stop_background();
+        let mut shown = Vec::new();
+        #[cfg(feature = "reviews")]
+        let mut viewed_deadline = None;
+        loop {
+            let seen = self.shared.settling.generation();
+            #[cfg(feature = "reviews")]
+            let (items, timeout) = {
+                let mut items = self.shared.running_names();
+                let timeout = if self.shared.viewed_marks.is_sending() {
+                    let now = std::time::Instant::now();
+                    let deadline =
+                        *viewed_deadline.get_or_insert_with(|| now + viewed_marks::FINISH_TIMEOUT);
+                    (now < deadline).then(|| {
+                        items.push("saving viewed files".into());
+                        deadline.saturating_duration_since(now)
+                    })
+                } else {
+                    None
+                };
+                (items, timeout)
+            };
+            #[cfg(not(feature = "reviews"))]
+            let (items, timeout) = (self.shared.running_names(), None);
+            if items.is_empty() {
+                break;
+            }
+            if items != shown {
+                on_update(&items);
+                shown = items;
+            }
+            self.shared.settling.wait_since(seen, timeout);
+        }
+    }
+
+    /// Stops background timers and hurries marks on viewed files.
+    fn stop_background(&self) {
+        for timer in &self.timers {
+            timer.abort();
+        }
+        #[cfg(feature = "reviews")]
+        self.shared.viewed_marks.hurry();
     }
 
     pub fn send(&self, command: Command) {
@@ -692,11 +742,7 @@ fn has_hook(repo: &Repo, event: &str) -> bool {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        for timer in &self.timers {
-            timer.abort();
-        }
-        #[cfg(feature = "reviews")]
-        self.shared.viewed_marks.hurry();
+        self.stop_background();
     }
 }
 
@@ -750,6 +796,7 @@ impl Shared {
                     result,
                 }));
             }
+            shared.settling.notify();
         });
     }
 
@@ -854,6 +901,16 @@ impl Shared {
         }
     }
 
+    /// The names of the changes running now.
+    fn running_names(&self) -> Vec<String> {
+        lock(&self.changes)
+            .unfinished()
+            .running
+            .into_iter()
+            .map(|sent| sent.change.name())
+            .collect()
+    }
+
     /// Does `update` to the queue, and tells the frontend if other changes run or wait after it.
     fn update_queue<T>(&self, update: impl FnOnce(&mut Queue) -> T) -> T {
         let mut queue = lock(&self.changes);
@@ -862,6 +919,7 @@ impl Shared {
         let unfinished = queue.unfinished();
         if unfinished != before {
             (self.on_event)(Event::QueueChanged(unfinished));
+            self.settling.notify();
         }
         updated
     }
@@ -1294,6 +1352,47 @@ impl Shared {
                 shared.refresh_now();
             }
         });
+    }
+}
+
+#[derive(Default)]
+struct Settling {
+    /// Incremented whenever work that quitting waits for may have changed.
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Settling {
+    fn notify(&self) {
+        *lock(&self.generation) += 1;
+        self.changed.notify_all();
+    }
+
+    fn generation(&self) -> u64 {
+        *lock(&self.generation)
+    }
+
+    fn wait_since(&self, seen: u64, timeout: Option<Duration>) {
+        let generation = lock(&self.generation);
+        if *generation != seen {
+            return;
+        }
+        match timeout {
+            Some(timeout) => {
+                drop(
+                    self.changed
+                        .wait_timeout_while(generation, timeout, |current| *current == seen)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
+            None => {
+                drop(
+                    self.changed
+                        .wait_while(generation, |current| *current == seen)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
+        }
     }
 }
 
