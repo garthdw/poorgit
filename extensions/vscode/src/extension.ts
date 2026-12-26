@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
 import { type Diff, Reviews } from "./reviews";
 
@@ -14,6 +14,17 @@ const FILE_ORDER = "poorgit.fileOrder";
 
 /** `poorgit-json` restarts by itself no sooner than this, as what stopped it may stop it again. */
 const RESTART_AGAIN_MS = 60_000;
+
+const LOG_IN =
+  "Pull requests are listed with the GitHub CLI. If you haven't, install it from cli.github.com and log in with `gh auth login`, then refresh.";
+
+const CREDENTIALS: Record<CredentialKind, string> = {
+  username: "Username, to fetch the pull request",
+  password: "Password, to fetch the pull request",
+  passphrase: "Passphrase of the SSH key, to fetch the pull request",
+  pin: "PIN of the SSH key, to fetch the pull request",
+  token: "Two-factor token, to fetch the pull request",
+};
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
@@ -37,6 +48,10 @@ export function activate(context: vscode.ExtensionContext): void {
   tree.onProblem = (problem) => {
     view.message = problem;
   };
+  reviews.askForRemote = async (remotes) =>
+    vscode.window.showQuickPick(remotes, { title: "Which remote do pull requests go into?", ignoreFocusOut: true });
+  reviews.askForCredential = async (credential, isSecret) =>
+    vscode.window.showInputBox({ title: CREDENTIALS[credential], password: isSecret, ignoreFocusOut: true });
   let canOrder = false;
   const showOrder = () => {
     const order = canOrder ? (reviews.byDependency ? "dependency" : "path") : undefined;
@@ -204,7 +219,9 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       this.onProblem(parent || children.length > 0 ? undefined : "There are no open pull requests.");
       return children;
     } catch (error) {
-      this.onProblem(String(error));
+      // VS Code shows no `viewsWelcome` in a view that has a message, so this says what to do too.
+      // It also drops line breaks from the message.
+      this.onProblem(parent ? messageOf(error) : messageOf(error).replace(/[.\s]*$/, `. ${LOG_IN}`));
       return [];
     }
   }

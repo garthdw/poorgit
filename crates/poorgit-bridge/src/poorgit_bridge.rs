@@ -23,8 +23,8 @@ use poorgit_core::{
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
-    CommitChanges, DiffSide, File, Head, LineCounts, Operation, Repo, UpstreamStatus, short_hash,
-    short_ref_name,
+    CommitChanges, Credential, DiffSide, File, Head, LineCounts, Operation, Repo, UpstreamStatus,
+    short_hash, short_ref_name,
 };
 use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
@@ -398,9 +398,14 @@ pub enum BridgeCommand {
     },
     /// Lists the open pull requests, once a refresh has read the remotes.
     LoadPullRequests,
-    /// Chooses the remote that pull requests go into, of those `BaseRemoteNeeded` gave.
+    /// Chooses the remote that pull requests go into, of those `BaseRemoteNeeded` gave, and lists
+    /// them.
     SetBaseRemote {
         name: String,
+    },
+    /// Answers the latest `CredentialRequested`, or with nothing has git fail.
+    AnswerCredential {
+        answer: String,
     },
     /// Opens a pull request listed, loading its files, threads and viewed marks, or loads them again
     /// if it is open. Its files come as a commit's, from the merge base to its head.
@@ -536,6 +541,10 @@ pub enum BridgeEvent {
     BaseRemoteNeeded {
         remotes: Vec<String>,
     },
+    /// Git waits for the user to say this, for `AnswerCredential`.
+    CredentialRequested {
+        credential: Credential,
+    },
     /// The commits a pull request's diff is between, once both are fetched, and again for each
     /// `ShowChangesSince`. Its files come after it.
     PullRequestReady {
@@ -603,6 +612,7 @@ struct BridgeState {
     working_tree: WorkingTreeFiles,
     commit_layout: CommitLayout,
     can_order_files: bool,
+    asks_for_credentials: bool,
     /// What the frontend has opened and not closed. Commands run at once and can answer late, so an
     /// answer for any other is dropped.
     open: BTreeMap<ChangesOf, OpenChanges>,
@@ -636,6 +646,7 @@ impl BridgeState {
             working_tree: WorkingTreeFiles::new(tree_options()),
             commit_layout: CommitLayout::default(),
             can_order_files,
+            asks_for_credentials: false,
             open: BTreeMap::new(),
             diffs: BTreeMap::new(),
             forges,
@@ -1133,6 +1144,8 @@ pub struct Options {
     /// Whether to refresh and fetch by itself, as the user's config says, for a frontend that
     /// shows the state of the repository.
     pub follows_repository: bool,
+    /// Whether to ask with `CredentialRequested` what git asks for. Git fails without an answer.
+    pub asks_for_credentials: bool,
 }
 
 /// A repository open for a frontend, which sends it commands and is told of events.
@@ -1209,6 +1222,7 @@ impl Bridge {
             sequence_editor,
             is_dark,
             follows_repository,
+            asks_for_credentials,
         }: Options,
         listener: impl Fn(BridgeEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
@@ -1239,10 +1253,9 @@ impl Bridge {
 
         let can_order_files = settings.git.file_orderer().is_some();
         let listener: Listener = Arc::new(listener);
-        let state = Arc::new(Mutex::new(BridgeState::new(
-            settings.forges.clone(),
-            can_order_files,
-        )));
+        let mut state = BridgeState::new(settings.forges.clone(), can_order_files);
+        state.asks_for_credentials = asks_for_credentials;
+        let state = Arc::new(Mutex::new(state));
         let diff_settings = DiffSettings::from(&settings.git);
         let renderers = settings.git.diff_renderers.iter();
         let renderers = renderers
@@ -1401,6 +1414,9 @@ impl Bridge {
             BridgeCommand::LoadPullRequests => self
                 .session
                 .send(Command::Review(ReviewCommand::LoadReviews)),
+            BridgeCommand::AnswerCredential { answer } => {
+                self.session.send(Command::AnswerCredential(answer));
+            }
             BridgeCommand::SetBaseRemote { name } => self
                 .session
                 .send(Command::Change(Change::SetGithubBaseRemote(name))),
@@ -1701,6 +1717,9 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
     }
     let mut guard = lock(state);
     match event {
+        Event::CredentialRequested(credential) if guard.asks_for_credentials => {
+            BridgeEvent::CredentialRequested { credential }.into()
+        }
         // There is nothing to ask the user with, and git waits for an answer. It fails without.
         Event::CredentialRequested(_) => Command::AnswerCredential(String::new()).into(),
         Event::TerminalRequested(_) => Command::TerminalFinished(Err(NO_TERMINAL.into())).into(),
@@ -1882,9 +1901,11 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             failure: result.err(),
         }
         .into(),
-        Event::GithubBaseRemoteSet(Err(message)) => {
-            BridgeEvent::Failed { of: None, message }.into()
+        Event::GithubBaseRemoteSet(Err(problem)) => BridgeEvent::PullRequestsLoaded {
+            pull_requests: Vec::new(),
+            problem: Some(problem),
         }
+        .into(),
         Event::Refreshed(Ok(snapshot)) => guard.refreshed(*snapshot),
         event => {
             drop(guard);
@@ -2378,6 +2399,7 @@ mod tests {
             sequence_editor,
             is_dark: true,
             follows_repository: true,
+            asks_for_credentials: true,
         };
         let session = Bridge::open_with(config, dir, options, move |event| {
             if lock(&sender).send(event).is_err() {
@@ -2908,6 +2930,37 @@ mod tests {
         let names: Vec<_> = files.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["b", "a"]);
         Ok(())
+    }
+
+    #[test]
+    fn answers_a_remote_that_cant_be_chosen_as_a_list_that_cant_be_loaded() {
+        let answer = answer_event(
+            Event::GithubBaseRemoteSet(Err("read-only".into())),
+            &state(),
+        );
+        assert!(matches!(
+            &answer.events[..],
+            [BridgeEvent::PullRequestsLoaded { problem: Some(problem), .. }] if problem == "read-only"
+        ));
+    }
+
+    #[test]
+    fn asks_for_credentials_only_where_the_frontend_can() {
+        let state = state();
+        let requested = || Event::CredentialRequested(Credential::Password);
+        assert!(matches!(
+            &answer_event(requested(), &state).commands[..],
+            [Command::AnswerCredential(answer)] if answer.is_empty()
+        ));
+        lock(&state).asks_for_credentials = true;
+        let answer = answer_event(requested(), &state);
+        assert!(answer.commands.is_empty());
+        assert!(matches!(
+            answer.events[..],
+            [BridgeEvent::CredentialRequested {
+                credential: Credential::Password
+            }]
+        ));
     }
 
     #[test]

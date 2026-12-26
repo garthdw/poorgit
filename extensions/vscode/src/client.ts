@@ -14,6 +14,10 @@ const STOP_WAIT_MS = 15_000;
 /** What to ask for once it is initialized. `Event`s tell of what comes of it. */
 export type Command =
   | { method: "loadPullRequests" }
+  /** One of `baseRemoteNeeded`, whose pull requests are then listed. */
+  | { method: "setBaseRemote"; params: { name: string } }
+  /** Nothing has git fail. */
+  | { method: "answerCredential"; params: { answer: string } }
   | { method: "openPullRequest"; params: { id: string } }
   | { method: "loadPullRequestLineCounts"; params: { id: string } }
   | { method: "layOutCommitFiles"; params: { layout: "flat" | "ordered" } }
@@ -29,6 +33,7 @@ export type Command =
 export type Event =
   | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
   | { method: "baseRemoteNeeded"; params: { remotes: string[] } }
+  | { method: "credentialRequested"; params: { credential: CredentialKind; isSecret: boolean } }
   | { method: "pullRequestReady"; params: { id: string } & Commits }
   | { method: "commitFilesLoaded"; params: { of: ChangesOf } & ChangedFiles }
   | { method: "threadsLoaded"; params: { pullRequest: string } & Conversation }
@@ -39,6 +44,9 @@ export type Event =
   | { method: "nextToView"; params: { pullRequest: string; path: string | null } }
   | { method: "renderNotice"; params: { message: string } }
   | { method: "failed"; params: { of: FailureOf | null; message: string } };
+
+/** What git, or ssh under it, waits for. */
+export type CredentialKind = "username" | "password" | "passphrase" | "pin" | "token";
 
 export type ChangesOf =
   | { kind: "commit"; hash: string }

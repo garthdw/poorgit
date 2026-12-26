@@ -494,6 +494,65 @@ fn shows_only_the_changes_since_a_commit() -> Result<()> {
 }
 
 #[test]
+fn asks_which_remote_pull_requests_go_into() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    let other = ["remote", "add", "other", "git@github.com:other/repo.git"];
+    git(&repository, &other)?;
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    server.notify("loadPullRequests", Value::Null)?;
+    assert_eq!(
+        server.receive()?["params"],
+        json!({ "remotes": ["origin", "other"] })
+    );
+    server.notify("setBaseRemote", json!({ "name": "origin" }))?;
+    let loaded = server.event("pullRequestsLoaded")?;
+    assert_eq!(loaded["pullRequests"][0]["id"], "PR");
+    Ok(())
+}
+
+#[test]
+fn asks_for_the_credentials_that_a_fetch_needs() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    let head = git(&repository, &["rev-parse", "HEAD"])?;
+    let gh = std::fs::read_to_string(dir.path().join("gh"))?;
+    let missing = "1".repeat(40);
+    write_executable(&dir.path().join("gh"), &gh.replace(head.trim(), &missing))?;
+    let (ssh, answered) = (dir.path().join("ssh"), dir.path().join("answered"));
+    let script = format!(
+        "#!/bin/sh
+printf \"Password for 'https://me@github.com': \" >/dev/tty
+read -r answer </dev/tty
+echo \"$answer\" >'{}'
+exit 1",
+        answered.display()
+    );
+    write_executable(&ssh, &script)?;
+    let ssh = ssh.to_str().context("not UTF-8")?;
+    git(&repository, &["config", "core.sshCommand", ssh])?;
+
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    server.notify("loadPullRequests", Value::Null)?;
+    server.event("pullRequestsLoaded")?;
+    server.notify("openPullRequest", json!({ "id": "PR" }))?;
+    assert_eq!(
+        server.event("credentialRequested")?,
+        json!({ "credential": "password", "isSecret": true })
+    );
+    server.notify("answerCredential", json!({ "answer": "secret" }))?;
+    let failed = server.event("commitFilesLoaded").err().context("fetched")?;
+    assert!(
+        failed.to_string().contains(r#""kind":"pullRequest""#),
+        "{failed}"
+    );
+    assert_eq!(std::fs::read_to_string(answered)?, "secret\n");
+    Ok(())
+}
+
+#[test]
 fn stops_when_the_frontend_goes() -> Result<()> {
     let dir = reviewed()?;
     let mut server = Server::start(dir.path())?;

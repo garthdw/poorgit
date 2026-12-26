@@ -22,6 +22,8 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | Command | Events that tell of it |
 | --- | --- |
 | `loadPullRequests` | `pullRequestsLoaded`, or `baseRemoteNeeded` if it isn't known which remote they go into |
+| `setBaseRemote`, one of those that `baseRemoteNeeded` gave | `pullRequestsLoaded` |
+| `answerCredential`, once `credentialRequested` asks | None |
 | `openPullRequest` | `pullRequestReady` with the commits its diff is between, `commitFilesLoaded` and `threadsLoaded`, in any order |
 | `loadPullRequestLineCounts`, after `pullRequestReady` | `commitFilesLoaded` again, with how many lines each file adds and deletes |
 | `layOutCommitFiles`, `flat` or `ordered` | `commitFilesLoaded` for each pull request open, and again once a renderer gave the order |
@@ -37,7 +39,7 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 - A whole diff is in the order that the files are laid out in. If that order takes long, it goes by path, and `diffOrderReady` says when to ask for it again.
 - A path that isn't UTF-8 is an array of its bytes. Send `path` back as it came, and show `displayPath`.
 - A JSON string can have U+2028 in it, so split stdout at `\n` only. Node's `readline` splits there too.
-- Git can't ask for a credential, so a fetch that needs one fails.
+- `credentialRequested` comes when a fetch needs a password or the like. Git waits for `answerCredential`, and fails if the answer is empty.
 - The CLI doesn't refresh or fetch by itself, as nothing shows the state of the repository yet.
 
 ## The extension
@@ -47,6 +49,8 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
 
 The clock beside **Files**, or `W` in a diff, chooses which changes to show, as in the TUI. A refresh loads new commits, and keeps that choice.
+
+The extension asks which remote pull requests go into where that isn't clear, and for the credentials that a fetch needs. Without `gh`, or logged out, the list says how to log in.
 
 It serves the first folder of a workspace, and does nothing in one that isn't trusted, as a repository's configuration can run commands. An extension can't tell how wide an editor is, so `poorgit.diffColumns` sets how wide diffs are laid out.
 
