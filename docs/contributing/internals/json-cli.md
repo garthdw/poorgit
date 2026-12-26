@@ -7,7 +7,7 @@ weight: 165
 
 # The JSON CLI and the VS Code extension
 
-Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They have no way to comment, review or merge yet.
+Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They can put pull requests in a stack. They have no way to comment, review or merge yet.
 
 `apps/poorgit-json` is a process for each open repository. It takes the commands of [the bridge](desktop-app.md#the-bridge) over stdin, and sends its events over stdout. It keeps no state of its own. It stops when stdin closes, once [the marks on viewed files](pull-requests.md#a-pull-requests-files) that it holds back are sent. Logs go to stderr.
 
@@ -32,8 +32,10 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `showChangesSince` a commit, or all changes | `pullRequestReady` and `commitFilesLoaded` again, for only those changes |
 | `markViewed` | `commitFilesLoaded` with the mark, `viewedMarksChanged` as it is sent and once it is, and with `goesOn`, `nextToView` |
 | `findNextToView` | `nextToView`, with no path once the user has viewed every file |
+| `loadStackLink` | `changesOffered`, worded for the user to confirm |
+| `makeChange`, by its place in what `changesOffered` gave | `reviewChanged`, then `pullRequestsLoaded` |
 
-- `failed` says what couldn't be loaded or done: a pull request, a diff, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
+- `failed` says what couldn't be loaded or done: a pull request, a diff, what to offer for a pull request, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
 - `pullRequestReady` has the `choices` that `showChangesSince` takes: all changes, those since the user's last review, and those of the last commits. If it can't be found [where the ones chosen start](pull-requests.md#changes-since), `failed` says why and all changes are shown.
 - `pullRequestsLoaded` comes again by itself, a few times at most, while GitHub hasn't said which pull requests conflict. If the commits of one that is open changed, all that `openPullRequest` tells of comes again too.
 - A row of a diff has `path` where it isn't of the same file as the row before it in the message.
@@ -50,6 +52,8 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 The list has the pull requests in the TUI's order, with the same marks for those in a [stack](../../using/pull-requests.md#find-it) and those based on another's branch. The core places them. It marks each pull request with the state of its checks, and says if it conflicts, or if auto-merge is on. The description names the files that conflict, and the list of files marks them. All of it follows what the CLI finds out later, and a diff that is open is read again once its pull request has new commits.
 
 A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the TUI, and so do the buttons in the editor's title: in the whole diff they are for the file that the cursor is in, and go to the next one there. The files are a list without directories, so there are no marks for those.
+
+**Stack with Those It Builds On...**, in a pull request's menu or the command palette, does as `s` in the TUI. The core words the question and says what was done, so neither is in TypeScript.
 
 The clock beside **Files**, or `W` in a diff, chooses which changes to show, as in the TUI. A refresh loads new commits, and keeps that choice.
 

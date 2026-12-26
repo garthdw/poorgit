@@ -862,9 +862,9 @@ final class PoorgitModel {
             if let failure {
                 errorMessage = failure
             }
-        case .nextToView, .credentialRequested:
+        case .nextToView, .credentialRequested, .changesOffered:
             break // The app doesn't ask for these yet.
-        case .reviewChanged(let failure):
+        case .reviewChanged(done: _, let failure):
             sent(failure: failure)
         case .agentsFound(let agents):
             self.agents = agents

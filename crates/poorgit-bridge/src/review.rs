@@ -405,13 +405,16 @@ mod tests {
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::{Fetched, Forges};
     use poorgit_hosting::pull_request::{
-        self, Comment, Place, PullRequest, Reviewable, Thread, ViewedState,
+        self, Comment, Place, PullRequest, ReviewChange, Reviewable, StackLink, StackMember,
+        StackTop, Thread, ViewedState,
     };
     use poorgit_hosting::{HostedRepo, Provider};
     use poorgit_renderer::Update;
 
     use super::*;
-    use crate::{Answer, BridgeEvent, BridgeState, FailureOf, OpenChanges, answer_event, lock};
+    use crate::{
+        Answer, BridgeEvent, BridgeState, FailureOf, OpenChanges, Question, answer_event, lock,
+    };
     use poorgit_core::{BranchComparison, CountedDiff};
     use poorgit_git::{CommitChanges, CommitSubject, LineCounts, MainComparison};
 
@@ -987,6 +990,79 @@ mod tests {
         assert_eq!([None; 4].map(rechecks), [true, true, true, false]);
         lock(&state).rechecks.renew();
         assert_eq!([None, Some(false)].map(rechecks), [true, false]);
+    }
+
+    #[test]
+    fn offers_to_stack_a_pull_request_and_makes_only_what_it_offered() -> Result<(), String> {
+        let state = Mutex::new(BridgeState::new(Forges::none(), true));
+        let pull_request = review().pull_request;
+        let member = |number| StackMember {
+            number,
+            title: format!("Part {number}"),
+        };
+        let link = StackLink {
+            on: Some(StackTop {
+                stack: 1,
+                pull_request: 5,
+                position: 2,
+            }),
+            base: "main".into(),
+            pull_requests: vec![member(6), member(7)],
+        };
+        let loaded = |link| {
+            Event::Review(ReviewEvent::StackLinkLoaded {
+                pull_request: Box::new(pull_request.clone()),
+                link,
+            })
+        };
+        let offered = answer_event(loaded(Ok(link.clone())), &state).events;
+        let [BridgeEvent::ChangesOffered { id: 0, offers, .. }] = &offered[..] else {
+            return Err(format!("not offered: {offered:?}"));
+        };
+        assert_eq!(
+            offers[0].question,
+            Question {
+                title: "Add 2 pull requests to the stack of #5 into main".into(),
+                detail: "3. #6 Part 6\n4. #7 Part 7  ← selected\n\n\
+                         Merging one will also merge those that it builds on."
+                    .into(),
+                verb: "stack".into(),
+            }
+        );
+        assert!(lock(&state).make_change(0, 1).is_err());
+        assert!(lock(&state).make_change(1, 0).is_err());
+        let Command::Review(ReviewCommand::Submit(request)) = lock(&state).make_change(0, 0)?
+        else {
+            return Err("not sent".into());
+        };
+        assert_eq!(request.change, ReviewChange::LinkStack(link));
+
+        let answer = answer_event(
+            Event::Review(ReviewEvent::Reviewed {
+                request,
+                result: Ok(()),
+            }),
+            &state,
+        );
+        assert!(matches!(
+            &answer.events[..],
+            [BridgeEvent::ReviewChanged { done: Some(done), failure: None }]
+                if done == "Added #6 and #7 to the stack of #5"
+        ));
+        assert!(
+            matches!(
+                answer.commands[..],
+                [Command::Review(ReviewCommand::LoadReviews)]
+            ),
+            "it isn't open, so only the list may have changed"
+        );
+        let refused = answer_event(loaded(Err("It is alone".into())), &state).events;
+        assert!(matches!(
+            &refused[..],
+            [BridgeEvent::Failed { of: Some(FailureOf::Offering { pull_request }), message }]
+                if pull_request == "PR" && message == "It is alone"
+        ));
+        Ok(())
     }
 
     #[test]

@@ -28,7 +28,11 @@ export type Command =
   | { method: "showChangesSince"; params: { pullRequest: string; since: string | null } }
   /** `goesOn` asks for the next file to view too, as `findNextToView` does. */
   | { method: "markViewed"; params: { pullRequest: string; path: Path; viewed: boolean; goesOn: boolean } }
-  | { method: "findNextToView"; params: { pullRequest: string; after: Path | null } };
+  | { method: "findNextToView"; params: { pullRequest: string; after: Path | null } }
+  /** Asks how to put a pull request in a stack with those that it builds on. */
+  | { method: "loadStackLink"; params: { id: string } }
+  /** Makes the change at `index` of the `offers` that `changesOffered` gave as `offered`. */
+  | { method: "makeChange"; params: { offered: number; index: number } };
 
 export type Event =
   | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
@@ -42,6 +46,9 @@ export type Event =
   | { method: "viewedMarksChanged"; params: { pullRequest: string; isSending: boolean; failure: string | null } }
   /** `path` is a `displayPath`, or null once the user has viewed every file. */
   | { method: "nextToView"; params: { pullRequest: string; path: string | null } }
+  | { method: "changesOffered"; params: { pullRequest: string } & Offered }
+  /** `done` tells the user what was. */
+  | { method: "reviewChanged"; params: { done: string | null; failure: string | null } }
   | { method: "renderNotice"; params: { message: string } }
   | { method: "failed"; params: { of: FailureOf | null; message: string } };
 
@@ -57,7 +64,21 @@ export type FailureOf =
   | { kind: "changes"; of: ChangesOf }
   | { kind: "diff"; id: number }
   /** `showChangesSince`, `markViewed` or `findNextToView`. */
-  | { kind: "viewing" };
+  | { kind: "viewing" }
+  /** `loadStackLink`. */
+  | { kind: "offering"; pullRequest: string };
+
+/** What can be done with a pull request, for the user to choose from. */
+export interface Offered {
+  id: number;
+  title: string;
+  offers: Offer[];
+}
+
+export interface Offer {
+  label: string;
+  question: { title: string; detail: string; verb: string };
+}
 
 /** To give back as it came: one that isn't UTF-8 is its bytes. `displayPath` is for the user. */
 export type Path = string | number[];

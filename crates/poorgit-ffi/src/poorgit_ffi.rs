@@ -13,8 +13,8 @@ use poorgit_graph::PipeKind;
 
 pub use review::{
     Checks, FfiAgent, FfiAgents, FfiChangesChoice, FfiChangesKind, FfiComment, FfiCommentTarget,
-    FfiPullRequest, FfiRemark, FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind,
-    ThreadState, Verdict, ViewedState,
+    FfiOffer, FfiPullRequest, FfiRemark, FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows,
+    RemarkKind, ThreadState, Verdict, ViewedState,
 };
 
 uniffi::setup_scaffolding!();
@@ -327,6 +327,7 @@ pub enum FailureOf {
     Changes { of: ChangesOf },
     Diff { id: u32 },
     Viewing,
+    Offering { pull_request: String },
 }
 
 pub type ChangesOf = poorgit_bridge::ChangesOf;
@@ -592,6 +593,13 @@ pub enum FfiCommand {
         verdict: Verdict,
         summary: String,
     },
+    LoadStackLink {
+        id: String,
+    },
+    MakeChange {
+        offered: u32,
+        index: u32,
+    },
     FindAgents,
     SendToAgent {
         agent: String,
@@ -691,7 +699,14 @@ pub enum FfiEvent {
         path: Option<BString>,
     },
     ReviewChanged {
+        done: Option<String>,
         failure: Option<String>,
+    },
+    ChangesOffered {
+        id: u32,
+        pull_request: String,
+        title: String,
+        offers: Vec<FfiOffer>,
     },
     AgentsFound {
         agents: FfiAgents,

@@ -11,7 +11,7 @@ struct PoorgitModelTests {
         model.startReply(to: "second")
         model.replies["first"] = "Agreed"
         model.reply(to: "first")
-        model.apply(.reviewChanged(failure: "Refused"))
+        model.apply(.reviewChanged(done: nil, failure: "Refused"))
         #expect(model.failure(of: .reply(thread: "first")) == "Refused")
         #expect(model.failure(of: .reply(thread: "second")) == nil)
         #expect(model.failure(of: .comment) == nil)
@@ -27,7 +27,7 @@ struct PoorgitModelTests {
         let model = try PoorgitModel(repoPath: repository())
         model.pullRequestDetail = PullRequestDetail(pullRequest: pullRequest(id: "PR"))
         model.deleteComment(id: "comment")
-        model.apply(.reviewChanged(failure: "Refused"))
+        model.apply(.reviewChanged(done: nil, failure: "Refused"))
         #expect(model.failure(of: .deletion(comment: "comment")) == "Refused")
         #expect(model.failure(of: .deletion(comment: "another")) == nil)
         #expect(model.sending == nil)

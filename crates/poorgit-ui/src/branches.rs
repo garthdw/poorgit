@@ -7,6 +7,7 @@ use poorgit_hosting::pull_request::{Checks, PullRequest, State};
 use crate::icons::Icons;
 use crate::text::{shorten, time_ago};
 use crate::theme::{self, Palette, Theme};
+use poorgit_core::merging::checks_state;
 use poorgit_git::{Branch, RemoteBranch, UpstreamStatus, Worktree};
 use ratatui::backend::IntoCrossterm;
 use ratatui::crossterm::style::Stylize;
@@ -149,13 +150,14 @@ pub fn checks_presentation(
     checks: Checks,
     palette: &Palette,
 ) -> (&'static str, &'static str, Color) {
-    match checks {
-        Checks::Success => ("✓", "Passing", palette.green),
-        Checks::Pending => ("●", "Pending", palette.yellow),
-        Checks::Failure => ("✗", "Failing", palette.red),
-        Checks::Error => ("!", "Error", palette.red),
-        Checks::Expected => ("○", "Expected", Color::Reset),
-    }
+    let (icon, words) = checks_state(checks);
+    let color = match checks {
+        Checks::Success => palette.green,
+        Checks::Pending => palette.yellow,
+        Checks::Failure | Checks::Error => palette.red,
+        Checks::Expected => Color::Reset,
+    };
+    (icon, words, color)
 }
 
 /// The line lazygit's `FormatPullRequestHeader` writes above a branch's log: the pull request's
