@@ -8,6 +8,9 @@ export interface Initialized {
   canOrderFiles: boolean;
 }
 
+/** More than the ten seconds that it gives the marks on viewed files to be sent. */
+const STOP_WAIT_MS = 15_000;
+
 /** What to ask for once it is initialized. `Event`s tell of what comes of it. */
 export type Command =
   | { method: "loadPullRequests" }
@@ -206,7 +209,9 @@ export class Client {
   dispose(): Promise<void> {
     this.onStopped = () => {};
     this.process.stdin.end();
-    return this.exited.promise;
+    // It may hang, and the next one waits for it.
+    const kill = setTimeout(() => this.process.kill("SIGKILL"), STOP_WAIT_MS);
+    return this.exited.promise.finally(() => clearTimeout(kill));
   }
 
   private write(message: object): void {
