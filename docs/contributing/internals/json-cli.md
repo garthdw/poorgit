@@ -77,4 +77,4 @@ A refresh starts `poorgit-json` again. The new process waits for the old one to 
 
 If `poorgit-json` stops by itself, the extension refreshes, which loses only the marks that weren't sent. If it stops again within a minute, an error offers to restart it instead. One that can't start says so in the list, and starts on the next refresh.
 
-`just run vscode <repository>` builds both and opens a VS Code window with the extension.
+`just run vscode <repository>` builds both and opens a VS Code window with the extension. [`just check vscode`](../testing.md#test-the-vs-code-extension) tests it in one.

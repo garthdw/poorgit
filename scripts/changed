@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Succeeds when a file that a check reads differs between two commits or trees:
 #
-#     scripts/changed rust|swift <from> <to>
+#     scripts/changed rust|swift|vscode <from> <to>
 #
-# CI and the pre-push hook skip a check by it. Both lists name what to leave out, so that a new kind
+# CI and the pre-push hook skip a check by it. The lists name what to leave out, so that a new kind
 # of file is checked until it is listed here.
 set -euo pipefail
 
@@ -18,6 +18,8 @@ case $check in
     ;;
   # The other frontends, which poorgit-ffi never depends on.
   swift) paths+=(':!apps/poorgit' ':!apps/poorgit-json' ':!crates/poorgit-ui' ':!extensions') ;;
+  # The other frontends, which poorgit-json never depends on.
+  vscode) paths+=(':!apps/mac' ':!apps/poorgit' ':!crates/poorgit-ui' ':!crates/poorgit-ffi') ;;
   *)
     echo "changed: no check called $check" >&2
     exit 2

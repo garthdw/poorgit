@@ -18,6 +18,8 @@ CI doesn't run on macOS, because GitHub rarely has a Mac free. A pre-push hook r
 | `just check` | Formatting, Clippy, also for Windows, and the Rust tests | Anything but the docs and `apps/mac` |
 | `just check mac`, on a Mac | The desktop app's build and the tests of its bindings | Anything but the docs and the TUI's crates |
 
+The hook leaves out `just check vscode`, as VS Code's window takes the focus. CI's `vscode` job runs it on a virtual display.
+
 The first `cargo build`, `cargo test` or `cargo clippy` in a clone turns the hook on, by setting `core.hooksPath`. It leaves a `core.hooksPath` of your own alone. To turn the hook off, set `core.hooksPath` to another folder. To skip it once, run `git push --no-verify`.
 
 The hook doesn't repeat a check that already passed on the same files, so run the two commands before you commit and the push is immediate. A plain `cargo test` doesn't count, because only the two commands record what passed.
@@ -43,6 +45,7 @@ cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
 | The command line's flags | A test in `apps/poorgit/tests/cli.rs`. |
 | A rebase | A test in `apps/poorgit/tests/rebase.rs`, as git runs the built binary as its editor. |
 | A call from Swift into the core | A test in `apps/mac/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-bridge`. |
+| How the extension uses VS Code | A test in `extensions/vscode/src/test`. |
 | A renderer's real output | A recorded fixture in `crates/poorgit-term/tests/fixtures`, with a snapshot. |
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).
@@ -93,6 +96,12 @@ apps/mac/test-in-background.swift <repository> <command>
 ```
 
 The app opens behind the other windows. If it comes to the front, takes the keyboard or opens a menu, it quits at once and the script exits with 3. So press its controls through the Accessibility API, not with the mouse, and don't open its menus: give it a `config.yml` whose first renderer is the one to test, through `XDG_CONFIG_HOME`.
+
+## Test the VS Code extension
+
+`just check vscode` builds `poorgit-json` and the extension, and runs the tests in `extensions/vscode/src/test`. It needs pnpm and Node 24.5 or later. The first run downloads the oldest VS Code that the extension supports, by `engines` in its `package.json`, to `extensions/vscode/.vscode-test`. Each run has a new profile, a made-up repository and a stand-in for `gh`, which `fixture.ts` makes.
+
+The tests run in the extension's own process, so they can run commands and read the editors. They can't press keys, or see the list, menus, dialogs and messages. Try a change to those by hand, with `just run vscode <repository>`.
 
 ## Take a screenshot
 
