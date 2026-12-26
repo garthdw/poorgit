@@ -53,6 +53,7 @@ poorgit is a git client built as a shared Rust core (`poorgit-core`) with UI lay
 just check                                          # fmt, clippy and tests; the pre-push hook skips what this has passed
 just check mac                                      # build the SwiftUI app and test its bindings, after changing what poorgit-ffi uses
 just check vscode                                   # test the extension in a VS Code of its own; takes the user's focus
+just protocol-types                                 # rewrite the extension's types after changing poorgit-json's messages
 scripts/capture-renderer-fixtures.sh                # recapture renderer output after upgrading one, then `cargo insta review`
 scripts/lazygit-settings.sh                         # relist lazygit's settings after updating the fork
 scripts/lazygit-icons.sh                            # regenerate lazygit's file icons after updating the fork

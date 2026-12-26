@@ -113,7 +113,7 @@ python3 -I scripts/ansi2svg.py after.txt after.svg
 rsvg-convert -z 1.5 after.svg -o after.png    # brew install librsvg
 ```
 
-## Update the keybindings page and the config schema
+## Update what is written from the code
 
 A test fails when [Keybindings](../keybindings.md) doesn't match the default keys. Write the page again with:
 
@@ -125,4 +125,10 @@ Another fails when `docs-site/static/schema/config.json`, the schema that the do
 
 ```sh
 UPDATE_DOCS=1 cargo test -p poorgit-ui documents_the_config_schema
+```
+
+A third fails when `extensions/vscode/src/protocol.ts`, the VS Code extension's types, doesn't match the messages of `poorgit-json`. After changing those, write it again, and `just check vscode` shows what no longer fits them:
+
+```sh
+UPDATE_DOCS=1 cargo test -p poorgit-json writes_the_types_for_typescript
 ```

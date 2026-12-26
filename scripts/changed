@@ -13,8 +13,8 @@ extra=()
 case $check in
   rust)
     paths+=(':!apps/mac' ':!extensions')
-    # A test reads it.
-    extra=(docs/keybindings.md)
+    # Tests read them.
+    extra=(docs/keybindings.md extensions/vscode/src/protocol.ts)
     ;;
   # The other frontends, which poorgit-ffi never depends on.
   swift) paths+=(':!apps/poorgit' ':!apps/poorgit-json' ':!crates/poorgit-ui' ':!extensions') ;;

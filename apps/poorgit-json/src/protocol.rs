@@ -1,6 +1,6 @@
 //! The messages, which `docs/contributing/internals/json-cli.md` describes and
-//! `extensions/vscode/src/client.ts` restates in TypeScript. Those the extension uses of the
-//! bridge's commands and events are here, by the same names.
+//! `extensions/vscode/src/protocol.ts` has in TypeScript, which a test here writes. Those the
+//! extension uses of the bridge's commands and events are here, by the same names.
 
 use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
@@ -14,6 +14,7 @@ pub const VERSION: u32 = 1;
 
 /// The parameters of `initialize`, which comes first and is the only message that is answered.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Initialize {
     pub protocol_version: u32,
@@ -23,6 +24,7 @@ pub struct Initialize {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Initialized {
     pub protocol_version: u32,
@@ -34,6 +36,7 @@ pub struct Initialized {
 
 /// What the frontend asks for once it is initialized. `Event`s tell of what comes of it.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "method",
     content = "params",
@@ -258,6 +261,7 @@ impl From<Command> for BridgeCommand {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Verdict {
     Comment,
@@ -267,6 +271,7 @@ pub enum Verdict {
 
 /// What a comment for an agent is on.
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CommentTarget {
     /// The rows of the diff shown, from the first to the last.
@@ -276,6 +281,7 @@ pub enum CommentTarget {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum FileLayout {
     /// By path.
@@ -284,6 +290,7 @@ pub enum FileLayout {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ChangesOf {
     Commit { hash: String },
@@ -313,6 +320,7 @@ impl From<poorgit_bridge::ChangesOf> for ChangesOf {
 
 /// A path to give back as it came, as one that isn't UTF-8 can't be text.
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum Path {
     Text(String),
@@ -338,10 +346,14 @@ impl From<BString> for Path {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DiffView {
+    /// Where it is shown, in place of the diff that was there.
     pub slot: u32,
+    /// What its updates name it by.
     pub id: u32,
+    /// An index into `Initialized::renderers`, or `None` for git's own diff.
     pub renderer: Option<u32>,
     pub columns: u16,
     pub rows: u16,
@@ -363,6 +375,7 @@ impl From<DiffView> for poorgit_bridge::DiffView {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "method",
     content = "params",
@@ -389,10 +402,13 @@ pub enum Event {
         start: String,
         /// What `ShowChangesSince` was given for the changes shown.
         since: Option<String>,
+        /// Which changes the user can choose to show, all of them first.
         choices: Vec<ChangesChoice>,
     },
     CommitFilesLoaded {
         of: ChangesOf,
+        /// Whether they are in the order asked for with `FileLayout::Ordered`, and not by path until
+        /// it is known.
         is_ordered: bool,
         files: Vec<ChangedFile>,
         /// The `ChangedFile::display_path` of each that conflicts, those of files not shown included.
@@ -456,6 +472,7 @@ pub enum Event {
 
 /// What git, or ssh under it, waits for.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Credential {
     Username,
@@ -577,6 +594,7 @@ impl Event {
 
 /// A change to a pull request that the user can have made with `MakeChange`.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Offer {
     pub label: String,
     /// What to ask before making it, or `None` where having chosen it says enough.
@@ -585,8 +603,10 @@ pub struct Offer {
 
 /// What to ask the user before making a change.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Question {
     pub title: String,
+    /// Of several lines.
     pub detail: String,
     /// What the button that makes it says, in lower case.
     pub verb: String,
@@ -610,6 +630,7 @@ impl From<poorgit_bridge::Offer> for Offer {
 
 /// Some of a pull request's changes, which the user can choose to show.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChangesChoice {
     #[serde(flatten)]
     pub kind: ChangesKind,
@@ -618,6 +639,7 @@ pub struct ChangesChoice {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ChangesKind {
     All,
@@ -642,6 +664,7 @@ impl From<poorgit_bridge::ChangesChoice> for ChangesChoice {
 
 /// What couldn't be loaded or done.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FailureOf {
     Changes {
@@ -672,6 +695,7 @@ impl From<poorgit_bridge::FailureOf> for FailureOf {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequest {
     pub id: String,
@@ -703,6 +727,7 @@ pub struct PullRequest {
 
 /// The state of a pull request's checks taken together, as GitHub names it.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Checks {
     Success,
@@ -714,6 +739,7 @@ pub enum Checks {
 
 /// How a pull request is drawn in the list, next to those it goes with.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ListPlace {
     /// How many columns are empty before it.
@@ -728,6 +754,7 @@ pub struct ListPlace {
 
 /// The part of the line that joins a stack.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Rail {
     Lowest,
@@ -737,6 +764,7 @@ pub enum Rail {
 
 /// The place of a pull request in a stack.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct StackPlace {
     /// The branch that the stack goes into.
     pub base: String,
@@ -789,6 +817,7 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     pub path: Path,
@@ -798,12 +827,13 @@ pub struct ChangedFile {
     pub status: String,
     /// `None` for a binary file, or until they are counted.
     pub line_counts: Option<Lines>,
-    /// `None` until it is loaded.
+    /// `None` until it is loaded, or if GitHub doesn't list the file.
     pub viewed: Option<ViewedState>,
 }
 
 /// Whether the user has viewed a file.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ViewedState {
     Viewed,
@@ -813,6 +843,7 @@ pub enum ViewedState {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Lines {
     pub added: u64,
     pub deleted: u64,
@@ -837,6 +868,7 @@ impl From<poorgit_bridge::CommitFileRow> for ChangedFile {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
@@ -853,6 +885,7 @@ pub struct Thread {
 
 /// Whether a thread still needs an answer.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadState {
     Resolved,
@@ -888,6 +921,7 @@ impl From<poorgit_bridge::ReviewThread> for Thread {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Comment {
     pub id: String,
@@ -903,6 +937,7 @@ pub struct Comment {
 
 /// A comment on a pull request as a whole, or a review of it.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Remark {
     /// Empty once the account is deleted.
     pub author: String,
@@ -933,6 +968,7 @@ impl From<poorgit_bridge::ReviewRemark> for Remark {
 
 /// The coding agents found, by how likely they are to know about the repository's changes.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Agents {
     /// Those in the repository's worktrees.
@@ -946,6 +982,7 @@ pub struct Agents {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
     pub id: String,
@@ -982,6 +1019,7 @@ impl From<poorgit_bridge::AgentRows> for Agents {
 
 /// Where the threads are in a diff.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DiffThreads {
     /// The diff's ID.
     pub diff: u32,
@@ -990,6 +1028,7 @@ pub struct DiffThreads {
 
 /// The rows of a diff, from the first to the last, that a thread is on.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRows {
     pub thread: String,
@@ -1008,15 +1047,18 @@ impl From<poorgit_bridge::ThreadRows> for ThreadRows {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Row {
     /// Its text, in parts of one style.
     pub spans: Vec<Span>,
     /// The style of the row after its text.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub rest: Option<Style>,
     /// The file it is of, as `ChangedFile::display_path` has it, where that isn't the one of the
     /// row before in the same message.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub path: Option<String>,
 }
 
@@ -1056,30 +1098,34 @@ impl From<poorgit_bridge::DiffRow> for Row {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Span {
     pub text: String,
     #[serde(flatten)]
     pub style: Style,
 }
 
-/// What isn't there is as the frontend draws plain text.
+/// What isn't there is as the frontend draws plain text. `default` tells ts-rs that it may not be.
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Style {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub foreground: Option<Color>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub background: Option<Color>,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub bold: bool,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub italic: bool,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub faint: bool,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub inverse: bool,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub strikethrough: bool,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub underline: bool,
 }
 
@@ -1103,6 +1149,7 @@ impl From<poorgit_bridge::Style> for Style {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum Color {
     /// One of a terminal's 256.
@@ -1123,11 +1170,66 @@ fn color(color: poorgit_bridge::Color) -> Option<Color> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use anyhow::Result;
     use pretty_assertions::assert_eq;
     use serde_json::json;
+    use ts_rs::{Config, TS, TypeVisitor};
 
     use super::*;
+
+    /// The declarations of types and of all that they are made of, by name.
+    struct Declarations {
+        config: Config,
+        by_name: BTreeMap<String, String>,
+    }
+
+    impl TypeVisitor for Declarations {
+        fn visit<T: TS + 'static + ?Sized>(&mut self) {
+            // Only a type of ours is declared in a file.
+            let name = T::ident(&self.config);
+            if T::output_path().is_none() || self.by_name.contains_key(&name) {
+                return;
+            }
+            let docs = T::docs().unwrap_or_default();
+            // A line for each member of a union, or one that changes would be lost among the others.
+            let declaration = T::decl(&self.config).replace(" | {", "\n  | {");
+            (self.by_name).insert(name, format!("{docs}export {declaration}\n"));
+            T::visit_dependencies(self);
+        }
+    }
+
+    /// Run with `UPDATE_DOCS=1` to write the types after changing one.
+    #[test]
+    fn writes_the_types_for_typescript() -> Result<()> {
+        let mut declarations = Declarations {
+            // A JSON number is never a `bigint`.
+            config: Config::default().with_large_int("number"),
+            by_name: BTreeMap::new(),
+        };
+        declarations.visit::<Initialize>();
+        declarations.visit::<Initialized>();
+        declarations.visit::<Command>();
+        declarations.visit::<Event>();
+        let declared: Vec<_> = declarations.by_name.into_values().collect();
+        let generated = format!(
+            "// Written by `just protocol-types` from apps/poorgit-json/src/protocol.rs.\n\n\
+             export const PROTOCOL_VERSION = {VERSION};\n\n{}",
+            declared.join("\n")
+        );
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../extensions/vscode/src/protocol.ts"
+        );
+        if std::env::var_os("UPDATE_DOCS").is_some() {
+            std::fs::write(path, generated)?;
+        } else {
+            let written = std::fs::read_to_string(path).unwrap_or_default();
+            assert!(written == generated, "run `just protocol-types`");
+        }
+        Ok(())
+    }
 
     #[test]
     fn takes_a_path_back_as_it_was() -> Result<()> {
