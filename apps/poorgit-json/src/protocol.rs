@@ -6,7 +6,7 @@ use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
 use poorgit_git::LineCounts;
 use poorgit_git::bstr::{BString, ByteSlice as _};
-use poorgit_hosting::pull_request::{Checks, RemarkKind, ThreadState};
+use poorgit_hosting::pull_request::{Checks, RemarkKind, ThreadState, ViewedState};
 use serde::{Deserialize, Serialize};
 
 /// Raised by a change that an older frontend would misread.
@@ -34,7 +34,12 @@ pub struct Initialized {
 
 /// What the frontend asks for once it is initialized. `Event`s tell of what comes of it.
 #[derive(Debug, Deserialize)]
-#[serde(tag = "method", content = "params", rename_all = "camelCase")]
+#[serde(
+    tag = "method",
+    content = "params",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Command {
     LoadPullRequests,
     OpenPullRequest {
@@ -60,6 +65,16 @@ pub enum Command {
     },
     StopDiff {
         slot: u32,
+    },
+    MarkViewed {
+        pull_request: String,
+        path: Path,
+        viewed: bool,
+        goes_on: bool,
+    },
+    FindNextToView {
+        pull_request: String,
+        after: Option<Path>,
     },
 }
 
@@ -98,6 +113,24 @@ impl From<Command> for BridgeCommand {
                 view: view.into(),
             },
             Command::StopDiff { slot } => Self::StopDiff { slot },
+            Command::MarkViewed {
+                pull_request,
+                path,
+                viewed,
+                goes_on,
+            } => Self::MarkViewed {
+                pull_request,
+                path: path.into(),
+                viewed,
+                goes_on,
+            },
+            Command::FindNextToView {
+                pull_request,
+                after,
+            } => Self::FindNextToView {
+                pull_request,
+                after: after.map(Into::into),
+            },
         }
     }
 }
@@ -231,6 +264,16 @@ pub enum Event {
     DiffOrderReady {
         id: u32,
     },
+    ViewedMarksChanged {
+        pull_request: String,
+        is_sending: bool,
+        failure: Option<String>,
+    },
+    NextToView {
+        pull_request: String,
+        /// As `ChangedFile::display_path` has it, or `None` once all are viewed.
+        path: Option<String>,
+    },
     RenderNotice {
         message: String,
     },
@@ -280,11 +323,24 @@ impl Event {
             BridgeEvent::Rendered { update } => Self::Rendered {
                 id: update.id,
                 from: update.from,
-                rows: update.rows.into_iter().map(Into::into).collect(),
+                rows: rows(update.rows),
                 done: update.done,
                 threads: update.threads.into_iter().map(Into::into).collect(),
             },
             BridgeEvent::DiffOrderReady { id } => Self::DiffOrderReady { id },
+            BridgeEvent::ViewedMarksChanged {
+                pull_request,
+                is_sending,
+                failure,
+            } => Self::ViewedMarksChanged {
+                pull_request,
+                is_sending,
+                failure,
+            },
+            BridgeEvent::NextToView { pull_request, path } => Self::NextToView {
+                pull_request,
+                path: path.map(|path| path.to_str_lossy().into_owned()),
+            },
             BridgeEvent::RenderNotice { message } => Self::RenderNotice { message },
             BridgeEvent::Failed { of, message } => Self::Failed {
                 of: of.map(Into::into),
@@ -295,7 +351,7 @@ impl Event {
     }
 }
 
-/// What couldn't be loaded.
+/// What couldn't be loaded or done.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FailureOf {
@@ -306,6 +362,8 @@ pub enum FailureOf {
     Diff {
         id: u32,
     },
+    /// `MarkViewed` or `FindNextToView`, which the user asked for.
+    Viewing,
 }
 
 impl From<poorgit_bridge::FailureOf> for FailureOf {
@@ -313,6 +371,7 @@ impl From<poorgit_bridge::FailureOf> for FailureOf {
         match of {
             poorgit_bridge::FailureOf::Changes { of } => Self::Changes { of: of.into() },
             poorgit_bridge::FailureOf::Diff { id } => Self::Diff { id },
+            poorgit_bridge::FailureOf::Viewing => Self::Viewing,
         }
     }
 }
@@ -387,6 +446,8 @@ pub struct ChangedFile {
     pub status: String,
     /// `None` for a binary file, or until they are counted.
     pub line_counts: Option<Lines>,
+    /// `None` until it is loaded.
+    pub viewed: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -404,6 +465,11 @@ impl From<poorgit_bridge::CommitFileRow> for ChangedFile {
             status: file.status,
             line_counts: (file.line_counts)
                 .map(|LineCounts { added, deleted }| Lines { added, deleted }),
+            viewed: file.viewed.map(|viewed| match viewed {
+                ViewedState::Viewed => "viewed",
+                ViewedState::Unviewed => "unviewed",
+                ViewedState::ChangedSince => "changedSince",
+            }),
         }
     }
 }
@@ -509,6 +575,25 @@ pub struct Row {
     /// The style of the row after its text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Style>,
+    /// The file it is of, as `ChangedFile::display_path` has it, where that isn't the one of the
+    /// row before in the same message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+fn rows(rows: Vec<poorgit_bridge::DiffRow>) -> Vec<Row> {
+    let mut last = None;
+    rows.into_iter()
+        .map(|mut row| {
+            let path = row.place.take().map(|place| place.path);
+            let mut row = Row::from(row);
+            if path.is_some() && path != last {
+                row.path.clone_from(&path);
+                last = path;
+            }
+            row
+        })
+        .collect()
 }
 
 impl From<poorgit_bridge::DiffRow> for Row {
@@ -526,6 +611,7 @@ impl From<poorgit_bridge::DiffRow> for Row {
                 })
                 .collect(),
             rest: rest.map(Into::into),
+            path: None,
         }
     }
 }

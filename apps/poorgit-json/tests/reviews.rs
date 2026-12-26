@@ -118,7 +118,7 @@ impl Server {
 }
 
 /// A repository with pull request #7, which changes the second line of `file` and has a thread on
-/// it, and an outdated one. `gh` knows of it.
+/// it, and an outdated one. `gh` knows of it, and writes the marks on viewed files to `marks`.
 fn reviewed() -> Result<TempDir> {
     let dir = tempfile::tempdir()?;
     let repository = dir.path().join("repository");
@@ -166,9 +166,22 @@ fn reviewed() -> Result<TempDir> {
         "baseRefOid": base, "headRefOid": head, "author": { "login": "me" },
         "mergeable": "MERGEABLE", "autoMergeRequest": null, "reviews": { "nodes": [] }
     }] } } } });
+    let viewed = json!({ "data": { "node": { "files": {
+        "nodes": [
+            { "path": "a", "viewerViewedState": "UNVIEWED" },
+            { "path": "file", "viewerViewedState": "DISMISSED" }
+        ],
+        "pageInfo": { "hasNextPage": false, "endCursor": null }
+    } } } });
+    let at_head = json!({ "data": { "node": { "headRefOid": head } } });
+    let marks = dir.path().join("marks");
+    let marks = marks.display();
     let script = format!(
         "#!/bin/sh
 case \"$*\" in
+  *arkFileAsViewed*) echo \"$*\" >>'{marks}'; echo '{{\"data\": {{}}}}' ;;
+  *viewerViewedState*) echo '{viewed}' ;;
+  *'PullRequest {{ headRefOid }}'*) echo '{at_head}' ;;
   *reviewThreads*) echo '{threads}' ;;
   *) echo '{pull_requests}' ;;
 esac"
@@ -235,19 +248,9 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
         Some(json!({ "id": "PR", "head": head.trim(), "mergeBase": base.trim() }))
     );
     let of = json!({ "kind": "pullRequest", "id": "PR" });
-    let files = |of_a: Value, of_file: Value| {
-        json!({ "of": of, "isOrdered": false, "files": [
-            {
-                "path": "a", "displayPath": "a", "previousPath": null, "status": "A",
-                "lineCounts": of_a
-            },
-            {
-                "path": "file", "displayPath": "file", "previousPath": null, "status": "M",
-                "lineCounts": of_file
-            }
-        ] })
-    };
-    assert_eq!(listed, Some(files(Value::Null, Value::Null)));
+    let listed = listed.context("no files are listed")?;
+    assert_eq!(listed["files"][0]["path"], "a");
+    assert_eq!(listed["files"][0]["lineCounts"], Value::Null);
     let comment = json!({ "author": "you", "created": 60, "body": "Why?" });
     assert_eq!(
         threads,
@@ -269,16 +272,24 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
 
     server.notify("loadPullRequestLineCounts", json!({ "id": "PR" }))?;
     let counted = server.wait_for(|method, params| {
-        let has_counts =
-            method == "commitFilesLoaded" && !params["files"][0]["lineCounts"].is_null();
-        has_counts.then(|| params.clone())
+        let file = &params["files"][0];
+        let is_complete = method == "commitFilesLoaded"
+            && !file["lineCounts"].is_null()
+            && !file["viewed"].is_null();
+        is_complete.then(|| params.clone())
     })?;
     assert_eq!(
         counted,
-        files(
-            json!({ "added": 1, "deleted": 0 }),
-            json!({ "added": 1, "deleted": 1 })
-        )
+        json!({ "of": of, "isOrdered": false, "files": [
+            {
+                "path": "a", "displayPath": "a", "previousPath": null, "status": "A",
+                "lineCounts": { "added": 1, "deleted": 0 }, "viewed": "unviewed"
+            },
+            {
+                "path": "file", "displayPath": "file", "previousPath": null, "status": "M",
+                "lineCounts": { "added": 1, "deleted": 1 }, "viewed": "changedSince"
+            }
+        ] })
     );
 
     let diff = server.diff(&repository, Some("file"), 1)?;
@@ -296,6 +307,17 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     assert_eq!(
         headings(&diff),
         ["diff --git a/a b/a", "diff --git a/file b/file"]
+    );
+    let mut starts: Vec<_> = (diff["rows"].as_array().into_iter().flatten())
+        .filter_map(|row| Some((row["path"].as_str()?, text(row))))
+        .collect();
+    starts.dedup_by_key(|(path, _)| *path); // Each message names the file of its first row.
+    assert_eq!(
+        starts,
+        [
+            ("a", "diff --git a/a b/a".to_owned()),
+            ("file", "diff --git a/file b/file".to_owned())
+        ]
     );
     let row = diff["threads"][0]["firstRow"].as_u64();
     let row = usize::try_from(row.context("the thread isn't shown")?)?;
@@ -379,6 +401,50 @@ fn orders_the_files_as_a_renderer_says() -> Result<()> {
         headings(&diff),
         ["diff --git a/file b/file", "diff --git a/a b/a"]
     );
+    Ok(())
+}
+
+#[test]
+fn marks_files_as_viewed_and_sends_the_marks_before_it_stops() -> Result<()> {
+    let dir = reviewed()?;
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&dir.path().join("repository"))?;
+    let has_marks = |files: &Value| !files["files"][0]["viewed"].is_null();
+    // The marks may be loaded before the files, and are with them then.
+    if !has_marks(&server.open_pull_request()?) {
+        server.wait_for(|method, params| {
+            (method == "commitFilesLoaded" && has_marks(params)).then_some(())
+        })?;
+    }
+    let mark =
+        |path: &str| json!({ "pullRequest": "PR", "path": path, "viewed": true, "goesOn": true });
+    server.notify(
+        "findNextToView",
+        json!({ "pullRequest": "PR", "after": "a" }),
+    )?;
+    let next = |path: Value| json!({ "pullRequest": "PR", "path": path });
+    assert_eq!(server.event("nextToView")?, next("file".into()));
+
+    server.notify("markViewed", mark("a"))?;
+    let marked = server.event("commitFilesLoaded")?;
+    assert_eq!(marked["files"][0]["viewed"], "viewed");
+    assert_eq!(
+        server.event("viewedMarksChanged")?,
+        json!({ "pullRequest": "PR", "isSending": true, "failure": null })
+    );
+    assert_eq!(server.event("nextToView")?, next("file".into()));
+    server.notify("markViewed", mark("file"))?;
+    assert_eq!(server.event("nextToView")?, next(Value::Null));
+    server.notify("markViewed", mark("gone"))?;
+    let refused = server.event("failed")?;
+    assert_eq!(refused["of"], json!({ "kind": "viewing" }));
+
+    drop(server.stdin);
+    assert!(server.process.wait()?.success());
+    let sent = std::fs::read_to_string(dir.path().join("marks"))?;
+    for path in ["path1=a", "path2=file"] {
+        assert!(sent.contains(path), "{sent}");
+    }
     Ok(())
 }
 

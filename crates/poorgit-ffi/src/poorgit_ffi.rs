@@ -315,6 +315,7 @@ pub type FailureOf = poorgit_bridge::FailureOf;
 pub enum FailureOf {
     Changes { of: ChangesOf },
     Diff { id: u32 },
+    Viewing,
 }
 
 pub type ChangesOf = poorgit_bridge::ChangesOf;
@@ -546,6 +547,11 @@ pub enum FfiCommand {
         pull_request: String,
         path: BString,
         viewed: bool,
+        goes_on: bool,
+    },
+    FindNextToView {
+        pull_request: String,
+        after: Option<BString>,
     },
     CommentInReview {
         slot: u32,
@@ -655,6 +661,10 @@ pub enum FfiEvent {
         pull_request: String,
         is_sending: bool,
         failure: Option<String>,
+    },
+    NextToView {
+        pull_request: String,
+        path: Option<BString>,
     },
     ReviewChanged {
         failure: Option<String>,

@@ -342,7 +342,9 @@ mod tests {
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
     use poorgit_hosting::forge::Forges;
-    use poorgit_hosting::pull_request::{self, Comment, Place, PullRequest, Reviewable, Thread};
+    use poorgit_hosting::pull_request::{
+        self, Comment, Place, PullRequest, Reviewable, Thread, ViewedState,
+    };
     use poorgit_hosting::{HostedRepo, Provider};
     use poorgit_renderer::Update;
 
@@ -764,6 +766,46 @@ mod tests {
         let again = ask();
         assert!(again.commands.is_empty(), "they are known");
         assert_eq!(counts(&again)?, Some(one_line));
+        Ok(())
+    }
+
+    #[test]
+    fn gives_the_next_file_to_view_until_all_are() -> Result<(), String> {
+        let state = state_reviewing();
+        answer_event(fetched(), &state);
+        answer_event(files_listed(Ok(vec![file("a.rs"), file("b.rs")])), &state);
+        let mark =
+            |path: &str, goes_on| lock(&state).mark_viewed("PR".into(), path.into(), true, goes_on);
+        let next = |event: Option<&BridgeEvent>| match event {
+            Some(BridgeEvent::NextToView { path, .. }) => Ok(path.clone()),
+            _ => Err("no next file".to_owned()),
+        };
+        let still_loading = "Which files you have viewed is still being loaded";
+        assert_eq!(mark("a.rs", true).err().as_deref(), Some(still_loading));
+        let find = |after: Option<&str>| {
+            lock(&state).next_to_view("PR".into(), after.map(|path| path.into()))
+        };
+        assert_eq!(find(None).err().as_deref(), Some(still_loading));
+
+        let unviewed = |path: &str| (path.to_owned(), ViewedState::Unviewed);
+        let loaded = ReviewEvent::ViewedFilesLoaded {
+            id: "PR".into(),
+            viewed: Ok(BTreeMap::from([unviewed("a.rs"), unviewed("b.rs")])),
+        };
+        answer_event(Event::Review(loaded), &state);
+        assert_eq!(next(Some(&find(None)?))?, Some("a.rs".into()));
+        assert_eq!(next(Some(&find(Some("a.rs"))?))?, Some("b.rs".into()));
+        assert_eq!(next(Some(&find(Some("b.rs"))?))?, Some("a.rs".into()));
+
+        let marked = mark("b.rs", true)?;
+        assert_eq!(next(marked.events.last())?, Some("a.rs".into()));
+        assert!(matches!(
+            marked.commands[..],
+            [Command::Review(ReviewCommand::MarkViewed { .. })]
+        ));
+        let marked = mark("a.rs", false)?;
+        assert!(next(marked.events.last()).is_err(), "it wasn't asked for");
+        assert_eq!(next(Some(&find(Some("a.rs"))?))?, None);
         Ok(())
     }
 

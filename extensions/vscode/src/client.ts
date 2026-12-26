@@ -16,7 +16,10 @@ export type Command =
   | { method: "layOutCommitFiles"; params: { layout: "flat" | "ordered" } }
   | { method: "diffCommit"; params: { of: ChangesOf; hash: string; parent: string | null; view: DiffView } }
   | { method: "diffCommitFile"; params: { of: ChangesOf; hash: string; path: Path; view: DiffView } }
-  | { method: "stopDiff"; params: { slot: number } };
+  | { method: "stopDiff"; params: { slot: number } }
+  /** `goesOn` asks for the next file to view too, as `findNextToView` does. */
+  | { method: "markViewed"; params: { pullRequest: string; path: Path; viewed: boolean; goesOn: boolean } }
+  | { method: "findNextToView"; params: { pullRequest: string; after: Path | null } };
 
 export type Event =
   | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
@@ -26,6 +29,9 @@ export type Event =
   | { method: "threadsLoaded"; params: { pullRequest: string } & Conversation }
   | { method: "rendered"; params: DiffUpdate }
   | { method: "diffOrderReady"; params: { id: number } }
+  | { method: "viewedMarksChanged"; params: { pullRequest: string; isSending: boolean; failure: string | null } }
+  /** `path` is a `displayPath`, or null once the user has viewed every file. */
+  | { method: "nextToView"; params: { pullRequest: string; path: string | null } }
   | { method: "renderNotice"; params: { message: string } }
   | { method: "failed"; params: { of: FailureOf | null; message: string } };
 
@@ -34,7 +40,11 @@ export type ChangesOf =
   | { kind: "branch"; name: string }
   | { kind: "pullRequest"; id: string };
 
-export type FailureOf = { kind: "changes"; of: ChangesOf } | { kind: "diff"; id: number };
+export type FailureOf =
+  | { kind: "changes"; of: ChangesOf }
+  | { kind: "diff"; id: number }
+  /** `markViewed` or `findNextToView`. */
+  | { kind: "viewing" };
 
 /** To give back as it came: one that isn't UTF-8 is its bytes. `displayPath` is for the user. */
 export type Path = string | number[];
@@ -87,6 +97,8 @@ export interface ChangedFile {
   status: string;
   /** Null for a binary file, or until they are counted. */
   lineCounts: { added: number; deleted: number } | null;
+  /** Null until it is loaded, or if GitHub doesn't list the file. */
+  viewed: "viewed" | "unviewed" | "changedSince" | null;
 }
 
 export interface Conversation {
@@ -131,6 +143,8 @@ export interface ThreadRows {
 export interface Row {
   spans: ({ text: string } & Style)[];
   rest?: Style;
+  /** The `displayPath` of its file, in the first row of each file, and of each update. */
+  path?: string;
 }
 
 /** One of a terminal's 256, or such as `#ff8000`. */
@@ -151,6 +165,7 @@ export interface Style {
 export class Client {
   private readonly process: ChildProcessWithoutNullStreams;
   private readonly initialized = Promise.withResolvers<Initialized>();
+  private readonly exited = Promise.withResolvers<void>();
 
   /** `onStopped` is told why it stopped, unless `dispose` had it stop. */
   constructor(
@@ -187,9 +202,11 @@ export class Client {
     this.write(command);
   }
 
-  dispose(): void {
+  /** Settled once it has stopped, which waits for the marks on viewed files to be sent. */
+  dispose(): Promise<void> {
     this.onStopped = () => {};
     this.process.stdin.end();
+    return this.exited.promise;
   }
 
   private write(message: object): void {
@@ -208,6 +225,7 @@ export class Client {
   }
 
   private stopped(failure: Error): void {
+    this.exited.resolve();
     this.initialized.reject(failure);
     this.onStopped(failure);
   }
