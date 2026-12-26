@@ -47,13 +47,6 @@
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "poorgit.pullRequests",
-        "contents": "poorgit lists pull requests with the [GitHub CLI](https://cli.github.com). If you haven't, install it and log in with `gh auth login`.\n[Refresh](command:poorgit.refresh)",
-        "when": "poorgit.hasProblem"
-      }
-    ],
     "commands": [
       {
         "command": "poorgit.refresh",
