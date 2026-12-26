@@ -53,6 +53,8 @@ suite("extension", () => {
   teardown(async () => {
     await executeCommand("workbench.action.closeAllEditors");
     github.reset();
+    // Or the next test may be shown the commit that this one pushed.
+    await executeCommand("poorgit.refresh");
   });
 
   test("does every command that it declares", async () => {
