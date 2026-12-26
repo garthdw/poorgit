@@ -31,9 +31,9 @@ interface Opening {
   readonly number: number;
   /** What is loaded so far. */
   readonly parts: Partial<Review>;
-  readonly loaded: PromiseWithResolvers<Review>;
+  loaded: PromiseWithResolvers<Review>;
   /** Settled once the files are in order, or have waited long enough for it. */
-  readonly ordered: PromiseWithResolvers<void>;
+  ordered: PromiseWithResolvers<void>;
 }
 
 export interface Diff {
@@ -63,6 +63,8 @@ export class Reviews implements vscode.Disposable {
   private listed: PromiseWithResolvers<PullRequest[]> | undefined;
   /** By the pull request's ID. */
   private readonly opened = new Map<string, Opening>();
+  /** The commit that only the changes since are shown, by the pull request's ID. `reset` keeps it. */
+  private readonly since = new Map<string, string>();
   /** The diff being rendered, by its ID. */
   private readonly renderings = new Map<number, Rendering>();
   /**
@@ -144,6 +146,10 @@ export class Reviews implements vscode.Disposable {
       opening = { id, number, parts: {}, loaded: pending(), ordered: pending() };
       this.opened.set(id, opening);
       this.send({ method: "openPullRequest", params: { id } });
+      const since = this.since.get(id);
+      if (since !== undefined) {
+        this.send({ method: "showChangesSince", params: { pullRequest: id, since } });
+      }
     }
     return opening;
   }
@@ -152,9 +158,23 @@ export class Reviews implements vscode.Disposable {
     return (await this.list()).find((pullRequest) => pullRequest.number === number);
   }
 
-  /** How many lines a pull request adds and deletes, if they are counted by now. */
+  /** Shows only the changes of a pull request since `since`, one of its `choices`, or all of them. */
+  async showSince(number: number, since: string | null): Promise<Review> {
+    const opening = await this.opening(number);
+    const { id, loaded, parts } = opening;
+    opening.loaded = pending();
+    opening.ordered = pending();
+    opening.loaded.promise.then(loaded.resolve, loaded.reject);
+    // What comes until the new ones are ready is of the old ones.
+    delete parts.head;
+    this.send({ method: "showChangesSince", params: { pullRequest: id, since } });
+    return opening.loaded.promise;
+  }
+
+  /** How many lines a pull request adds and deletes, if they are counted by now, and all are shown. */
   lineCounts({ id }: PullRequest): { added: number; deleted: number } | undefined {
-    const counts = this.opened.get(id)?.parts.files?.flatMap(({ lineCounts }) => lineCounts ?? []);
+    const { files, since } = this.opened.get(id)?.parts ?? {};
+    const counts = since === null ? files?.flatMap(({ lineCounts }) => lineCounts ?? []) : undefined;
     return counts?.length
       ? {
           added: counts.reduce((sum, { added }) => sum + added, 0),
@@ -166,7 +186,7 @@ export class Reviews implements vscode.Disposable {
   /** The diff of `file`, or of all the files in the order they are listed in, to show in `slot`. */
   async diff(slot: number, number: number, file: string | undefined): Promise<Diff> {
     const { id, loaded } = await this.opening(number);
-    const { head, mergeBase, files } = await loaded.promise;
+    const { head, start, files } = await loaded.promise;
     const of: ChangesOf = { kind: "pullRequest", id };
     const path = file === undefined ? undefined : pathOf(files, file);
     const { renderers } = await this.start();
@@ -182,7 +202,7 @@ export class Reviews implements vscode.Disposable {
       };
       this.send(
         path === undefined
-          ? { method: "diffCommit", params: { of, hash: head, parent: mergeBase, view } }
+          ? { method: "diffCommit", params: { of, hash: head, parent: start, view } }
           : { method: "diffCommitFile", params: { of, hash: head, path, view } },
       );
     };
@@ -365,9 +385,16 @@ export class Reviews implements vscode.Disposable {
         return;
       }
       case "pullRequestReady": {
-        const { id, head, mergeBase } = event.params;
+        const { id, ...commits } = event.params;
+        if (commits.since === null) {
+          this.since.delete(id);
+        } else {
+          this.since.set(id, commits.since);
+        }
+        // Theirs come next.
+        delete this.opened.get(id)?.parts.files;
         this.send({ method: "loadPullRequestLineCounts", params: { id } });
-        this.load(id, { head, mergeBase });
+        this.load(id, commits);
         return;
       }
       case "commitFilesLoaded": {

@@ -66,6 +66,10 @@ pub enum Command {
     StopDiff {
         slot: u32,
     },
+    ShowChangesSince {
+        pull_request: String,
+        since: Option<String>,
+    },
     MarkViewed {
         pull_request: String,
         path: Path,
@@ -113,6 +117,13 @@ impl From<Command> for BridgeCommand {
                 view: view.into(),
             },
             Command::StopDiff { slot } => Self::StopDiff { slot },
+            Command::ShowChangesSince {
+                pull_request,
+                since,
+            } => Self::ShowChangesSince {
+                pull_request,
+                since,
+            },
             Command::MarkViewed {
                 pull_request,
                 path,
@@ -240,7 +251,11 @@ pub enum Event {
     PullRequestReady {
         id: String,
         head: String,
-        merge_base: String,
+        /// The merge base, unless only some changes are shown.
+        start: String,
+        /// What `ShowChangesSince` was given for the changes shown.
+        since: Option<String>,
+        choices: Vec<ChangesChoice>,
     },
     CommitFilesLoaded {
         of: ChangesOf,
@@ -299,11 +314,15 @@ impl Event {
             BridgeEvent::PullRequestReady {
                 id,
                 head,
-                merge_base,
+                start,
+                since,
+                choices,
             } => Self::PullRequestReady {
                 id,
                 head,
-                merge_base,
+                start,
+                since,
+                choices: choices.into_iter().map(Into::into).collect(),
             },
             BridgeEvent::CommitFilesLoaded { files } => Self::CommitFilesLoaded {
                 of: files.of.into(),
@@ -351,6 +370,38 @@ impl Event {
     }
 }
 
+/// Some of a pull request's changes, which the user can choose to show.
+#[derive(Debug, Serialize)]
+pub struct ChangesChoice {
+    #[serde(flatten)]
+    pub kind: ChangesKind,
+    /// What to give `ShowChangesSince` for them.
+    pub since: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChangesKind {
+    All,
+    SinceReview,
+    LastCommits { count: u32, subject: String },
+}
+
+impl From<poorgit_bridge::ChangesChoice> for ChangesChoice {
+    fn from(choice: poorgit_bridge::ChangesChoice) -> Self {
+        Self {
+            kind: match choice.kind {
+                poorgit_bridge::ChangesKind::All => ChangesKind::All,
+                poorgit_bridge::ChangesKind::SinceReview => ChangesKind::SinceReview,
+                poorgit_bridge::ChangesKind::LastCommits { count, subject } => {
+                    ChangesKind::LastCommits { count, subject }
+                }
+            },
+            since: choice.since,
+        }
+    }
+}
+
 /// What couldn't be loaded or done.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -362,7 +413,7 @@ pub enum FailureOf {
     Diff {
         id: u32,
     },
-    /// `MarkViewed` or `FindNextToView`, which the user asked for.
+    /// `ShowChangesSince`, `MarkViewed` or `FindNextToView`, which the user asked for.
     Viewing,
 }
 

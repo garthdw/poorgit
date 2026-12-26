@@ -71,6 +71,23 @@ pub struct FfiPullRequest {
     pub pending: u32,
 }
 
+pub type FfiChangesChoice = poorgit_bridge::ChangesChoice;
+
+#[uniffi::remote(Record)]
+pub struct FfiChangesChoice {
+    pub kind: FfiChangesKind,
+    pub since: Option<String>,
+}
+
+pub type FfiChangesKind = poorgit_bridge::ChangesKind;
+
+#[uniffi::remote(Enum)]
+pub enum FfiChangesKind {
+    All,
+    SinceReview,
+    LastCommits { count: u32, subject: String },
+}
+
 pub type FfiStackPlace = poorgit_bridge::StackPlace;
 
 #[uniffi::remote(Record)]

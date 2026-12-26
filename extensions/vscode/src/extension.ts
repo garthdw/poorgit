@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, Comment, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
 import { type Diff, Reviews } from "./reviews";
 
@@ -17,7 +17,7 @@ const RESTART_AGAIN_MS = 60_000;
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
-type FilesNode = { kind: "files"; number: number; files: ChangedFile[] };
+type FilesNode = { kind: "files"; number: number; files: ChangedFile[]; since: string | null };
 
 type Node =
   | PullRequestNode
@@ -50,7 +50,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const orderFiles = (byDependency: boolean) => {
     reviews.byDependency = byDependency;
     showOrder();
-    diffs.reorder();
+    // The whole diffs are in the order that the files are now in.
+    diffs.reread(({ file }) => file === undefined);
   };
   const descriptions = new PageDocuments((number) => description(reviews, number));
   reviews.onFilesChanged = (number) => {
@@ -104,6 +105,35 @@ export function activate(context: vscode.ExtensionContext): void {
       isGoingOn = false;
     }
   };
+  /** Asks which changes to show of the pull request of `node`, or else of the diff that is open. */
+  const showChangesSince = async (node?: FilesNode) => {
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    // From an editor's menu, it is given the document's URI.
+    const number = node?.kind === "files" ? node.number : uri?.scheme === DIFF ? shownBy(uri).number : undefined;
+    if (number === undefined) {
+      return;
+    }
+    try {
+      const { choices, since: shown } = await reviews.open(number);
+      const items = choices.map((choice) => ({
+        label: choiceLabel(choice),
+        description: choice.since === shown ? "shown now" : undefined,
+        since: choice.since,
+      }));
+      const title = `Show which changes of #${number}?`;
+      const chosen = await vscode.window.showQuickPick(items, { title });
+      if (!chosen) {
+        return;
+      }
+      const { files, since } = await reviews.showSince(number, chosen.since);
+      if (since !== null && files.length === 0) {
+        vscode.window.showInformationMessage(`No changes since ${shortHash(since)}`);
+      }
+      diffs.reread((shownNow) => shownNow.number === number);
+    } catch (error) {
+      vscode.window.showErrorMessage(messageOf(error));
+    }
+  };
   const providers = {
     [DIFF]: diffs,
     [DESCRIPTION]: descriptions,
@@ -143,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand("poorgit.showDiff", openDiff),
+    vscode.commands.registerCommand("poorgit.showChangesSince", showChangesSince),
     vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
     vscode.commands.registerCommand("poorgit.nextToView", () => goOn(false)),
     // VS Code expands an item that is clicked only if it has no command.
@@ -190,10 +221,10 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
     }
     if (parent.kind === "pullRequest") {
       const { number } = parent.pullRequest;
-      const { files } = await this.reviews.open(number);
+      const { files, since } = await this.reviews.open(number);
       return [
         { kind: "comments", number },
-        { kind: "files", number, files },
+        { kind: "files", number, files, since },
       ];
     }
     if (parent.kind !== "files") {
@@ -234,7 +265,10 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         // Keeps it as it was left when the list is drawn again.
         item.id = `${node.number}/files`;
         item.iconPath = new vscode.ThemeIcon("files");
-        item.description = viewedCount(node.files);
+        item.contextValue = "files";
+        item.description = [viewedCount(node.files), node.since && `since ${shortHash(node.since)}`]
+          .filter(Boolean)
+          .join(" · ");
         item.command = showDiff(node.number);
         return item;
       }
@@ -275,6 +309,24 @@ function viewedCount(files: ChangedFile[]): string {
   const marked = files.filter(({ viewed }) => viewed !== null);
   const viewed = marked.filter(({ viewed }) => viewed === "viewed");
   return marked.length > 0 ? `${viewed.length} of ${marked.length} viewed` : String(files.length);
+}
+
+function shortHash(hash: string): string {
+  return hash.slice(0, 8);
+}
+
+/** Worded as in the TUI's menu. */
+function choiceLabel(choice: ChangesChoice): string {
+  switch (choice.kind) {
+    case "all":
+      return "All changes";
+    case "sinceReview":
+      return `Since your last review, of ${shortHash(choice.since ?? "")}`;
+    case "lastCommits":
+      return choice.count === 1
+        ? `Last commit: ${choice.subject}`
+        : `Last ${choice.count} commits, from: ${choice.subject}`;
+  }
 }
 
 function messageOf(error: unknown): string {
@@ -345,10 +397,10 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
 
   constructor(private readonly reviews: Reviews) {}
 
-  /** Has the whole diffs open read again, in the order that files are now in. */
-  reorder(): void {
+  /** Has the diffs open that `which` picks read again. */
+  reread(which: (shown: { number: number; file: string | undefined }) => boolean): void {
     for (const { uri } of vscode.workspace.textDocuments) {
-      if (uri.scheme === DIFF && !shownBy(uri).file) {
+      if (uri.scheme === DIFF && which(shownBy(uri))) {
         this.changed.fire(uri);
       }
     }
@@ -384,6 +436,14 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const { number, file } = shownBy(uri);
+    const { files, since } = await this.reviews.open(number);
+    if (file && since && !files.some(({ displayPath }) => displayPath === file)) {
+      this.forget(uri);
+      const text = `No changes to ${file} since ${shortHash(since)}`;
+      // Without rows, so that the colours of the diff that was there go.
+      this.shown.set(uri.toString(), { diff: { id: 0, rows: [], threads: [] }, text, threads: [], placed: [] });
+      return text;
+    }
     const slot = this.slots.get(uri.toString()) ?? this.nextSlot++;
     this.slots.set(uri.toString(), slot);
     const [diff, { threads }] = await Promise.all([

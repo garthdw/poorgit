@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use poorgit_agents::{Agent, Agents, Via};
 use poorgit_core::reviews::Loaded;
-use poorgit_core::{AgentCommand, Command, Review, ShownDiff};
+use poorgit_core::{AgentCommand, Changes, Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
@@ -332,6 +332,43 @@ fn project_agent(agent: &Agent) -> AgentRow {
     }
 }
 
+/// Some of a pull request's changes, which the user can choose to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesChoice {
+    pub kind: ChangesKind,
+    /// What to give `BridgeCommand::ShowChangesSince` for them.
+    pub since: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangesKind {
+    All,
+    /// Those since the user's last review.
+    SinceReview,
+    /// Those of the last `count` commits, from the one with `subject` on.
+    LastCommits {
+        count: u32,
+        subject: String,
+    },
+}
+
+pub(crate) fn project_changes(review: &Review) -> Vec<ChangesChoice> {
+    let choices = review.changes_to_show().into_iter();
+    choices
+        .map(|changes| ChangesChoice {
+            since: changes.since(),
+            kind: match changes {
+                Changes::All => ChangesKind::All,
+                Changes::SinceReview(_) => ChangesKind::SinceReview,
+                Changes::LastCommits { count, first, .. } => ChangesKind::LastCommits {
+                    count,
+                    subject: first.subject.clone(),
+                },
+            },
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use poorgit_core::{ReviewCommand, ReviewEvent};
@@ -351,7 +388,7 @@ mod tests {
     use super::*;
     use crate::{Answer, BridgeEvent, BridgeState, FailureOf, OpenChanges, answer_event, lock};
     use poorgit_core::{BranchComparison, CountedDiff};
-    use poorgit_git::{CommitChanges, LineCounts, MainComparison};
+    use poorgit_git::{CommitChanges, CommitSubject, LineCounts, MainComparison};
 
     const DIFF: [&str; 9] = [
         "diff --git a/a.rs b/a.rs",
@@ -766,6 +803,84 @@ mod tests {
         let again = ask();
         assert!(again.commands.is_empty(), "they are known");
         assert_eq!(counts(&again)?, Some(one_line));
+        Ok(())
+    }
+
+    #[test]
+    fn shows_only_the_changes_since_a_commit() -> Result<(), String> {
+        let state = state_reviewing();
+        let commit = |hash: &str| CommitSubject {
+            hash: hash.into(),
+            subject: format!("Commit {hash}"),
+        };
+        let history = Event::Review(ReviewEvent::ReviewCommitsFetched {
+            commits: review().commits,
+            fetched: Ok(FetchedCommits {
+                merge_base: "start".into(),
+                history: vec![commit("head"), commit("seen")],
+            }),
+        });
+        let ready = |answer: &Answer| match answer.events.last() {
+            Some(BridgeEvent::PullRequestReady {
+                start,
+                since,
+                choices,
+                ..
+            }) => Ok((start.clone(), since.clone(), choices.clone())),
+            _ => Err(format!("not ready: {:?}", answer.events)),
+        };
+        let choices = vec![
+            ChangesChoice {
+                kind: ChangesKind::All,
+                since: None,
+            },
+            ChangesChoice {
+                kind: ChangesKind::LastCommits {
+                    count: 1,
+                    subject: "Commit head".into(),
+                },
+                since: Some("seen".into()),
+            },
+        ];
+        let all = ("start".to_owned(), None, choices.clone());
+        assert_eq!(ready(&answer_event(history, &state))?, all);
+
+        let show = |since: Option<&str>| {
+            lock(&state).show_changes_since("PR".into(), since.map(str::to_owned))
+        };
+        let asked = show(Some("seen"))?;
+        assert!(asked.events.is_empty());
+        assert!(matches!(
+            asked.commands[..],
+            [Command::Review(ReviewCommand::FindReviewStart { .. })]
+        ));
+        let found = |start: Result<&str, &str>| {
+            Event::Review(ReviewEvent::ReviewStartFound {
+                id: "PR".into(),
+                commits: review().commits,
+                since: "seen".into(),
+                start: start.map(str::to_owned).map_err(str::to_owned),
+            })
+        };
+        let answer = answer_event(found(Ok("moved")), &state);
+        assert_eq!(
+            ready(&answer)?,
+            ("moved".into(), Some("seen".into()), choices)
+        );
+        assert!(matches!(
+            &answer.commands[..],
+            [Command::Review(ReviewCommand::LoadReviewFiles { range }), ..]
+                if range.0.as_deref() == Some("moved")
+        ));
+        assert_eq!(ready(&show(None)?)?, all);
+
+        show(Some("seen"))?;
+        let answer = answer_event(found(Err("offline")), &state);
+        assert!(matches!(
+            &answer.events[0],
+            BridgeEvent::Failed { of: Some(FailureOf::Viewing), message } if message == "offline"
+        ));
+        assert_eq!(ready(&answer)?, all, "it falls back to all of them");
         Ok(())
     }
 

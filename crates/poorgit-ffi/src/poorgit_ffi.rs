@@ -12,9 +12,9 @@ use poorgit_git::bstr::BString;
 use poorgit_graph::PipeKind;
 
 pub use review::{
-    Checks, FfiAgent, FfiAgents, FfiComment, FfiCommentTarget, FfiPullRequest, FfiRemark,
-    FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind, ThreadState, Verdict,
-    ViewedState,
+    Checks, FfiAgent, FfiAgents, FfiChangesChoice, FfiChangesKind, FfiComment, FfiCommentTarget,
+    FfiPullRequest, FfiRemark, FfiRowKind, FfiRowPlace, FfiThread, FfiThreadRows, RemarkKind,
+    ThreadState, Verdict, ViewedState,
 };
 
 uniffi::setup_scaffolding!();
@@ -543,6 +543,10 @@ pub enum FfiCommand {
     OpenPullRequest {
         id: String,
     },
+    ShowChangesSince {
+        pull_request: String,
+        since: Option<String>,
+    },
     MarkViewed {
         pull_request: String,
         path: BString,
@@ -649,7 +653,9 @@ pub enum FfiEvent {
     PullRequestReady {
         id: String,
         head: String,
-        merge_base: String,
+        start: String,
+        since: Option<String>,
+        choices: Vec<FfiChangesChoice>,
     },
     ThreadsLoaded {
         pull_request: String,

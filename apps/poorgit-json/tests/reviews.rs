@@ -245,7 +245,10 @@ fn serves_a_pull_request_with_its_threads_on_the_rows_of_its_diff() -> Result<()
     );
     assert_eq!(
         ready,
-        Some(json!({ "id": "PR", "head": head.trim(), "mergeBase": base.trim() }))
+        Some(json!({
+            "id": "PR", "head": head.trim(), "start": base.trim(), "since": null,
+            "choices": [{ "kind": "all", "since": null }]
+        }))
     );
     let of = json!({ "kind": "pullRequest", "id": "PR" });
     let listed = listed.context("no files are listed")?;
@@ -445,6 +448,48 @@ fn marks_files_as_viewed_and_sends_the_marks_before_it_stops() -> Result<()> {
     for path in ["path1=a", "path2=file"] {
         assert!(sent.contains(path), "{sent}");
     }
+    Ok(())
+}
+
+#[test]
+fn shows_only_the_changes_since_a_commit() -> Result<()> {
+    let dir = reviewed()?;
+    let repository = dir.path().join("repository");
+    let hash = || anyhow::Ok(git(&repository, &["rev-parse", "HEAD"])?.trim().to_owned());
+    let seen = hash()?;
+    std::fs::write(repository.join("a"), "newer\n")?;
+    git(&repository, &["commit", "-qam", "Again"])?;
+    let gh = std::fs::read_to_string(dir.path().join("gh"))?;
+    write_executable(&dir.path().join("gh"), &gh.replace(&seen, &hash()?))?;
+
+    let mut server = Server::start(dir.path())?;
+    server.initialize(&repository)?;
+    server.notify("loadPullRequests", Value::Null)?;
+    server.event("pullRequestsLoaded")?;
+    server.notify("openPullRequest", json!({ "id": "PR" }))?;
+    let show = |since: Value| json!({ "pullRequest": "PR", "since": since });
+    // A frontend that restarts it shows what was shown before, without waiting for the commits.
+    server.notify("showChangesSince", show(seen.as_str().into()))?;
+    let ready = server.event("pullRequestReady")?;
+    assert_eq!(
+        (&ready["since"], &ready["start"]),
+        (&json!(seen), &json!(seen))
+    );
+    assert_eq!(
+        ready["choices"],
+        json!([
+            { "kind": "all", "since": null },
+            { "kind": "lastCommits", "count": 1, "subject": "Again", "since": seen }
+        ])
+    );
+    let paths = |files: &Value| -> Vec<Value> {
+        let files = files["files"].as_array().into_iter().flatten();
+        files.map(|file| file["path"].clone()).collect()
+    };
+    assert_eq!(paths(&server.event("commitFilesLoaded")?), ["a"]);
+    server.notify("showChangesSince", show(Value::Null))?;
+    assert_eq!(server.event("pullRequestReady")?["since"], Value::Null);
+    assert_eq!(paths(&server.event("commitFilesLoaded")?), ["a", "file"]);
     Ok(())
 }
 
