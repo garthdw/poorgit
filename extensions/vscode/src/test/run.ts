@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import { runTests } from "@vscode/test-electron";
 
-import { createFixture } from "./fixture";
+import { Fixture } from "./fixture";
 
 /** Runs `suite.ts` in the oldest VS Code that the extension supports, on a made-up repository. */
 async function main(): Promise<void> {
@@ -13,7 +13,7 @@ async function main(): Promise<void> {
   // Not in the checkout, as VS Code makes sockets in its profile, whose paths can't be long.
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "poorgit-"));
   try {
-    const { repository, env } = createFixture(directory);
+    const { repository, env } = Fixture.create(directory);
     const profile = path.join(directory, "profile");
     fs.mkdirSync(path.join(profile, "User"), { recursive: true });
     // Its log would be mostly of agents that no one is signed in to.
