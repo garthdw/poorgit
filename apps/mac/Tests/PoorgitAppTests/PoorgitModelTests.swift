@@ -311,7 +311,8 @@ private extension DiffRow {
 private func pullRequest(id: String) -> FfiPullRequest {
     FfiPullRequest(
         id: id, number: 1, title: "", author: "", body: "", headBranch: "", baseBranch: "", head: "", url: "",
-        isDraft: false, checks: nil, hasConflicts: false, autoMerge: false, basedOn: nil, stack: nil, pending: 0
+        isDraft: false, checks: nil, hasConflicts: false, autoMerge: false, basedOn: nil, stack: nil,
+        place: FfiListPlace(indent: 0, isBased: false, on: nil, rail: nil), pending: 0
     )
 }
 

@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, CredentialKind, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
 import { type Diff, Reviews } from "./reviews";
 
@@ -266,12 +266,14 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
   getTreeItem(node: Node): vscode.TreeItem {
     switch (node.kind) {
       case "pullRequest": {
-        const { number, title, author, body, isDraft, checks, hasConflicts, autoMerge, headBranch, baseBranch } =
+        const { number, title, author, body, isDraft, checks, hasConflicts, autoMerge, headBranch, baseBranch, place } =
           node.pullRequest;
-        const item = new vscode.TreeItem(`#${number} ${title}`, vscode.TreeItemCollapsibleState.Collapsed);
+        const label = `${joined(place)}#${number} ${title}`;
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Collapsed);
         item.id = String(number);
         item.description = [
           checks && CHECKS[checks].mark,
+          place.on !== null && `on #${place.on}`,
           hasConflicts && "conflicts",
           autoMerge && "auto-merge",
           author,
@@ -336,6 +338,15 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       }
     }
   }
+}
+
+const RAILS: Record<NonNullable<ListPlace["rail"]>, string> = { lowest: "┌", middle: "│", highest: "└" };
+
+/** What joins a pull request to its stack or the one it is based on, as in the TUI. */
+function joined({ indent, isBased, rail }: ListPlace): string {
+  const marks = `${isBased ? "↳" : ""}${rail ? RAILS[rail] : ""}`;
+  // An em space, as VS Code may drop plain ones at the start.
+  return "\u2003".repeat(indent) + (marks && `${marks} `);
 }
 
 /** How many of `files` the user has viewed, of those that can be, or only how many there are until that is known. */

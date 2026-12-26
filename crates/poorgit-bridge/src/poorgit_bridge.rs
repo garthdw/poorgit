@@ -33,8 +33,8 @@ use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
 
 pub use review::{
-    AgentRow, AgentRows, ChangesChoice, ChangesKind, CommentTarget, PullRequestRow, ReviewComment,
-    ReviewRemark, ReviewThread, RowKind, RowPlace, StackPlace, ThreadRows,
+    AgentRow, AgentRows, ChangesChoice, ChangesKind, CommentTarget, ListPlace, PullRequestRow,
+    ReviewComment, ReviewRemark, ReviewThread, RowKind, RowPlace, StackPlace, ThreadRows,
 };
 use review::{
     Rendering, agent_id, project_agents, project_pull_requests, project_thread_rows,
@@ -535,7 +535,7 @@ pub enum BridgeEvent {
         branch: String,
         comparison: Option<ComparisonRows>,
     },
-    /// The open pull requests, the last updated first, or why there are none to list. It comes
+    /// The open pull requests, the last updated first but for those that go together, or why there are none to list. It comes
     /// again by itself while the hosting service has yet to say which conflict, and once one is
     /// changed over the bridge. One that is open is loaded again if its commits changed.
     PullRequestsLoaded {
