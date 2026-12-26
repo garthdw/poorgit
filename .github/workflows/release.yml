@@ -3,9 +3,21 @@ name: release
 on:
   release:
     types: [published]
+  # Builds the binaries without publishing them, as a release that can't be built is already public.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/macos-frameworks/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -51,7 +63,10 @@ jobs:
           if-no-files-found: error
 
   goreleaser:
+    if: github.event_name == 'release'
     needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
