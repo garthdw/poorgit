@@ -1,9 +1,9 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Question, Verdict } from "./client";
 import { Decorations } from "./decorations";
 import { Messages } from "./messages";
+import type { ChangedFile, ChangesChoice, Comment, Credential, ListPlace, PullRequest, Question, Verdict } from "./protocol";
 import { type Diff, type Review, Reviews } from "./reviews";
 import { authorOf, Threads } from "./threads";
 
@@ -23,7 +23,7 @@ const DONE_SHOWN_MS = 5_000;
 const LOG_IN =
   "Pull requests are listed with the GitHub CLI. If you haven't, install it from cli.github.com and log in with `gh auth login`, then refresh.";
 
-const CREDENTIALS: Record<CredentialKind, string> = {
+const CREDENTIALS: Record<Credential, string> = {
   username: "Username, to fetch the pull request",
   password: "Password, to fetch the pull request",
   passphrase: "Passphrase of the SSH key, to fetch the pull request",

@@ -1,27 +1,23 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import {
-  type Agents,
-  type ChangedFile,
-  type ChangedFiles,
-  type ChangesOf,
-  Client,
-  type Command,
-  type CommentTarget,
-  type Commits,
-  type Conversation,
-  type CredentialKind,
-  type DiffView,
-  type Event,
-  type Initialized,
-  type Offered,
-  type Path,
-  type PullRequest,
-  type Row,
-  type ThreadRows,
-  type Verdict,
-} from "./client";
+import { type ChangedFiles, Client, type Commits, type Conversation, type Offered } from "./client";
+import type {
+  Agents,
+  ChangedFile,
+  ChangesOf,
+  Command,
+  CommentTarget,
+  Credential,
+  DiffView,
+  Event,
+  Initialized,
+  Path,
+  PullRequest,
+  Row,
+  ThreadRows,
+  Verdict,
+} from "./protocol";
 
 /** How long the files wait for their order before they are listed by path. */
 const ORDER_WAIT_MS = 400;
@@ -116,7 +112,7 @@ export class Reviews implements vscode.Disposable {
   /** Asks which of these remotes pull requests go into. */
   askForRemote: (remotes: string[]) => Promise<string | undefined> = async () => undefined;
   /** Asks for what git needs to fetch. */
-  askForCredential: (credential: CredentialKind, isSecret: boolean) => Promise<string | undefined> = async () =>
+  askForCredential: (credential: Credential, isSecret: boolean) => Promise<string | undefined> = async () =>
     undefined;
   /** Told why `poorgit-json` stopped by itself, once it had started. All fails until `reset`. */
   onStopped: (failure: Error) => void = () => {};
