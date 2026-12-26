@@ -64,7 +64,7 @@ impl Repo {
         let index = self.repo.index_or_empty()?;
         let ignores_case = self.repo.config_snapshot().boolean("core.ignoreCase") == Some(true);
         let composes_accents = self.composes_accents();
-        let entries = index.prepare_icase_backing();
+        let entries = index.prepare_icase_backing(gix::index::accelerate::Mode::Lazy);
         // git finds a file whose name is spelled otherwise on disk.
         let tracked = |path: &BStr| {
             let path = if composes_accents {
