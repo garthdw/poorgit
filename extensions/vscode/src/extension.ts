@@ -1,10 +1,11 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Question, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Question, Verdict } from "./client";
 import { Decorations } from "./decorations";
 import { Messages } from "./messages";
-import { type Diff, Reviews } from "./reviews";
+import { type Diff, type Review, Reviews } from "./reviews";
+import { authorOf, Threads } from "./threads";
 
 const DIFF = "poorgit-diff";
 const DESCRIPTION = "poorgit-description";
@@ -16,6 +17,9 @@ const FILE_ORDER = "poorgit.fileOrder";
 /** `poorgit-json` restarts by itself no sooner than this, as what stopped it may stop it again. */
 const RESTART_AGAIN_MS = 60_000;
 
+/** How long the status bar says that a comment was sent. */
+const DONE_SHOWN_MS = 5_000;
+
 const LOG_IN =
   "Pull requests are listed with the GitHub CLI. If you haven't, install it from cli.github.com and log in with `gh auth login`, then refresh.";
 
@@ -26,6 +30,28 @@ const CREDENTIALS: Record<CredentialKind, string> = {
   pin: "PIN of the SSH key, to fetch the pull request",
   token: "Two-factor token, to fetch the pull request",
 };
+
+/** Worded as in the TUI. */
+const VERDICTS: { label: string; verdict: Verdict; title: (number: number) => string; detail: string }[] = [
+  {
+    label: "Comment",
+    verdict: "comment",
+    title: (number) => `Review #${number}`,
+    detail: "With this summary, which can be empty",
+  },
+  {
+    label: "Approve",
+    verdict: "approve",
+    title: (number) => `Approve #${number}`,
+    detail: "With this summary, which can be empty",
+  },
+  {
+    label: "Request changes",
+    verdict: "requestChanges",
+    title: (number) => `Request changes to #${number}`,
+    detail: "With this summary",
+  },
+];
 
 type PullRequestNode = { kind: "pullRequest"; pullRequest: PullRequest };
 
@@ -79,8 +105,17 @@ export function activate(context: vscode.ExtensionContext): void {
     tree.changed.fire();
     descriptions.reload();
   };
-  reviews.onMoved = (number) => diffs.reread((shown) => shown.number === number);
+  reviews.onMoved = (number) => {
+    diffs.reread((shown) => shown.number === number);
+    vscode.window.showInformationMessage(`#${number} has new commits, which its diffs now show`);
+  };
   reviews.onOrderReady = (diff) => diffs.reload(diff);
+  const conversations = new PageDocuments((number) => comments(reviews, number));
+  reviews.onThreadsChanged = (number) => {
+    diffs.placeThreadsAgain(number);
+    conversations.reload(number);
+    tree.changed.fire();
+  };
   const failed = (message: string) => {
     vscode.window.showErrorMessage(message);
     // VS Code has already changed the checkbox.
@@ -153,12 +188,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const { index, question } = chosen;
-      const send = async (message: string | null) => {
-        const done = await inProgress("Sending to GitHub", () => make(index, message));
-        if (done !== null) {
-          vscode.window.showInformationMessage(done);
-        }
-      };
+      const send = (message: string | null) => sendToGithub(() => make(index, message));
       if (question?.message != null) {
         await messages.write({ ...question, text: question.message, send });
       } else if (!question || (await confirms(question))) {
@@ -168,6 +198,59 @@ export function activate(context: vscode.ExtensionContext): void {
       showError(error);
     }
   };
+  /** Submits the user's review of a pull request, with the verdict and summary that it asks for. */
+  const submitReview = async (node?: Node) => {
+    const number = numberOf(node);
+    if (number === undefined) {
+      return;
+    }
+    try {
+      const { head } = await inProgress("Loading the pull request", () => reviews.open(number));
+      const pending = (await reviews.find(number))?.pending ?? 0;
+      const title = `Submit review of #${number}${pending > 0 ? ` (${pending} pending)` : ""}`;
+      const chosen = await vscode.window.showQuickPick(VERDICTS, { title });
+      if (chosen) {
+        await messages.write({
+          title: chosen.title(number),
+          detail: chosen.detail,
+          text: "",
+          send: (summary) => sendToGithub(() => reviews.submit(number, head, chosen.verdict, summary.trim())),
+        });
+      }
+    } catch (error) {
+      showError(error);
+    }
+  };
+  /** Opens a box for a comment on the lines selected. */
+  const startComment = async () => {
+    const { start, end } = vscode.window.activeTextEditor?.selection ?? {};
+    if (start && end) {
+      // Lines selected whole end at the start of the next one.
+      const last = end.character === 0 && end.line > start.line ? end.line - 1 : end.line;
+      const range = { startLineNumber: start.line + 1, startColumn: 1, endLineNumber: last + 1, endColumn: 1 };
+      await vscode.commands.executeCommand("workbench.action.addComment", { range });
+    }
+  };
+  /** A command for what the user wrote in a comment box, or for a thread from its title. */
+  const written =
+    (send: (reply: vscode.CommentReply) => Promise<string | null>) =>
+    async (from: vscode.CommentReply | vscode.CommentThread) => {
+      const isReply = "thread" in from;
+      try {
+        const done = await send(isReply ? from : { thread: from, text: "" });
+        if (done !== null) {
+          vscode.window.setStatusBarMessage(done, DONE_SHOWN_MS);
+        }
+      } catch (error) {
+        if (!(error instanceof vscode.CancellationError)) {
+          showError(error);
+        }
+        if (isReply) {
+          // VS Code empties the box unless the command fails.
+          throw error;
+        }
+      }
+    };
   /** Asks which changes to show of a pull request. */
   const showChangesSince = async (node?: Node) => {
     const number = numberOf(node);
@@ -198,7 +281,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const providers = {
     [DIFF]: diffs,
     [DESCRIPTION]: descriptions,
-    [COMMENTS]: new PageDocuments((number) => comments(reviews, number)),
+    [COMMENTS]: conversations,
   };
   const refresh = () => {
     reviews.reset();
@@ -237,6 +320,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("poorgit.showDiff", openDiff),
     vscode.commands.registerCommand("poorgit.showChangesSince", showChangesSince),
     vscode.commands.registerCommand("poorgit.merge", (node?: Node) => offer(node, "loadMerges")),
+    vscode.commands.registerCommand("poorgit.submitReview", submitReview),
+    vscode.commands.registerCommand("poorgit.startComment", startComment),
+    vscode.commands.registerCommand("poorgit.comment", written((reply) => diffs.threads.comment(reply))),
+    vscode.commands.registerCommand("poorgit.sendToAgent", written((reply) => diffs.threads.sendToAgent(reply))),
+    vscode.commands.registerCommand("poorgit.deleteComment", (comment: vscode.Comment) =>
+      diffs.threads.deleteComment(comment).catch(showError),
+    ),
     vscode.commands.registerCommand("poorgit.sendMessage", () => messages.send().catch(showError)),
     vscode.commands.registerCommand("poorgit.stack", (node?: Node) => offer(node, "loadStackLink")),
     vscode.commands.registerCommand("poorgit.toggleViewed", () => goOn(true)),
@@ -311,8 +401,9 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
   getTreeItem(node: Node): vscode.TreeItem {
     switch (node.kind) {
       case "pullRequest": {
-        const { number, title, author, body, isDraft, checks, hasConflicts, autoMerge, headBranch, baseBranch, place } =
+        const { number, title, author, body, isDraft, checks, hasConflicts, autoMerge, headBranch, baseBranch } =
           node.pullRequest;
+        const { place, pending } = node.pullRequest;
         const label = `${joined(place)}#${number} ${title}`;
         const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Collapsed);
         item.id = String(number);
@@ -323,6 +414,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
           autoMerge && "auto-merge",
           author,
           isDraft && "draft",
+          pending > 0 && `${pending} pending`,
         ]
           .filter(Boolean)
           .join(" · ");
@@ -425,6 +517,14 @@ function inProgress<T>(title: string, task: () => Promise<T>): Thenable<T> {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, task);
 }
 
+/** Makes a change on GitHub, and tells the user what `change` says was done. */
+async function sendToGithub(change: () => Promise<string | null>): Promise<void> {
+  const done = await inProgress("Sending to GitHub", change);
+  if (done !== null) {
+    vscode.window.showInformationMessage(done);
+  }
+}
+
 async function confirms({ title, detail, verb }: Question): Promise<boolean> {
   const button = verb.charAt(0).toUpperCase() + verb.slice(1);
   return (await vscode.window.showInformationMessage(title, { modal: true, detail }, button)) === button;
@@ -470,11 +570,12 @@ function shownBy({ query }: vscode.Uri): { number: number; file: string | undefi
 }
 
 interface ShownDiff {
+  number: number;
   diff: Diff;
   text: string;
-  threads: Thread[];
-  /** `threads` as VS Code shows them, once the document has `text`. */
-  placed: vscode.CommentThread[] | undefined;
+  review: Review;
+  /** Whether the threads are on their rows, which waits until the document has `text`. */
+  isPlaced: boolean;
 }
 
 /** Diffs as documents, with their colours, and the threads on their lines. */
@@ -482,7 +583,7 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
   readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
   private readonly decorations = new Decorations();
-  private readonly controller = vscode.comments.createCommentController("poorgit", "Pull request review");
+  readonly threads: Threads;
   /** By URI, for the documents open. */
   private readonly shown = new Map<string, ShownDiff>();
   /** Where `poorgit-json` keeps the diff of each document, by URI. */
@@ -502,7 +603,9 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
     vscode.workspace.onDidCloseTextDocument(({ uri }) => this.close(uri)),
   ];
 
-  constructor(private readonly reviews: Reviews) {}
+  constructor(private readonly reviews: Reviews) {
+    this.threads = new Threads(reviews, (uri) => this.shown.get(uri.toString()));
+  }
 
   /** Has the diffs open that `which` picks read again. */
   reread(which: (shown: { number: number; file: string | undefined }) => boolean): void {
@@ -548,18 +651,18 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
       this.forget(uri);
       const text = `No changes to ${file} since ${shortHash(since)}`;
       // Without rows, so that the colours of the diff that was there go.
-      this.shown.set(uri.toString(), { diff: { id: 0, rows: [], threads: [] }, text, threads: [], placed: [] });
+      const diff = { id: 0, slot: -1, rows: [], threads: [] };
+      this.shown.set(uri.toString(), { number, diff, text, review: await this.reviews.open(number), isPlaced: true });
       return text;
     }
     const slot = this.slots.get(uri.toString()) ?? this.nextSlot++;
     this.slots.set(uri.toString(), slot);
-    const [diff, { threads }] = await Promise.all([
-      this.reviews.diff(slot, number, file),
-      this.reviews.open(number),
-    ]);
+    const diff = await this.reviews.diff(slot, number, file);
+    // Again, as it may have been refreshed meanwhile.
+    const review = await this.reviews.open(number);
     this.forget(uri);
     const text = diff.rows.map((row) => row.spans.map((span) => span.text).join("")).join("\n");
-    this.shown.set(uri.toString(), { diff, text, threads, placed: undefined });
+    this.shown.set(uri.toString(), { number, diff, text, review, isPlaced: false });
     // No event tells of a document read again that is the same.
     const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
     if (open) {
@@ -568,40 +671,29 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
     return text;
   }
 
-  /** Puts the threads on their rows once the document has them: an edit moves those there before. */
+  /** Follows what is said on a pull request in the diffs of it. */
+  placeThreadsAgain(number: number): void {
+    for (const document of vscode.workspace.textDocuments) {
+      const shown = this.shown.get(document.uri.toString());
+      if (shown?.number === number) {
+        shown.isPlaced = false;
+        this.placeThreads(document);
+      }
+    }
+  }
+
+  /** Puts the threads on their rows once the document has them. */
   private placeThreads(document: vscode.TextDocument): void {
     const { uri } = document;
     const shown = this.shown.get(uri.toString());
-    if (!shown || shown.placed || document.getText() !== shown.text) {
-      return;
+    if (shown && !shown.isPlaced && document.getText() === shown.text) {
+      shown.isPlaced = true;
+      this.threads.place(uri, shown);
     }
-    shown.placed = shown.diff.threads.flatMap(({ thread: id, lastRow }) => {
-      const thread = shown.threads.find((thread) => thread.id === id);
-      if (!thread) {
-        return [];
-      }
-      const placed = this.controller.createCommentThread(
-        uri,
-        new vscode.Range(lastRow, 0, lastRow, 0),
-        thread.comments.map((comment) => ({
-          author: { name: authorOf(comment) },
-          body: new vscode.MarkdownString(comment.body),
-          mode: vscode.CommentMode.Preview,
-          timestamp: new Date(comment.created * 1000),
-        })),
-      );
-      placed.canReply = false;
-      placed.label = `${thread.place} · ${thread.state}`;
-      placed.collapsibleState =
-        thread.state === "resolved"
-          ? vscode.CommentThreadCollapsibleState.Collapsed
-          : vscode.CommentThreadCollapsibleState.Expanded;
-      return [placed];
-    });
   }
 
   dispose(): void {
-    vscode.Disposable.from(this.decorations, this.controller, ...this.subscriptions).dispose();
+    vscode.Disposable.from(this.decorations, this.threads, ...this.subscriptions).dispose();
   }
 
   private decorate(editor: vscode.TextEditor): void {
@@ -623,8 +715,7 @@ class DiffDocuments implements vscode.TextDocumentContentProvider, vscode.Dispos
   }
 
   private forget(uri: vscode.Uri): void {
-    const shown = this.shown.get(uri.toString());
-    shown?.placed?.forEach((thread) => thread.dispose());
+    this.threads.clear(uri);
     this.shown.delete(uri.toString());
   }
 }
@@ -665,7 +756,7 @@ async function description(reviews: Reviews, number: number): Promise<string> {
   const conflicting = reviews.conflictingPaths(pullRequest);
   const { title, author, headBranch, baseBranch, basedOn, stack, checks, hasConflicts, autoMerge } = pullRequest;
   const by = [
-    `<b>${escapeHtml(author || DELETED)}</b>`,
+    `<b>${escapeHtml(authorOf({ author }))}</b>`,
     lines && `${colored("green", `+${lines.added}`)} ${colored("red", `-${lines.deleted}`)}`,
     faint(`${headBranch} → ${baseBranch}${basedOn === null ? "" : ` (#${basedOn})`}`),
   ];
@@ -716,22 +807,16 @@ function escapeHtml(text: string): string {
 /** Every comment on a pull request, those no longer on the diff included. */
 async function comments(reviews: Reviews, number: number): Promise<string> {
   const { threads, remarks } = await reviews.open(number);
-  const said = (comment: Comment, how: string) =>
+  const said = (comment: Omit<Comment, "id" | "isPending">, how: string) =>
     `**${authorOf(comment)}** ${how} on ${new Date(comment.created * 1000).toLocaleString()}\n\n${comment.body}`;
   const items = [
     ...remarks.map((remark) => said(remark, remark.kind)),
     ...threads.map((thread) =>
       [
         `### \`${thread.place}\` · ${thread.state}${thread.isOutdated ? " · lines changed since" : ""}`,
-        ...thread.comments.map((comment) => said(comment, "commented")),
+        ...thread.comments.map((comment) => said(comment, comment.isPending ? "commented, still pending," : "commented")),
       ].join("\n\n"),
     ),
   ];
   return items.join("\n\n---\n\n") || "No comments";
-}
-
-const DELETED = "a deleted account";
-
-function authorOf(comment: Comment): string {
-  return comment.author || DELETED;
 }

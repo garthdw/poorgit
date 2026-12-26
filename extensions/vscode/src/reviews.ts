@@ -2,11 +2,13 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 
 import {
+  type Agents,
   type ChangedFile,
   type ChangedFiles,
   type ChangesOf,
   Client,
   type Command,
+  type CommentTarget,
   type Commits,
   type Conversation,
   type CredentialKind,
@@ -18,6 +20,7 @@ import {
   type PullRequest,
   type Row,
   type ThreadRows,
+  type Verdict,
 } from "./client";
 
 /** How long the files wait for their order before they are listed by path. */
@@ -45,7 +48,9 @@ export interface Offers extends Pick<Offered, "title" | "offers"> {
 export interface Diff {
   /** What `onOrderReady` names it by. */
   id: number;
+  slot: number;
   rows: Row[];
+  /** Replaced as threads are added and deleted, which `onThreadsChanged` tells of. */
   threads: ThreadRows[];
 }
 
@@ -75,6 +80,8 @@ export class Reviews implements vscode.Disposable {
   private readonly since = new Map<string, string>();
   /** The diff being rendered, by its ID. */
   private readonly renderings = new Map<number, Rendering>();
+  /** The diff that `poorgit-json` has in each slot, once it is rendered. */
+  private readonly diffs = new Map<number, Diff>();
   /**
    * Settled once the diffs asked for are rendered. Each waits for the last: macOS can fail to open
    * many ptys at once, and a renderer may use every core.
@@ -89,6 +96,8 @@ export class Reviews implements vscode.Disposable {
   private changing: PromiseWithResolvers<string | null> | undefined;
   /** Settled once the changes asked for are made. Each waits for the last, as no answer names its own. */
   private lastChanged: Promise<unknown> = Promise.resolve();
+  /** The answer to `agents`. */
+  private finding: PromiseWithResolvers<Agents> | undefined;
   /** The pull requests whose marks on viewed files are being sent, by ID. */
   private readonly saving = new Set<string>();
   private canOrder = false;
@@ -100,6 +109,8 @@ export class Reviews implements vscode.Disposable {
   onListed: () => void = () => {};
   /** Told of a pull request whose commits are others than those its diffs were read from. */
   onMoved: (number: number) => void = () => {};
+  /** Told of a pull request whose threads, or what else was said on it, are others than before. */
+  onThreadsChanged: (number: number) => void = () => {};
   /** Told of a diff that was rendered by path, as the order of its files took long. */
   onOrderReady: (diff: number) => void = () => {};
   /** Asks which of these remotes pull requests go into. */
@@ -246,6 +257,7 @@ export class Reviews implements vscode.Disposable {
   /** Forgets the diff in `slot`, once it is no longer shown. */
   stopDiff(slot: number): void {
     this.send({ method: "stopDiff", params: { slot } });
+    this.diffs.delete(slot);
     for (const [id, rendering] of this.renderings) {
       if (rendering.slot === slot) {
         this.renderings.delete(id);
@@ -296,19 +308,70 @@ export class Reviews implements vscode.Disposable {
       title,
       offers,
       make: (index, message) =>
-        this.change({ method: "makeChange", params: { offered: offeredAs, index, message } }, client),
+        this.change(() => ({ method: "makeChange", params: { offered: offeredAs, index, message } }), client),
     };
   }
 
-  /** Has `client` change a pull request, and gives what to tell the user. */
-  private change(command: Command, client: Client | undefined): Promise<string | null> {
+  /** Adds a comment on rows of `diff` to the user's pending review of its pull request. */
+  comment(diff: Diff, firstRow: number, lastRow: number, body: string): Promise<string | null> {
+    return this.change(() => ({
+      method: "commentInReview",
+      params: { slot: this.slotOf(diff), firstRow, lastRow, body },
+    }));
+  }
+
+  async reply(number: number, thread: string, body: string): Promise<string | null> {
+    const { id: pullRequest } = await this.opening(number);
+    return this.change(() => ({ method: "replyToThread", params: { pullRequest, thread, body } }));
+  }
+
+  /** Deletes a comment of the user's pending review. */
+  async deleteComment(number: number, id: string): Promise<void> {
+    const { id: pullRequest } = await this.opening(number);
+    await this.change(() => ({ method: "deleteReviewComment", params: { pullRequest, id } }));
+  }
+
+  /** Submits the user's review of a pull request, which they saw at the commit `head`. */
+  async submit(number: number, head: string, verdict: Verdict, summary: string): Promise<string | null> {
+    const { id: pullRequest } = await this.opening(number);
+    if ((await this.find(number))?.head !== head) {
+      throw new Error(`#${number} has new commits. Look at them before you send this`);
+    }
+    return this.change(() => ({ method: "submitReview", params: { pullRequest, verdict, summary } }));
+  }
+
+  async agents(): Promise<Agents> {
+    await this.start();
+    if (!this.finding) {
+      this.finding = pending();
+      this.send({ method: "findAgents" });
+    }
+    return this.finding.promise;
+  }
+
+  /** Gives an agent a comment on `diff`, and gives what to tell the user. */
+  sendToAgent(agent: string, diff: Diff, target: CommentTarget, text: string): Promise<string | null> {
+    return this.change(() => ({ method: "sendToAgent", params: { agent, slot: this.slotOf(diff), target, text } }));
+  }
+
+  /** The slot of `diff`, unless another is there now, whose rows aren't those that the user chose. */
+  private slotOf(diff: Diff): number {
+    if (this.diffs.get(diff.slot) !== diff) {
+      throw new Error("The diff has changed since, so choose the lines again");
+    }
+    return diff.slot;
+  }
+
+  /** Has `client` make a change, and gives what to tell the user. */
+  private change(command: () => Command, client = this.client): Promise<string | null> {
     const changed = this.lastChanged.then(() => {
       if (!client || client !== this.client) {
         throw new Error("poorgit was refreshed since, so start this again");
       }
+      const asked = command();
       this.changing = pending();
       const { promise } = this.changing;
-      this.send(command);
+      this.send(asked);
       return promise;
     });
     this.lastChanged = changed.catch(() => {}); // Whoever asked for it is told why it failed.
@@ -328,6 +391,7 @@ export class Reviews implements vscode.Disposable {
     this.listed = undefined;
     this.latest = undefined;
     this.opened.clear();
+    this.diffs.clear();
   }
 
   dispose(): void {
@@ -340,6 +404,7 @@ export class Reviews implements vscode.Disposable {
       return;
     }
     const id = this.nextDiffId++;
+    this.diffs.delete(rendering.slot);
     rendering.rows = [];
     this.renderings.set(id, rendering);
     rendering.ask(id);
@@ -374,6 +439,8 @@ export class Reviews implements vscode.Disposable {
     this.offering.clear();
     this.changing?.reject(failure);
     this.changing = undefined;
+    this.finding?.reject(failure);
+    this.finding = undefined;
   }
 
   private send(command: Command): void {
@@ -506,8 +573,16 @@ export class Reviews implements vscode.Disposable {
         return;
       }
       case "threadsLoaded": {
-        const { pullRequest, threads, remarks } = event.params;
+        const { pullRequest, threads, remarks, rows } = event.params;
+        for (const diff of this.diffs.values()) {
+          diff.threads = rows.find((moved) => moved.diff === diff.id)?.rows ?? diff.threads;
+        }
+        const opening = this.opened.get(pullRequest);
+        const isAgain = opening?.parts.threads !== undefined;
         this.load(pullRequest, { threads, remarks });
+        if (opening && isAgain) {
+          this.onThreadsChanged(opening.number);
+        }
         return;
       }
       case "rendered": {
@@ -522,7 +597,9 @@ export class Reviews implements vscode.Disposable {
         }
         if (done) {
           this.renderings.delete(id);
-          rendering.rendered.resolve({ id, rows: rendering.rows, threads });
+          const diff: Diff = { id, slot: rendering.slot, rows: rendering.rows, threads };
+          this.diffs.set(rendering.slot, diff);
+          rendering.rendered.resolve(diff);
         }
         return;
       }
@@ -562,15 +639,20 @@ export class Reviews implements vscode.Disposable {
       }
       case "reviewChanged": {
         const { done, failure } = event.params;
-        const { changing } = this;
-        this.changing = undefined;
-        if (failure === null) {
-          changing?.resolve(done);
-        } else {
-          changing?.reject(new Error(failure));
-        }
+        this.changed(done, failure);
         return;
       }
+      case "sentToAgent": {
+        const { to, isPasted, failure } = event.params;
+        // Worded as in the TUI.
+        const done = isPasted ? `Comment pasted into ${to}: press enter there to send it` : `Comment sent to ${to}`;
+        this.changed(done, failure);
+        return;
+      }
+      case "agentsFound":
+        this.finding?.resolve(event.params);
+        this.finding = undefined;
+        return;
       case "renderNotice":
         this.log.warn(event.params.message);
         return;
@@ -595,6 +677,16 @@ export class Reviews implements vscode.Disposable {
         }
         return;
       }
+    }
+  }
+
+  private changed(done: string | null, failure: string | null): void {
+    const { changing } = this;
+    this.changing = undefined;
+    if (failure === null) {
+      changing?.resolve(done);
+    } else {
+      changing?.reject(new Error(failure));
     }
   }
 

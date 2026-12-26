@@ -7,7 +7,7 @@ weight: 165
 
 # The JSON CLI and the VS Code extension
 
-Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They can merge pull requests and put them in a stack. They have no way to comment or review yet.
+Both are a prototype for [the VS Code extension](https://github.com/garthdw/poorgit/milestone/4). They read pull requests and mark their files as viewed. They can review and merge pull requests, and put them in a stack.
 
 `apps/poorgit-json` is a process for each open repository. It takes the commands of [the bridge](desktop-app.md#the-bridge) over stdin, and sends its events over stdout. It keeps no state of its own. It stops when stdin closes, once [the marks on viewed files](pull-requests.md#a-pull-requests-files) that it holds back are sent. Logs go to stderr.
 
@@ -34,10 +34,14 @@ All else is a notification, named after a `BridgeCommand` or a `BridgeEvent`. On
 | `findNextToView` | `nextToView`, with no path once the user has viewed every file |
 | `loadStackLink`, `loadMerges` | `changesOffered`, worded for the user to choose from and confirm |
 | `makeChange`, by its place in what `changesOffered` gave | `reviewChanged`, then `pullRequestsLoaded` |
+| `commentInReview` on rows of the diff in a slot, `replyToThread`, `deleteReviewComment`, `submitReview` | `reviewChanged`, then `threadsLoaded` and `pullRequestsLoaded` |
+| `findAgents` | `agentsFound` |
+| `sendToAgent`, with rows of the diff in a slot or a thread | `sentToAgent` |
 
 - `failed` says what couldn't be loaded or done: a pull request, a diff, what to offer for a pull request, or choosing changes, marking a file and finding the next. It has no `of` for what the frontend doesn't wait for. A mark that GitHub refuses later is a `failure` in `viewedMarksChanged` instead.
 - `pullRequestReady` has the `choices` that `showChangesSince` takes: all changes, those since the user's last review, and those of the last commits. If it can't be found [where the ones chosen start](pull-requests.md#changes-since), `failed` says why and all changes are shown.
 - `pullRequestsLoaded` comes again by itself, a few times at most, while GitHub hasn't said which pull requests conflict. If the commits of one that is open changed, all that `openPullRequest` tells of comes again too.
+- `threadsLoaded` has the `rows` that the threads are now on, for each diff that is shown. `rendered` has those of its own diff.
 - A row of a diff has `path` where it isn't of the same file as the row before it in the message.
 - A whole diff is in the order that the files are laid out in. If that order takes long, it goes by path, and `diffOrderReady` says when to ask for it again.
 - A path that isn't UTF-8 is an array of its bytes. Send `path` back as it came, and show `displayPath`.
@@ -55,7 +59,11 @@ A file's checkbox marks it as viewed. In a diff, `<space>` and `u` do as in the 
 
 **Stack with Those It Builds On...**, in a pull request's menu or the command palette, does as `s` in the TUI. **Merge...**, there or `m` in a diff, does as `m` in the TUI, for a stack and for auto-merge too. The core words the questions and says what was done, so neither is in TypeScript.
 
-VS Code has no box for text of several lines, so `messages.ts` opens the message of a merge commit in an editor. A line above the text says what is done with it, and that line, the check mark in the title or `<cmd+enter>` does it. The editor closes once that succeeds, and otherwise stays open with the text.
+In a diff, the `+` beside a line or `t` opens a comment box, on several lines if they are selected. **Add to Review** puts the comment, or a reply to a thread, in the user's pending review. **Send to Agent...** gives it to a [coding agent](agents.md) instead, with the thread's comments. That button in a thread's title gives only those. VS Code empties a comment box unless the command of its button fails, so a comment that is refused fails its command. `threads.ts` keeps the threads that were there when others come, as VS Code would lose a reply being written in one.
+
+**Submit Review...**, in a pull request's menu or `S` in a diff, does as `S` in the TUI. The summary is for the commits that were shown when the user chose the verdict, so it isn't sent once there are others. When GitHub has new commits, a message says that the diffs now show them.
+
+VS Code has no box for text of several lines outside the diff, so `messages.ts` opens the message of a merge commit, or the summary of a review, in an editor. A line above the text says what is done with it, and that line, the check mark in the title or `<cmd+enter>` does it. The editor closes once that succeeds, and otherwise stays open with the text.
 
 The clock beside **Files**, or `W` in a diff, chooses which changes to show, as in the TUI. A refresh loads new commits, and keeps that choice.
 

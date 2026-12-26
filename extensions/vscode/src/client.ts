@@ -34,7 +34,22 @@ export type Command =
   /** Makes the change at `index` of the `offers` that `changesOffered` gave as `offered`. */
   | { method: "makeChange"; params: { offered: number; index: number; message: string | null } }
   /** Asks how a pull request can be merged, now or once it is ready. */
-  | { method: "loadMerges"; params: { id: string } };
+  | { method: "loadMerges"; params: { id: string } }
+  /** Adds a comment on rows of the diff in `slot` to the user's pending review. `reviewChanged` answers this and the next three. */
+  | { method: "commentInReview"; params: { slot: number; firstRow: number; lastRow: number; body: string } }
+  | { method: "replyToThread"; params: { pullRequest: string; thread: string; body: string } }
+  | { method: "deleteReviewComment"; params: { pullRequest: string; id: string } }
+  | { method: "submitReview"; params: { pullRequest: string; verdict: Verdict; summary: string } }
+  | { method: "findAgents" }
+  /** Gives a comment on the diff in `slot` to the agent with this ID. */
+  | { method: "sendToAgent"; params: { agent: string; slot: number; target: CommentTarget; text: string } };
+
+export type Verdict = "comment" | "approve" | "requestChanges";
+
+export type CommentTarget =
+  | { kind: "rows"; first: number; last: number }
+  /** Its comments are given with the user's own text, which can be empty. */
+  | { kind: "thread"; id: string };
 
 export type Event =
   | { method: "pullRequestsLoaded"; params: { pullRequests: PullRequest[]; problem: string | null } }
@@ -42,7 +57,11 @@ export type Event =
   | { method: "credentialRequested"; params: { credential: CredentialKind; isSecret: boolean } }
   | { method: "pullRequestReady"; params: { id: string } & Commits }
   | { method: "commitFilesLoaded"; params: { of: ChangesOf } & ChangedFiles }
-  | { method: "threadsLoaded"; params: { pullRequest: string } & Conversation }
+  /** `rows` says where the threads are now in the diffs shown, by their IDs. */
+  | {
+      method: "threadsLoaded";
+      params: { pullRequest: string; rows: { diff: number; rows: ThreadRows[] }[] } & Conversation;
+    }
   | { method: "rendered"; params: DiffUpdate }
   | { method: "diffOrderReady"; params: { id: number } }
   | { method: "viewedMarksChanged"; params: { pullRequest: string; isSending: boolean; failure: string | null } }
@@ -51,6 +70,8 @@ export type Event =
   | { method: "changesOffered"; params: { pullRequest: string } & Offered }
   /** `done` tells the user what was. */
   | { method: "reviewChanged"; params: { done: string | null; failure: string | null } }
+  | { method: "agentsFound"; params: Agents }
+  | { method: "sentToAgent"; params: { to: string; isPasted: boolean; failure: string | null } }
   | { method: "renderNotice"; params: { message: string } }
   | { method: "failed"; params: { of: FailureOf | null; message: string } };
 
@@ -69,6 +90,29 @@ export type FailureOf =
   | { kind: "viewing" }
   /** `loadStackLink` or `loadMerges`. */
   | { kind: "offering"; pullRequest: string };
+
+/** The coding agents found, by how likely they are to know about the repository's changes. */
+export interface Agents {
+  /** Those in the repository's worktrees. */
+  inRepository: Agent[];
+  nearby: Agent[];
+  elsewhere: Agent[];
+  /** The ID of the one to offer first, if any can be assumed. */
+  likeliest: string | null;
+  /** Why some may be missing. */
+  problems: string[];
+}
+
+export interface Agent {
+  id: string;
+  name: string;
+  /** The folder it works in, unless that is the worktree open. */
+  folder: string | null;
+  /** What it is doing, if it says, such as `busy`. */
+  status: string | null;
+  /** Whether a comment is only typed in its prompt, for the user to send. */
+  isPastedTo: boolean;
+}
 
 /** What can be done with a pull request, for the user to choose from. */
 export interface Offered {
@@ -116,6 +160,8 @@ export interface PullRequest {
   body: string;
   headBranch: string;
   baseBranch: string;
+  /** The commit its branch is at. */
+  head: string;
   url: string;
   isDraft: boolean;
   checks: "SUCCESS" | "PENDING" | "FAILURE" | "ERROR" | "EXPECTED" | null;
@@ -124,6 +170,8 @@ export interface PullRequest {
   basedOn: number | null;
   stack: { base: string; position: number; size: number } | null;
   place: ListPlace;
+  /** How many comments the user's pending review of it has. */
+  pending: number;
 }
 
 /** How a pull request is drawn in the list, next to those it goes with. */
@@ -188,14 +236,18 @@ export interface Thread {
   comments: Comment[];
 }
 
-export interface Comment {
+/** What someone said on a pull request as a whole. */
+export interface Remark {
   author: string;
   created: number;
   body: string;
+  kind: string;
 }
 
-export interface Remark extends Comment {
-  kind: string;
+export interface Comment extends Omit<Remark, "kind"> {
+  id: string;
+  /** Whether it is in the user's pending review, so that nobody else sees it. */
+  isPending: boolean;
 }
 
 export interface DiffUpdate {
