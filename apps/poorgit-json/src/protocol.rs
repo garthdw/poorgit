@@ -4,9 +4,9 @@
 
 use poorgit_bridge::{BridgeCommand, BridgeEvent};
 use poorgit_filetree::Layout;
+use poorgit_git::LineCounts;
 use poorgit_git::bstr::{BString, ByteSlice as _};
-use poorgit_git::{Credential, LineCounts};
-use poorgit_hosting::pull_request::{self, Checks, Rail, RemarkKind, ThreadState, ViewedState};
+use poorgit_hosting::pull_request;
 use serde::{Deserialize, Serialize};
 
 /// Raised by a change that an older frontend would misread.
@@ -378,7 +378,7 @@ pub enum Event {
         remotes: Vec<String>,
     },
     CredentialRequested {
-        credential: &'static str,
+        credential: Credential,
         /// Whether what is typed for it is to be hidden.
         is_secret: bool,
     },
@@ -454,6 +454,17 @@ pub enum Event {
     },
 }
 
+/// What git, or ssh under it, waits for.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Credential {
+    Username,
+    Password,
+    Passphrase,
+    Pin,
+    Token,
+}
+
 impl Event {
     /// The message for `event`, or `None` for one that the extension has no use for yet.
     pub fn from_bridge(event: BridgeEvent) -> Option<Self> {
@@ -468,11 +479,11 @@ impl Event {
             BridgeEvent::BaseRemoteNeeded { remotes } => Self::BaseRemoteNeeded { remotes },
             BridgeEvent::CredentialRequested { credential } => Self::CredentialRequested {
                 credential: match credential {
-                    Credential::Username => "username",
-                    Credential::Password => "password",
-                    Credential::Passphrase => "passphrase",
-                    Credential::Pin => "pin",
-                    Credential::Token => "token",
+                    poorgit_git::Credential::Username => Credential::Username,
+                    poorgit_git::Credential::Password => Credential::Password,
+                    poorgit_git::Credential::Passphrase => Credential::Passphrase,
+                    poorgit_git::Credential::Pin => Credential::Pin,
+                    poorgit_git::Credential::Token => Credential::Token,
                 },
                 is_secret: credential.is_secret(),
             },
@@ -690,6 +701,17 @@ pub struct PullRequest {
     pub pending: u32,
 }
 
+/// The state of a pull request's checks taken together, as GitHub names it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Checks {
+    Success,
+    Pending,
+    Failure,
+    Error,
+    Expected,
+}
+
 /// How a pull request is drawn in the list, next to those it goes with.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -701,7 +723,16 @@ pub struct ListPlace {
     /// The number of that one, where others of its stack are between them.
     pub on: Option<u64>,
     /// The part of the line that joins its stack.
-    pub rail: Option<&'static str>,
+    pub rail: Option<Rail>,
+}
+
+/// The part of the line that joins a stack.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Rail {
+    Lowest,
+    Middle,
+    Highest,
 }
 
 /// The place of a pull request in a stack.
@@ -727,7 +758,13 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
             head: pull_request.head,
             url: pull_request.url,
             is_draft: pull_request.is_draft,
-            checks: pull_request.checks,
+            checks: pull_request.checks.map(|checks| match checks {
+                pull_request::Checks::Success => Checks::Success,
+                pull_request::Checks::Pending => Checks::Pending,
+                pull_request::Checks::Failure => Checks::Failure,
+                pull_request::Checks::Error => Checks::Error,
+                pull_request::Checks::Expected => Checks::Expected,
+            }),
             has_conflicts: pull_request.has_conflicts,
             auto_merge: pull_request.auto_merge,
             based_on: pull_request.based_on,
@@ -741,9 +778,9 @@ impl From<poorgit_bridge::PullRequestRow> for PullRequest {
                 is_based: pull_request.place.is_based,
                 on: pull_request.place.on,
                 rail: pull_request.place.rail.map(|rail| match rail {
-                    Rail::Lowest => "lowest",
-                    Rail::Middle => "middle",
-                    Rail::Highest => "highest",
+                    pull_request::Rail::Lowest => Rail::Lowest,
+                    pull_request::Rail::Middle => Rail::Middle,
+                    pull_request::Rail::Highest => Rail::Highest,
                 }),
             },
             pending: pull_request.pending,
@@ -762,7 +799,17 @@ pub struct ChangedFile {
     /// `None` for a binary file, or until they are counted.
     pub line_counts: Option<Lines>,
     /// `None` until it is loaded.
-    pub viewed: Option<&'static str>,
+    pub viewed: Option<ViewedState>,
+}
+
+/// Whether the user has viewed a file.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ViewedState {
+    Viewed,
+    Unviewed,
+    /// Viewed, and changed since.
+    ChangedSince,
 }
 
 #[derive(Debug, Serialize)]
@@ -781,9 +828,9 @@ impl From<poorgit_bridge::CommitFileRow> for ChangedFile {
             line_counts: (file.line_counts)
                 .map(|LineCounts { added, deleted }| Lines { added, deleted }),
             viewed: file.viewed.map(|viewed| match viewed {
-                ViewedState::Viewed => "viewed",
-                ViewedState::Unviewed => "unviewed",
-                ViewedState::ChangedSince => "changedSince",
+                pull_request::ViewedState::Viewed => ViewedState::Viewed,
+                pull_request::ViewedState::Unviewed => ViewedState::Unviewed,
+                pull_request::ViewedState::ChangedSince => ViewedState::ChangedSince,
             }),
         }
     }
@@ -797,11 +844,21 @@ pub struct Thread {
     pub path: String,
     /// Where it is, as GitHub names lines, such as `src/a.rs R9-R10`.
     pub place: String,
-    pub state: &'static str,
+    pub state: ThreadState,
     /// Whether commits since changed its lines, so that it is on none of the diff's rows.
     pub is_outdated: bool,
     /// The oldest first.
     pub comments: Vec<Comment>,
+}
+
+/// Whether a thread still needs an answer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadState {
+    Resolved,
+    Open,
+    /// With a comment in the user's pending review.
+    Pending,
 }
 
 impl From<poorgit_bridge::ReviewThread> for Thread {
@@ -812,9 +869,9 @@ impl From<poorgit_bridge::ReviewThread> for Thread {
             path: thread.path,
             place: thread.place,
             state: match thread.state {
-                ThreadState::Resolved => "resolved",
-                ThreadState::Open => "open",
-                ThreadState::Pending => "pending",
+                pull_request::ThreadState::Resolved => ThreadState::Resolved,
+                pull_request::ThreadState::Open => ThreadState::Open,
+                pull_request::ThreadState::Pending => ThreadState::Pending,
             },
             is_outdated: thread.is_outdated,
             comments: comments
@@ -863,10 +920,12 @@ impl From<poorgit_bridge::ReviewRemark> for Remark {
             created: remark.created,
             body: remark.body,
             kind: match remark.kind {
-                RemarkKind::Comment | RemarkKind::Commented => "commented",
-                RemarkKind::Approved => "approved",
-                RemarkKind::ChangesRequested => "requested changes",
-                RemarkKind::Dismissed => "reviewed, since dismissed",
+                pull_request::RemarkKind::Comment | pull_request::RemarkKind::Commented => {
+                    "commented"
+                }
+                pull_request::RemarkKind::Approved => "approved",
+                pull_request::RemarkKind::ChangesRequested => "requested changes",
+                pull_request::RemarkKind::Dismissed => "reviewed, since dismissed",
             },
         }
     }
