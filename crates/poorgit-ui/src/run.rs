@@ -78,7 +78,40 @@ pub async fn run(
     let mut terminal = enter_terminal(mouse)?;
     let result = event_loop(&mut terminal, app, repo, files).await;
     let left = leave_terminal(mouse);
-    result.and(left)
+    if let Ok(Some(session)) = result {
+        finish_session(session);
+        return left;
+    }
+    result.map(|_| ()).and(left)
+}
+
+fn format_finishing(items: &[String]) -> String {
+    format!("finishing {}", items.join(", "))
+}
+
+/// Prints a plain line naming what quitting is still waiting for, and clears it once settled.
+fn finish_session(session: Session) {
+    use std::io::IsTerminal as _;
+
+    let mut stderr = std::io::stderr().lock();
+    let is_terminal = stderr.is_terminal();
+    let mut shown = false;
+    session.finish(|items| {
+        if is_terminal {
+            let line = format!("\r\x1b[K{}", format_finishing(items));
+            write_stderr(&mut stderr, &line);
+        }
+        shown = true;
+    });
+    if shown && is_terminal {
+        write_stderr(&mut stderr, "\r\x1b[K");
+    }
+}
+
+fn write_stderr(stderr: &mut impl std::io::Write, text: &str) {
+    if stderr.write_all(text.as_bytes()).is_err() || stderr.flush().is_err() {
+        // Stderr closed while quitting.
+    }
 }
 
 /// Writes `directory` to the file that a shell function names in `POORGIT_NEW_DIR_FILE`, to go
@@ -192,7 +225,7 @@ async fn event_loop(
     mut app: App,
     repo: Repo,
     files: Files,
-) -> Result<()> {
+) -> Result<Option<Session>> {
     let (channel, mut receiver) = mpsc::unbounded_channel();
     let (terminal_channel, mut terminal_requests) = mpsc::unbounded_channel();
     let sender = Sender {
@@ -292,10 +325,12 @@ async fn event_loop(
         }
         if let Some(end_in) = app.quit {
             images.free_others(&mut stdout(), [])?;
-            return match end_in {
+            let told = match end_in {
                 EndIn::OpenRepository => tell_shell(runner.commands.workdir()),
                 EndIn::StartingDirectory => tell_shell(&std::env::current_dir()?),
             };
+            told?;
+            return Ok(Some(runner.session));
         }
         if !following.is_empty() {
             effects = following;
@@ -329,7 +364,7 @@ async fn event_loop(
                 },
                 Some(Ok(_)) => continue,
                 Some(Err(error)) => return Err(error).context("reading terminal events"),
-                None => return Ok(()),
+                None => return Ok(Some(runner.session)),
             },
             Some((repo, command)) = terminal_requests.recv() => {
                 if repo != runner.sender.repo {
@@ -878,6 +913,15 @@ mod tests {
             terminal: mpsc::unbounded_channel().0,
             repo: 0,
         }
+    }
+
+    #[test]
+    fn formats_the_finishing_line_for_pending_items() {
+        assert_eq!(format_finishing(&["Commit".into()]), "finishing Commit");
+        assert_eq!(
+            format_finishing(&["Push topic".into(), "saving viewed files".into()]),
+            "finishing Push topic, saving viewed files"
+        );
     }
 
     #[test]

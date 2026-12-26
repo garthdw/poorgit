@@ -453,6 +453,28 @@ fn sends_the_marks_that_wait_before_quitting() -> Result<()> {
 }
 
 #[cfg(feature = "reviews")]
+#[test]
+fn reports_viewed_marks_while_finishing_on_quit() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    let forge = Arc::default();
+    let (session, _events) = runtime.block_on(async { open_with_forge(dir.path(), &forge) })?;
+    let mut updates = Vec::new();
+    session.finish(|items| updates.push(items.to_vec()));
+    assert!(updates.is_empty());
+
+    session.send(mark("a", true)?);
+    session.finish(|items| updates.push(items.to_vec()));
+    assert_eq!(updates, [vec!["saving viewed files".to_owned()]]);
+    assert_eq!(
+        *lock(&forge.marked),
+        [(vec!["a".into()], true)],
+        "marks are sent before finish returns"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "reviews")]
 #[tokio::test]
 async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result<()> {
     let dir = repo_with_commits(1)?;

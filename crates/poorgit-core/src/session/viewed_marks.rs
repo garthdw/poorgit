@@ -14,7 +14,7 @@ const DELAY: Duration = Duration::from_secs(2);
 /// How many files are enough not to wait for more.
 const ENOUGH_FILES: usize = 5;
 /// How long `finish` waits, as the user may be waiting for it to quit.
-const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Marks on files of one pull request, to send together.
 #[derive(Debug)]
@@ -104,6 +104,11 @@ impl ViewedMarks {
             (state, _) = (self.changed.wait_timeout(state, time_left))
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Whether marks are waiting to be sent or are being sent now.
+    pub fn is_sending(&self) -> bool {
+        lock(&self.state).is_sending
     }
 
     /// Has the marks waiting sent without waiting for more.
