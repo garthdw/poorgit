@@ -8,15 +8,21 @@ use gix::worktree::stack::state::attributes::Source;
 
 use crate::{CommitChanges, Repo};
 
-/// Those that GitHub's linguist takes to be generated, and `yarn.lock`, which it leaves out.
-const LOCKFILES: [&str; 23] = [
+/// Those that GitHub's linguist takes to be generated, and others it leaves out, such as `go.sum` and
+/// `yarn.lock`.
+const LOCKFILES: [&str; 34] = [
     ".terraform.lock.hcl",
     "Cargo.lock",
+    "Cartfile.resolved",
+    "Chart.lock",
+    "Gemfile.lock",
     "Gopkg.lock",
     "MODULE.bazel.lock",
     "Package.resolved",
     "Pipfile.lock",
+    "Podfile.lock",
     "apm.lock.yaml",
+    "buf.lock",
     "bun.lock",
     "bun.lockb",
     "composer.lock",
@@ -24,13 +30,19 @@ const LOCKFILES: [&str; 23] = [
     "esy.lock",
     "flake.lock",
     "glide.lock",
+    "go.sum",
+    "go.work.sum",
+    "gradle.lockfile",
     "mise.lock",
+    "mix.lock",
     "npm-shrinkwrap.json",
     "package-lock.json",
+    "packages.lock.json",
     "pdm.lock",
     "pixi.lock",
     "pnpm-lock.yaml",
     "poetry.lock",
+    "pubspec.lock",
     "uv.lock",
     "yarn.lock",
 ];
@@ -109,6 +121,8 @@ mod tests {
                 "api/deep/b",
                 "api/deep/mine",
                 "src/Cargo.lock",
+                "src/go.mod",
+                "src/go.sum",
                 "src/main.rs",
                 "src/uv.lock",
                 "uv.lock",
@@ -131,12 +145,19 @@ mod tests {
                 "api/a",
                 "api/deep/b",
                 "src/Cargo.lock",
+                "src/go.sum",
                 "src/uv.lock"
             ]
         );
         assert_eq!(
             generated(&base)?,
-            ["src/Cargo.lock", "src/uv.lock", "uv.lock", "yarn.lock"],
+            [
+                "src/Cargo.lock",
+                "src/go.sum",
+                "src/uv.lock",
+                "uv.lock",
+                "yarn.lock"
+            ],
             "without attributes"
         );
         Ok(())
