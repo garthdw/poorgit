@@ -15,6 +15,9 @@ const FILE_ORDER = "poorgit.fileOrder";
 /** `poorgit-json` restarts by itself no sooner than this, as what stopped it may stop it again. */
 const RESTART_AGAIN_MS = 60_000;
 
+const LOG_IN =
+  "Pull requests are listed with the GitHub CLI. If you haven't, install it from cli.github.com and log in with `gh auth login`, then refresh.";
+
 const CREDENTIALS: Record<CredentialKind, string> = {
   username: "Username, to fetch the pull request",
   password: "Password, to fetch the pull request",
@@ -44,7 +47,6 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   tree.onProblem = (problem) => {
     view.message = problem;
-    vscode.commands.executeCommand("setContext", "poorgit.hasProblem", problem !== undefined);
   };
   reviews.askForRemote = async (remotes) =>
     vscode.window.showQuickPick(remotes, { title: "Which remote do pull requests go into?", ignoreFocusOut: true });
@@ -222,7 +224,8 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       this.onProblem(parent || children.length > 0 ? undefined : "There are no open pull requests.");
       return children;
     } catch (error) {
-      this.onProblem(String(error));
+      // VS Code shows no `viewsWelcome` in a view that has a message, so this says what to do too.
+      this.onProblem(parent ? messageOf(error) : `${messageOf(error)}\n\n${LOG_IN}`);
       return [];
     }
   }
