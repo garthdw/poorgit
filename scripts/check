@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a check, and records the files that passed it so that the pre-push hook doesn't repeat it:
 #
-#     scripts/check rust|swift
+#     scripts/check rust|swift|vscode
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,6 +28,10 @@ case $1 in
     cargo test --no-fail-fast
     ;;
   swift) apps/mac/build.sh test ;;
+  vscode)
+    extensions/vscode/build.sh
+    pnpm --dir extensions/vscode test
+    ;;
   *)
     echo "check: no check called $1" >&2
     exit 2

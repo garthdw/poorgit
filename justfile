@@ -4,9 +4,9 @@ set positional-arguments
 default:
     @just --list --unsorted
 
-# Run what CI runs on the code, or build the desktop app and test its bindings with `just check mac`
+# Run what CI runs on the code, build the desktop app and test its bindings with `mac`, or test the extension in VS Code with `vscode`
 check app="":
-    scripts/check {{ if app == "" { "rust" } else if app == "mac" { "swift" } else { error("no app called " + app) } }}
+    scripts/check {{ if app == "" { "rust" } else if app == "mac" { "swift" } else if app == "vscode" { "vscode" } else { error("no app called " + app) } }}
 
 # Format the code
 fmt:

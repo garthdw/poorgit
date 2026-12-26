@@ -120,3 +120,40 @@ jobs:
 
       - if: steps.changes.outputs.code
         run: apps/mac/build.sh test
+
+  # Runs the extension in VS Code, which the pre-push hook leaves out as its window takes the focus.
+  vscode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: changes
+        run: |
+          if scripts/changed vscode "$BASE" HEAD; then
+            echo "code=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changes.outputs.code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # libghostty-vt builds with zig.
+      - if: steps.changes.outputs.code
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - if: steps.changes.outputs.code
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.17.0
+
+      - if: steps.changes.outputs.code
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - if: steps.changes.outputs.code
+        run: xvfb-run --auto-servernum scripts/check vscode
