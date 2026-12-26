@@ -87,6 +87,7 @@ uuid = { version = "1.30.0", features = ["v4", "serde"] }
 lto = true
 codegen-units = 1
 strip = true
+trim-paths = "object"
 
 # Cargo passes `DEBUG=true` when any debug info is on, which builds libghostty in Zig's Debug mode:
 # too slow to use even in development.
@@ -101,3 +102,5 @@ debug = false
 inherits = "release"
 strip = false
 debug = true
+# Profilers find the source by the paths in the binary.
+trim-paths = "none"
