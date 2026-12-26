@@ -2,8 +2,109 @@
 
 use poorgit_hosting::pull_request::{
     AutoMerge, Checks, Merge, MergeMessage, MergeMethod, MergedBase, ReviewChange, ReviewRequest,
-    Reviewable, StackLink, Verdict,
+    Reviewable, StackLink, StackMember, Verdict,
 };
+
+/// A change to a pull request that the user can choose to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// What to call it next to others.
+    pub label: String,
+    /// What to ask before making it, or `None` where having chosen it says enough.
+    pub question: Option<Question>,
+}
+
+/// What to ask the user before making a change to a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub title: String,
+    /// What it does, and to which pull requests, on several lines.
+    pub detail: String,
+    /// What the button that makes it says, in lower case.
+    pub verb: String,
+    /// The message to start from of the commit that it makes, which the user edits first. The first
+    /// line is the summary.
+    pub message: Option<String>,
+}
+
+/// How to offer to stack pull requests as `link` says.
+pub fn stacking_offer(link: StackLink) -> (Offer, ReviewChange) {
+    let title = stacking_title(&link);
+    let first = link.on.as_ref().map_or(0, |top| top.position) + 1;
+    let detail = format!(
+        "{}\n\n{}",
+        numbered(first, &link.pull_requests),
+        STACKING_PROMPT
+    );
+    let change = ReviewChange::LinkStack(link);
+    let offer = Offer {
+        label: title.clone(),
+        question: Some(Question {
+            title,
+            detail,
+            verb: verb(&change).to_owned(),
+            message: None,
+        }),
+    };
+    (offer, change)
+}
+
+/// How to offer to merge `pull_request` in each of the ways `merges`, where `listed` are the open
+/// ones, or to have it go into another branch first, if it goes into that of a merged one.
+pub fn merge_offers(
+    listed: &[Reviewable],
+    pull_request: &Reviewable,
+    merges: Vec<Merge>,
+) -> Vec<(Offer, ReviewChange)> {
+    let base_merged = merges.first().and_then(|merge| merge.base_merged.clone());
+    let change_base = base_merged.map(|MergedBase { into, .. }| {
+        let offer = Offer {
+            label: format!("Change its base to {into}"),
+            question: None,
+        };
+        (offer, ReviewChange::ChangeBase(into))
+    });
+    let ways = merges
+        .into_iter()
+        .map(|merge| merge_offer(listed, pull_request, merge));
+    change_base.into_iter().chain(ways).collect()
+}
+
+/// How to offer a single `merge` of `pull_request`, where `listed` are the open pull requests.
+pub fn merge_offer(
+    listed: &[Reviewable],
+    pull_request: &Reviewable,
+    merge: Merge,
+) -> (Offer, ReviewChange) {
+    let label = method_label(merge.method).to_owned();
+    let title = merge_title(listed, pull_request, &merge);
+    let detail = merge_detail(pull_request, &merge);
+    let message = merge.message.as_ref().map(message_text);
+    let change = ReviewChange::Merge(merge);
+    let question = Some(Question {
+        title,
+        detail,
+        verb: verb(&change).to_owned(),
+        message,
+    });
+    (Offer { label, question }, change)
+}
+
+/// How to offer to turn `auto_merge` off.
+pub fn turning_off_offer(auto_merge: AutoMerge) -> (Offer, ReviewChange) {
+    let (title, detail) = turning_off(&auto_merge);
+    let change = ReviewChange::TurnOffAutoMerge(auto_merge);
+    let offer = Offer {
+        label: title.clone(),
+        question: Some(Question {
+            title,
+            detail,
+            verb: verb(&change).to_owned(),
+            message: None,
+        }),
+    };
+    (offer, change)
+}
 
 /// The icon and words of the state of a pull request's checks, as lazygit's
 /// `checksStatePresentation` has them.
@@ -232,6 +333,41 @@ fn when_ready(merge: &Merge) -> &'static str {
 /// What a title calls the pull requests that `merge` merges.
 fn merged(pull_request: &Reviewable, merge: &Merge) -> String {
     counted(&merge.numbers(pull_request))
+}
+
+/// The pull requests that `merge` merges with `pull_request`, in the order they do, those of its
+/// stack that stay open, and what it does unless there is a message to write.
+fn merge_detail(pull_request: &Reviewable, merge: &Merge) -> String {
+    let stack = merge.stack.as_ref();
+    let merging = stack.filter(|stack| !stack.below.is_empty()).map(|stack| {
+        let own = &pull_request.summary;
+        let mut members = stack.below.clone();
+        members.push(StackMember {
+            number: own.number,
+            title: own.title.clone(),
+        });
+        numbered(1, &members)
+    });
+    let staying = stack.filter(|stack| !stack.above.is_empty()).map(|stack| {
+        let above: Vec<_> = (stack.above.iter())
+            .map(|it| format!("#{} {}", it.number, it.title))
+            .collect();
+        let stay = if above.len() == 1 { "Stays" } else { "Stay" };
+        format!("{stay} open: {}", above.join(", "))
+    });
+    let prompt = (merge.message.is_none()).then(|| merge_prompt(pull_request, merge));
+    let parts: Vec<_> = [merging, staying, prompt].into_iter().flatten().collect();
+    parts.join("\n\n")
+}
+
+/// A line for each pull request, by its number and title, counting from `first`. The last is the
+/// one that it was asked for.
+fn numbered(first: usize, pull_requests: &[StackMember]) -> String {
+    let lines = (first..).zip(pull_requests);
+    let lines: Vec<_> = lines
+        .map(|(place, it)| format!("{place}. #{} {}", it.number, it.title))
+        .collect();
+    format!("{}  ← selected", lines.join("\n"))
 }
 
 /// What a title calls pull requests: one by its number, more by how many.

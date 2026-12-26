@@ -7,7 +7,7 @@ use std::ops::Range;
 use poorgit_agents::{Agent, Agents, Via};
 use poorgit_core::reviews::Loaded;
 use poorgit_core::{AgentCommand, Changes, Command, Review, ShownDiff};
-use poorgit_diff::{FileLines, Kind};
+use poorgit_diff::Kind;
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
     Checks, Item, Rail, RemarkKind, State, ThreadState, Threads, code_of, items, place_in_list,
@@ -236,15 +236,7 @@ pub(crate) fn write_comment(
 ) -> Result<Command, String> {
     let (lines, text) = match target {
         CommentTarget::Rows { first, last } => {
-            let mut last = last as usize;
-            // A hunk's header is no line of the file, so its first line says which hunk it is.
-            if let Some([line, ..]) = shown.lines().get(last).map(Vec::as_slice)
-                && matches!(line.kind, Kind::HunkHeader { .. })
-            {
-                last += 1;
-            }
-            let rows = first as usize..=last;
-            (FileLines::of(shown.lines_of(rows)), text)
+            (shown.comment_lines(first as usize, last as usize), text)
         }
         CommentTarget::Thread { id } => {
             let review = review.ok_or("The pull request isn't open")?;

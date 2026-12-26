@@ -116,6 +116,18 @@ impl ShownDiff {
         }
     }
 
+    /// The diff lines that rows `first..=last` stand for, stepping past a trailing hunk header so
+    /// the comment anchors to the hunk's first line.
+    #[cfg(feature = "agents")]
+    pub fn comment_lines(&self, first: usize, mut last: usize) -> Vec<FileLines> {
+        if let Some([line, ..]) = self.lines().get(last).map(Vec::as_slice)
+            && matches!(line.kind, poorgit_diff::Kind::HunkHeader { .. })
+        {
+            last += 1;
+        }
+        FileLines::of(self.lines_of(first..=last))
+    }
+
     /// What a comment for an agent on `lines` of it is on, `files` being the working tree's.
     #[cfg(feature = "agents")]
     pub fn comment_on(

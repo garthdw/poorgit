@@ -812,11 +812,11 @@ impl BridgeState {
                 let first = merges.first();
                 has_moved = first.is_some_and(|it| merging::has_moved(listed, &pull_request, it));
                 let title = first.map(|it| merging::merges_title(listed, &pull_request, it));
-                let offers = offers::merges(listed, &pull_request, merges);
+                let offers = merging::merge_offers(listed, &pull_request, merges);
                 (title.unwrap_or_default(), offers)
             }
             Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
-                let offer = offers::turning_off(auto_merge);
+                let offer = merging::turning_off_offer(auto_merge);
                 (offer.0.label.clone(), vec![offer])
             }
             Err(message) => return BridgeEvent::cant_offer(pull_request.id, message).into(),
@@ -2132,7 +2132,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
         }
         Event::Review(ReviewEvent::StackLinkLoaded { pull_request, link }) => match link {
             Ok(link) => {
-                let (offer, change) = offers::stacking(link);
+                let (offer, change) = merging::stacking_offer(link);
                 let title = offer.label.clone();
                 guard
                     .offer(*pull_request, title, vec![(offer, change)])
