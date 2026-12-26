@@ -9,7 +9,7 @@ description: Open, update or stack pull requests in poorgit. Covers what the des
 
 1. Run the checks in `AGENTS.md`, and `scripts/docs` if the docs changed. `git push` runs any that haven't passed on the same files, so give it a long timeout.
 2. Read `git diff <base>...HEAD`. Look for a doc page that is now wrong, and names or code from a private project.
-3. For a change to what poorgit draws, use the `verify-tui` skill, and take the screenshots below.
+3. For a change to what poorgit draws, use the `verify-tui` skill, take the before/after screenshots, and inspect each PNG before calling `gh pr create` (see **Screenshots** below). Do not skip them or defer them to **Checks**.
 
 ## Description
 
@@ -17,8 +17,8 @@ Follow `.github/pull_request_template.md`. `gh pr create --body-file` skips the 
 
 - **What changes, and why**, in a sentence or two, then bullets. Say what the user sees, not which functions changed. Where poorgit differs from lazygit on purpose, say how and why.
 - `Closes #N` or `Part of #N`, and `Stacked on #M`, where they apply.
-- **Checks:** what you ran and what you tried live. Always say what you couldn't check, such as a renderer that isn't installed or a platform you don't have.
-- **Screenshots**, for a visible change. Leave the section out otherwise.
+- **Checks:** what you ran and what you tried live. Always say what you couldn't check, such as a renderer that isn't installed or a platform you don't have (not required screenshots for a visible change).
+- **Screenshots**, for a visible change. Attach them with `--attach` on `gh pr create` (or `gh pr edit` right after) before ending your turn. Leave the section out otherwise.
 
 For a change made for speed, give the numbers before and after, and the repository they come from.
 
