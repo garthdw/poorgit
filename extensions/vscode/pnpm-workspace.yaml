@@ -1,0 +1,5 @@
+# The versions that mocha 12.0 asks for have known vulnerabilities, fixed only in later majors.
+# Remove each once mocha asks for one with the fix.
+overrides:
+  mocha>glob: ^14.0.6
+  mocha>minimatch: ^11.0.8
