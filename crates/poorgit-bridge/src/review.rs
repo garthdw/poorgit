@@ -10,7 +10,8 @@ use poorgit_core::{AgentCommand, Changes, Command, Review, ShownDiff};
 use poorgit_diff::{FileLines, Kind};
 use poorgit_git::File;
 use poorgit_hosting::pull_request::{
-    Checks, Item, RemarkKind, State, ThreadState, Threads, code_of, items, place_name,
+    Checks, Item, Rail, RemarkKind, State, ThreadState, Threads, code_of, items, place_in_list,
+    place_name,
 };
 
 use crate::ChangesOf;
@@ -39,6 +40,7 @@ pub struct PullRequestRow {
     /// together.
     pub based_on: Option<u64>,
     pub stack: Option<StackPlace>,
+    pub place: ListPlace,
     /// How many comments the user's pending review of it has.
     pub pending: u32,
 }
@@ -51,6 +53,20 @@ pub struct StackPlace {
     /// From 1, the lowest.
     pub position: u32,
     pub size: u32,
+}
+
+/// How a pull request is drawn in the list, next to those it goes with, which it is given in order
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPlace {
+    /// How many columns are empty before it.
+    pub indent: u32,
+    /// Whether it is under the one whose branch it goes into, without being in a stack with it.
+    pub is_based: bool,
+    /// The number of that one, where others of its stack are between them.
+    pub on: Option<u64>,
+    /// The part of the line that joins its stack, or `None` where no other of that is listed.
+    pub rail: Option<Rail>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +278,15 @@ pub(crate) fn project_pull_requests(loaded: &Loaded) -> Vec<PullRequestRow> {
                 position: stack.position as u32,
                 size: stack.size as u32,
             }),
+            place: {
+                let place = place_in_list(&loaded.pull_requests, it);
+                ListPlace {
+                    indent: place.indent as u32,
+                    is_based: place.is_based,
+                    on: place.on,
+                    rail: place.rail,
+                }
+            },
             pending: it.pending as u32,
         })
         .collect()
@@ -372,13 +397,13 @@ pub(crate) fn project_changes(review: &Review) -> Vec<ChangesChoice> {
 #[cfg(test)]
 mod tests {
     use poorgit_core::{ReviewCommand, ReviewEvent};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
     use poorgit_core::{DiffRequest, DiffSelection, DiffSettings, Event, FetchedCommits, Source};
     use poorgit_git::DiffSide;
     use poorgit_git::bstr::BString;
-    use poorgit_hosting::forge::Forges;
+    use poorgit_hosting::forge::{Fetched, Forges};
     use poorgit_hosting::pull_request::{
         self, Comment, Place, PullRequest, Reviewable, Thread, ViewedState,
     };
@@ -882,6 +907,86 @@ mod tests {
         ));
         assert_eq!(ready(&answer)?, all, "it falls back to all of them");
         Ok(())
+    }
+
+    fn listed(conflicts: Option<bool>, head: &str) -> Event {
+        let pull_request = Reviewable {
+            conflicts,
+            head: head.into(),
+            ..review().pull_request
+        };
+        Event::Review(ReviewEvent::ReviewsLoaded(Ok(Fetched::Found(Loaded {
+            remote: "origin".into(),
+            pull_requests: vec![pull_request],
+        }))))
+    }
+
+    #[test]
+    fn finds_the_files_that_conflict_while_some_do() -> Result<(), String> {
+        let state = state_reviewing();
+        answer_event(listed(Some(true), "head"), &state);
+        let answer = answer_event(fetched(), &state);
+        let Some(Command::Review(ReviewCommand::LoadReviewConflicts(tips))) =
+            answer.commands.last()
+        else {
+            return Err(format!("not asked for: {:?}", answer.commands));
+        };
+        assert_eq!(tips.base, "tip");
+        let found = |files| {
+            Event::Review(ReviewEvent::ReviewConflictsLoaded {
+                tips: tips.clone(),
+                files,
+            })
+        };
+        let conflicting = |answer: &Answer| match &answer.events[..] {
+            [.., BridgeEvent::CommitFilesLoaded { files }] => Ok(files.conflicting_paths.clone()),
+            events => Err(format!("no files: {events:?}")),
+        };
+        let answer = answer_event(files_listed(Ok(vec![file("a.rs"), file("b.rs")])), &state);
+        assert!(conflicting(&answer)?.is_empty());
+        let answer = answer_event(found(Ok(BTreeSet::from(["a.rs".into()]))), &state);
+        assert_eq!(conflicting(&answer)?, ["a.rs"]);
+
+        let again = answer_event(listed(Some(true), "head"), &state);
+        assert!(again.commands.is_empty(), "they are known");
+        assert_eq!(again.events.len(), 1, "only the list");
+        let answer = answer_event(listed(Some(false), "head"), &state);
+        assert!(conflicting(&answer)?.is_empty(), "they are resolved");
+        let failed = answer_event(found(Err("offline".into())), &state);
+        assert!(matches!(
+            &failed.events[0],
+            BridgeEvent::Failed { of: None, message } if message == "offline"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn loads_an_open_pull_request_again_once_its_commits_change() {
+        let state = state_reviewing();
+        assert!(
+            answer_event(listed(Some(false), "head"), &state)
+                .commands
+                .is_empty()
+        );
+        let answer = answer_event(listed(Some(false), "newer"), &state);
+        assert!(matches!(
+            &answer.commands[..],
+            [
+                Command::Review(ReviewCommand::FetchReviewCommits { commits, base_tip: None }),
+                Command::Review(ReviewCommand::LoadReviewThreads(pull_request)),
+                Command::Review(ReviewCommand::LoadViewedFiles(_)),
+            ] if commits.head == "newer" && pull_request.head == "newer"
+        ));
+    }
+
+    #[test]
+    fn asks_a_few_times_which_pull_requests_conflict_while_that_is_unknown() {
+        let state = state_reviewing();
+        let rechecks = |conflicts| answer_event(listed(conflicts, "head"), &state).rechecks;
+        lock(&state).rechecks.renew();
+        assert_eq!([None; 4].map(rechecks), [true, true, true, false]);
+        lock(&state).rechecks.renew();
+        assert_eq!([None, Some(false)].map(rechecks), [true, false]);
     }
 
     #[test]

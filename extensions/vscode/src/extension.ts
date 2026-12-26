@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import type { ChangedFile, ChangesChoice, Comment, CredentialKind, PullRequest, Thread } from "./client";
+import type { ChangedFile, ChangesChoice, Comment, CredentialKind, ListPlace, PullRequest, Thread } from "./client";
 import { Decorations } from "./decorations";
 import { type Diff, Reviews } from "./reviews";
 
@@ -34,7 +34,7 @@ type Node =
   | PullRequestNode
   | { kind: "comments"; number: number }
   | FilesNode
-  | { kind: "file"; number: number; file: ChangedFile; threads: number };
+  | { kind: "file"; number: number; file: ChangedFile; threads: number; isConflicting: boolean };
 
 export function activate(context: vscode.ExtensionContext): void {
   const log = vscode.window.createOutputChannel("poorgit", { log: true });
@@ -73,13 +73,18 @@ export function activate(context: vscode.ExtensionContext): void {
     tree.changed.fire();
     descriptions.reload(number);
   };
+  reviews.onListed = () => {
+    tree.changed.fire();
+    descriptions.reload();
+  };
+  reviews.onMoved = (number) => diffs.reread((shown) => shown.number === number);
   reviews.onOrderReady = (diff) => diffs.reload(diff);
-  const marksFailed = (message: string) => {
+  const failed = (message: string) => {
     vscode.window.showErrorMessage(message);
     // VS Code has already changed the checkbox.
     tree.changed.fire();
   };
-  reviews.onMarksFailed = marksFailed;
+  reviews.onFailed = failed;
   let saved: PromiseWithResolvers<void> | undefined;
   reviews.onSaving = (isSaving) => {
     if (!isSaving) {
@@ -183,7 +188,7 @@ export function activate(context: vscode.ExtensionContext): void {
       for (const [node, state] of items) {
         if (node.kind === "file") {
           const isViewed = state === vscode.TreeItemCheckboxState.Checked;
-          reviews.mark(node.number, node.file.displayPath, isViewed).catch((error) => marksFailed(messageOf(error)));
+          reviews.mark(node.number, node.file.displayPath, isViewed).catch((error) => failed(messageOf(error)));
         }
       }
     }),
@@ -248,24 +253,37 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       return [];
     }
     const { number } = parent;
-    const { files, threads } = await this.reviews.files(number);
+    const { files, threads, conflictingPaths } = await this.reviews.files(number);
     return files.map((file) => ({
       kind: "file",
       number,
       file,
       threads: threads.filter((thread) => thread.path === file.displayPath).length,
+      isConflicting: conflictingPaths.includes(file.displayPath),
     }));
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
     switch (node.kind) {
       case "pullRequest": {
-        const { number, title, author, body, isDraft, checks, headBranch, baseBranch } = node.pullRequest;
-        const item = new vscode.TreeItem(`#${number} ${title}`, vscode.TreeItemCollapsibleState.Collapsed);
+        const { number, title, author, body, isDraft, checks, hasConflicts, autoMerge, headBranch, baseBranch, place } =
+          node.pullRequest;
+        const label = `${joined(place)}#${number} ${title}`;
+        const item = new vscode.TreeItem(label, vscode.TreeItemCollapsibleState.Collapsed);
         item.id = String(number);
-        item.description = [author, isDraft && "draft", checks?.toLowerCase()].filter(Boolean).join(" · ");
+        item.description = [
+          checks && CHECKS[checks].mark,
+          place.on !== null && `on #${place.on}`,
+          hasConflicts && "conflicts",
+          autoMerge && "auto-merge",
+          author,
+          isDraft && "draft",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const status = checks ? `\n\nChecks: ${CHECKS[checks].words}` : "";
         item.tooltip = new vscode.MarkdownString(body || "No description.").appendText(
-          `\n\n${headBranch} → ${baseBranch}`,
+          `\n\n${headBranch} → ${baseBranch}${status}`,
         );
         item.iconPath = new vscode.ThemeIcon(isDraft ? "git-pull-request-draft" : "git-pull-request");
         item.command = { command: "poorgit.showPullRequest", title: "Show Pull Request", arguments: [node] };
@@ -290,7 +308,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         return item;
       }
       case "file": {
-        const { file, number, threads } = node;
+        const { file, number, threads, isConflicting } = node;
         const { displayPath, previousPath, viewed } = file;
         const item = new vscode.TreeItem(path.posix.basename(displayPath));
         // Not a file's URI, which would show the state of the one in the working tree.
@@ -298,6 +316,7 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
         item.iconPath = vscode.ThemeIcon.File;
         const directory = path.posix.dirname(displayPath);
         item.description = [
+          isConflicting && "conflicts",
           viewed === "changedSince" && "● changed",
           file.status,
           threads > 0 && `${threads} thread${threads === 1 ? "" : "s"}`,
@@ -319,6 +338,15 @@ class PullRequestTree implements vscode.TreeDataProvider<Node> {
       }
     }
   }
+}
+
+const RAILS: Record<NonNullable<ListPlace["rail"]>, string> = { lowest: "┌", middle: "│", highest: "└" };
+
+/** What joins a pull request to its stack or the one it is based on, as in the TUI. */
+function joined({ indent, isBased, rail }: ListPlace): string {
+  const marks = `${isBased ? "↳" : ""}${rail ? RAILS[rail] : ""}`;
+  // An em space, as VS Code may drop plain ones at the start.
+  return "\u2003".repeat(indent) + (marks && `${marks} `);
 }
 
 /** How many of `files` the user has viewed, of those that can be, or only how many there are until that is known. */
@@ -554,11 +582,12 @@ class PageDocuments implements vscode.TextDocumentContentProvider {
     return this.write(number);
   }
 
-  /** Has the page about a pull request read again, if there is one. */
-  reload(number: number): void {
-    const uri = this.asked.get(number);
-    if (uri) {
-      this.changed.fire(uri);
+  /** Has the page about a pull request read again, if there is one, or all of them. */
+  reload(number?: number): void {
+    for (const [asked, uri] of this.asked) {
+      if (number === undefined || number === asked) {
+        this.changed.fire(uri);
+      }
     }
   }
 }
@@ -571,6 +600,7 @@ async function description(reviews: Reviews, number: number): Promise<string> {
   }
   reviews.open(number).catch(() => {}); // The list of its files says why it failed.
   const lines = reviews.lineCounts(pullRequest);
+  const conflicting = reviews.conflictingPaths(pullRequest);
   const { title, author, headBranch, baseBranch, basedOn, stack, checks, hasConflicts, autoMerge } = pullRequest;
   const by = [
     `<b>${escapeHtml(author || DELETED)}</b>`,
@@ -579,8 +609,8 @@ async function description(reviews: Reviews, number: number): Promise<string> {
   ];
   const place = stack && `<b>${stack.position} of ${stack.size}</b> in a stack into <b>${escapeHtml(stack.base)}</b>`;
   const status = [
-    checks && colored(...CHECKS[checks]),
-    hasConflicts && colored("red", "Conflicts"),
+    checks && colored(CHECKS[checks].color, `${CHECKS[checks].mark} ${CHECKS[checks].words}`),
+    hasConflicts && colored("red", escapeHtml(conflictsLabel(conflicting))),
     autoMerge && colored("purple", "Auto-merge"),
   ];
   const separated = (parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(faint(" · "));
@@ -593,12 +623,19 @@ async function description(reviews: Reviews, number: number): Promise<string> {
   ].join("\n\n");
 }
 
-const CHECKS: Record<NonNullable<PullRequest["checks"]>, [color: string, words: string]> = {
-  SUCCESS: ["green", "✓ Passing"],
-  PENDING: ["yellow", "● Pending"],
-  FAILURE: ["red", "✗ Failing"],
-  ERROR: ["red", "! Error"],
-  EXPECTED: ["foreground", "○ Expected"],
+/** Worded as in the TUI. */
+function conflictsLabel(paths: string[]): string {
+  const named = 3;
+  const more = paths.length > named ? ` and ${paths.length - named} more` : "";
+  return paths.length > 0 ? `Conflicts in ${paths.slice(0, named).join(", ")}${more}` : "Conflicts";
+}
+
+const CHECKS: Record<NonNullable<PullRequest["checks"]>, { color: string; mark: string; words: string }> = {
+  SUCCESS: { color: "green", mark: "✓", words: "Passing" },
+  PENDING: { color: "yellow", mark: "●", words: "Pending" },
+  FAILURE: { color: "red", mark: "✗", words: "Failing" },
+  ERROR: { color: "red", mark: "!", words: "Error" },
+  EXPECTED: { color: "foreground", mark: "○", words: "Expected" },
 };
 
 /** `text` in one of the theme's `charts` colours. */

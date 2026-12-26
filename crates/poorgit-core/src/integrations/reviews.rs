@@ -6,6 +6,7 @@ use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use poorgit_diff::{DiffLine as Shown, Kind};
@@ -34,6 +35,66 @@ pub struct Commits {
     pub remote: String,
     pub base: String,
     pub head: String,
+}
+
+/// How long the hosting service is given to work out what the list of pull requests lacks before it
+/// is asked again.
+pub const TIME_TO_RECHECK: Duration = Duration::from_secs(3);
+
+/// Has the list of pull requests loaded again by itself, for what the hosting service is still
+/// working out.
+#[derive(Debug, Default)]
+pub struct Rechecks {
+    /// How many more times to.
+    left: u8,
+    /// The number of each pull request that went into the branch of one merged since, and that
+    /// branch, until the hosting service has it go into another.
+    retargeting: Vec<(u64, String)>,
+}
+
+impl Rechecks {
+    /// Allows a few, as the user asked for the list.
+    pub fn renew(&mut self) {
+        self.left = 3;
+    }
+
+    /// Waits for those `listed` that go into the branches of the pull requests `merged` with
+    /// `pull_request` to go into another, which the hosting service sees to after the merge.
+    pub fn await_retargeting(
+        &mut self,
+        listed: &[Reviewable],
+        pull_request: &Reviewable,
+        merged: &[u64],
+    ) {
+        let is_next_in_stack = |it: &Reviewable| {
+            (pull_request.stack.as_ref().zip(it.stack.as_ref()))
+                .is_some_and(|(own, on)| on.number == own.number && on.position == own.position + 1)
+        };
+        let waiting = listed.iter().filter(|it| {
+            it.based_on.is_some_and(|number| merged.contains(&number)) || is_next_in_stack(it)
+        });
+        let waiting = waiting.map(|it| (it.summary.number, it.base_ref_name.clone()));
+        self.retargeting.extend(waiting);
+    }
+
+    /// Whether to load the list again after `TIME_TO_RECHECK`, as the hosting service has yet to
+    /// say which of the pull requests `listed` conflict, or to have one go into another branch than
+    /// that of a merged one. That is done a few times at most, in case it never does, as where the
+    /// merged branch is kept.
+    pub fn start(&mut self, listed: &[Reviewable]) -> bool {
+        self.retargeting.retain(|(number, base)| {
+            (listed.iter()).any(|it| it.summary.number == *number && it.base_ref_name == *base)
+        });
+        if self.left == 0 {
+            self.retargeting.clear();
+            return false;
+        }
+        let waits = !self.retargeting.is_empty() || listed.iter().any(|it| it.conflicts.is_none());
+        if waits {
+            self.left -= 1;
+        }
+        waits
+    }
 }
 
 /// Reads and writes the reviews of the pull requests on the forges enabled.

@@ -89,6 +89,19 @@ export interface PullRequest {
   autoMerge: boolean;
   basedOn: number | null;
   stack: { base: string; position: number; size: number } | null;
+  place: ListPlace;
+}
+
+/** How a pull request is drawn in the list, next to those it goes with. */
+export interface ListPlace {
+  /** How many columns are empty before it. */
+  indent: number;
+  /** Whether it is under the one whose branch it goes into, without being in a stack with it. */
+  isBased: boolean;
+  /** The number of that one, where others of its stack are between them. */
+  on: number | null;
+  /** The part of the line that joins its stack. */
+  rail: "lowest" | "middle" | "highest" | null;
 }
 
 /** What the diff of a pull request is between. */
@@ -112,6 +125,8 @@ export interface ChangedFiles {
   files: ChangedFile[];
   /** Whether they are in the order asked for with `ordered`, and not by path until it is known. */
   isOrdered: boolean;
+  /** The `displayPath` of each file of the pull request that conflicts, once they are found. */
+  conflictingPaths: string[];
 }
 
 export interface ChangedFile {

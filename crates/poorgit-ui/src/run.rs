@@ -17,6 +17,7 @@ use crossterm::style::Stylize as _;
 use crossterm::terminal::EnterAlternateScreen;
 use futures::StreamExt;
 use poorgit_config::{self as config, AppState, Background, add_shell_command};
+use poorgit_core::reviews::TIME_TO_RECHECK;
 use poorgit_core::{
     Command, Event as CoreEvent, FetchTimes, Session, Settings, diff_tool_command, edit_command,
     full_path, paths_to_open,
@@ -373,9 +374,6 @@ async fn event_loop(
 
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
-/// How long GitHub is given to work out what the list of pull requests lacks before it is asked
-/// again.
-const TIME_TO_RECHECK: Duration = Duration::from_secs(3);
 
 /// lazygit's wait before a render says it is loading.
 const LOADING_DELAY: Duration = Duration::from_millis(200);

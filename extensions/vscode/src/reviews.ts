@@ -62,6 +62,8 @@ export class Reviews implements vscode.Disposable {
   private resets = 0;
   private started: Promise<Initialized> | undefined;
   private listed: PromiseWithResolvers<PullRequest[]> | undefined;
+  /** What `listed` was last resolved with. */
+  private latest: PullRequest[] | undefined;
   /** By the pull request's ID. */
   private readonly opened = new Map<string, Opening>();
   /** The commit that only the changes since are shown, by the pull request's ID. `reset` keeps it. */
@@ -83,6 +85,10 @@ export class Reviews implements vscode.Disposable {
   onCanOrder: (canOrder: boolean) => void = () => {};
   /** Told of a pull request whose files are in another order, or have their lines counted. */
   onFilesChanged: (number: number) => void = () => {};
+  /** Told that `list` gives others, though nobody asked. */
+  onListed: () => void = () => {};
+  /** Told of a pull request whose commits are others than those its diffs were read from. */
+  onMoved: (number: number) => void = () => {};
   /** Told of a diff that was rendered by path, as the order of its files took long. */
   onOrderReady: (diff: number) => void = () => {};
   /** Asks which of these remotes pull requests go into. */
@@ -94,8 +100,8 @@ export class Reviews implements vscode.Disposable {
   onStopped: (failure: Error) => void = () => {};
   /** Told whether marks on viewed files are being sent. */
   onSaving: (isSaving: boolean) => void = () => {};
-  /** Told why files couldn't be marked, whose marks are then as they were. */
-  onMarksFailed: (message: string) => void = () => {};
+  /** Told why something that isn't waited for failed. Marks on viewed files are then as they were. */
+  onFailed: (message: string) => void = () => {};
 
   constructor(
     private readonly extensionPath: string,
@@ -189,6 +195,11 @@ export class Reviews implements vscode.Disposable {
       : undefined;
   }
 
+  /** Those of its files that conflict, as far as they are found by now. */
+  conflictingPaths({ id }: PullRequest): string[] {
+    return this.opened.get(id)?.parts.conflictingPaths ?? [];
+  }
+
   /** The diff of `file`, or of all the files in the order they are listed in, to show in `slot`. */
   async diff(slot: number, number: number, file: string | undefined): Promise<Diff> {
     const { id, loaded } = await this.opening(number);
@@ -232,7 +243,7 @@ export class Reviews implements vscode.Disposable {
     }
   }
 
-  /** Marks `file` as viewed, or as not. `onFilesChanged` or `onMarksFailed` tells of it. */
+  /** Marks `file` as viewed, or as not. `onFilesChanged` or `onFailed` tells of it. */
   async mark(number: number, file: string, viewed: boolean): Promise<void> {
     const { id, loaded } = await this.opening(number);
     const path = pathOf((await loaded.promise).files, file);
@@ -268,6 +279,7 @@ export class Reviews implements vscode.Disposable {
     this.started = undefined;
     this.fail(new Error(REFRESHED));
     this.listed = undefined;
+    this.latest = undefined;
     this.opened.clear();
   }
 
@@ -377,7 +389,9 @@ export class Reviews implements vscode.Disposable {
       case "pullRequestsLoaded": {
         const { pullRequests, problem } = event.params;
         if (problem === null) {
-          this.listed?.resolve(pullRequests);
+          this.pullRequestsLoaded(pullRequests);
+        } else if (this.latest) {
+          this.onFailed(problem);
         } else {
           this.listed?.reject(new Error(problem));
         }
@@ -415,17 +429,26 @@ export class Reviews implements vscode.Disposable {
         } else {
           this.since.set(id, commits.since);
         }
+        const opening = this.opened.get(id);
+        const head = opening?.parts.head;
         // Theirs come next.
-        delete this.opened.get(id)?.parts.files;
+        delete opening?.parts.files;
         this.send({ method: "loadPullRequestLineCounts", params: { id } });
-        this.load(id, commits);
+        if (opening && head !== undefined && head !== commits.head) {
+          opening.loaded = pending();
+          opening.ordered = pending();
+          this.load(id, commits);
+          this.onMoved(opening.number);
+        } else {
+          this.load(id, commits);
+        }
         return;
       }
       case "commitFilesLoaded": {
-        const { of, files, isOrdered } = event.params;
+        const { of, ...files } = event.params;
         if (of.kind === "pullRequest") {
-          this.load(of.id, { files, isOrdered });
-          this.filesChanged(of.id, isOrdered);
+          this.load(of.id, files);
+          this.filesChanged(of.id, files.isOrdered);
         }
         return;
       }
@@ -470,7 +493,7 @@ export class Reviews implements vscode.Disposable {
         }
         this.onSaving(this.saving.size > 0);
         if (failure !== null) {
-          this.onMarksFailed(failure);
+          this.onFailed(failure);
         }
         return;
       }
@@ -492,13 +515,25 @@ export class Reviews implements vscode.Disposable {
             this.next.reject(new Error(message));
             this.next = undefined;
           } else {
-            this.onMarksFailed(message);
+            this.onFailed(message);
           }
         } else if (of?.of.kind === "pullRequest") {
           this.opened.get(of.of.id)?.loaded.reject(new Error(message));
         }
         return;
       }
+    }
+  }
+
+  private pullRequestsLoaded(pullRequests: PullRequest[]): void {
+    const { latest } = this;
+    this.latest = pullRequests;
+    if (!latest) {
+      this.listed?.resolve(pullRequests);
+    } else if (JSON.stringify(latest) !== JSON.stringify(pullRequests)) {
+      this.listed = pending();
+      this.listed.resolve(pullRequests);
+      this.onListed();
     }
   }
 
