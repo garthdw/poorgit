@@ -24,8 +24,8 @@ use poorgit_core::{
 };
 use poorgit_filetree::StatusFilter;
 use poorgit_hosting::pull_request::{
-    Comment, Merge, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink, StackMember,
-    Thread, Verdict,
+    Comment, Merge, MergeMessage, Place, ReviewChange, ReviewRequest, Reviewable, Stack, StackLink,
+    StackMember, Thread, Verdict,
 };
 
 use crate::app::{Action, Comparison, PatchToggle};
@@ -648,7 +648,13 @@ impl Popup {
                 close,
             ],
             Self::Confirm { then, .. } => {
-                vec![confirm(then.verb()), option("cancel", &universal.return_)]
+                let edit =
+                    (then.merge_with_message()).map(|_| option("edit message", &universal.edit));
+                [confirm(then.verb())]
+                    .into_iter()
+                    .chain(edit)
+                    .chain([option("cancel", &universal.return_)])
+                    .collect()
             }
             Self::Alert { .. } => vec![close],
             Self::CommitMessage(message) => {
@@ -803,6 +809,18 @@ impl Confirmed {
             ReviewChange::LinkStack(link) => stacking_order(link, width, room),
             _ => Vec::new(),
         }
+    }
+
+    /// The pull request that it merges, how, and the message of the commit that makes, which can
+    /// be edited first. `None` if it merges none, or without a message.
+    pub fn merge_with_message(&self) -> Option<(&Reviewable, &Merge, &MergeMessage)> {
+        let Self::SendReview(request) = self else {
+            return None;
+        };
+        let ReviewChange::Merge(merge) = &request.change else {
+            return None;
+        };
+        Some((&request.pull_request, merge, merge.message.as_ref()?))
     }
 
     /// What it does, in a word or few.

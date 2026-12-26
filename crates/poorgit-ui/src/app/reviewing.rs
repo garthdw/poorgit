@@ -348,23 +348,22 @@ impl App {
     /// sending it. A comment to an agent goes on wherever it is on now, as the agent's changes
     /// since can have moved its lines.
     pub(super) fn write(&mut self, title: String, then: Written) {
-        let text_box = self.text_box(title, "", then);
-        self.popups.show(text_box);
+        self.write_from(title, "", then);
     }
 
-    /// The box that `write` opens, which otherwise starts with `suggested` in it.
-    fn text_box(&mut self, title: String, suggested: &str, then: Written) -> Popup {
+    /// As `write`, but a box with nothing typed in it before starts with `suggested`.
+    pub(super) fn write_from(&mut self, title: String, suggested: &str, then: Written) {
         let unsent = self.unsent.take_if(|unsent| {
             // Several threads may be on the same lines.
             (unsent.title == title && unsent.then.thread() == then.thread())
                 || (unsent.then.is_for_agent() && then.is_for_agent())
         });
-        Popup::TextBox(TextBox {
+        self.popups.show(Popup::TextBox(TextBox {
             title,
             input: unsent.map_or_else(|| TextInput::new(suggested, true), |unsent| unsent.input),
             then,
             failed: None,
-        })
+        }));
     }
 
     /// The review of the pull request whose diff `source` is, if it is the one selected to review.
@@ -664,10 +663,8 @@ impl App {
         self.open_menu(title.unwrap_or_default(), items);
     }
 
-    /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
+    /// Asks whether to do `merge`.
     pub(super) fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let prompt =
-            (merge.message.is_none()).then(|| merging::merge_prompt(&pull_request, &merge));
         let (offer, change) = merging::merge_offer(&self.reviews.list.items, &pull_request, merge);
         let Some(question) = offer.question else {
             return;
@@ -675,24 +672,7 @@ impl App {
         let ReviewChange::Merge(merge) = change else {
             return;
         };
-        let popup = match question.message {
-            Some(suggested) => {
-                let then = Written::Merge {
-                    pull_request,
-                    merge,
-                };
-                self.text_box(question.title, &suggested, then)
-            }
-            None => Popup::confirm(
-                question.title,
-                prompt.unwrap_or_default(),
-                Confirmed::SendReview(Box::new(ReviewRequest {
-                    pull_request,
-                    change: ReviewChange::Merge(merge),
-                })),
-            ),
-        };
-        self.open(popup);
+        self.open(merge_question(question.title, pull_request, merge));
     }
 
     fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
@@ -1086,6 +1066,19 @@ impl App {
     }
 }
 
+/// Asks whether to do `merge`, showing the message of the commit that it makes, if it has one.
+pub(super) fn merge_question(title: String, pull_request: Reviewable, merge: Merge) -> Popup {
+    let prompt = (merge.message.as_ref()).map_or_else(
+        || merging::merge_prompt(&pull_request, &merge),
+        merging::message_text,
+    );
+    let request = ReviewRequest {
+        pull_request,
+        change: ReviewChange::Merge(merge),
+    };
+    Popup::confirm(title, prompt, Confirmed::SendReview(Box::new(request)))
+}
+
 #[cfg(test)]
 mod tests {
     use poorgit_core::ReviewEvent;
@@ -1104,12 +1097,13 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
-        app_with_review_files, changes, comment, empty_snapshot, fetch_review_commits, file,
-        files_read, forty_hunks, from_start, hint_names, hosted_remotes, key, listed_paths,
-        load_reviews, marks, menu_labels, menu_title, order_files, pending_request, plain_rows,
-        render_into, rendered, review_commits, review_commits_fetched, review_diff,
-        review_files_loaded, review_source, reviewable, reviews_loaded, selected,
-        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
+        app_with_review_files, changes, comment, confirm_title, empty_snapshot,
+        fetch_review_commits, file, files_read, forty_hunks, from_start, hint_names,
+        hosted_remotes, key, listed_paths, load_reviews, marks, menu_labels, menu_title,
+        order_files, pending_request, plain_rows, render_into, rendered, review_commits,
+        review_commits_fetched, review_diff, review_files_loaded, review_source, reviewable,
+        reviews_loaded, selected, selected_review_path, sent, shown_status, text_box, text_rows,
+        type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -2565,6 +2559,32 @@ mod tests {
     }
 
     #[test]
+    fn merges_a_pull_request_with_the_message_suggested() {
+        let mut app = app_reviewing(&[7]);
+        merges_loaded(&mut app, Ok(vec![merge_commit()]));
+        let change = confirm_merge(
+            &mut app,
+            "Merge #7 into main",
+            "Merge pull request #7 from fork/topic\n\nPR 7",
+        );
+        assert_eq!(change, ReviewChange::Merge(merge_commit()));
+        assert_eq!(shown_status(&app).as_deref(), Some("Merged #7 into main"));
+    }
+
+    #[test]
+    fn edits_only_a_message_that_a_merge_has() {
+        let mut app = app_reviewing(&[7]);
+        let merge = Merge {
+            method: MergeMethod::Rebase,
+            message: None,
+            ..merge_commit()
+        };
+        merges_loaded(&mut app, Ok(vec![merge]));
+        assert_eq!(key(&mut app, "e"), []);
+        assert!(matches!(app.popups.shown(), Some(Popup::Confirm { .. })));
+    }
+
+    #[test]
     fn merges_a_pull_request_with_the_message_as_it_was_edited() {
         let mut app = app_reviewing(&[7]);
         let load = Effect::Core(Command::Review(ReviewCommand::LoadMerges(Box::new(
@@ -2572,12 +2592,24 @@ mod tests {
         ))));
         assert_eq!(key(&mut app, "m"), [load]);
         merges_loaded(&mut app, Ok(vec![merge_commit()]));
+        assert_eq!(key(&mut app, "e"), []);
         assert!(text_box(&app).title.starts_with("Merge #7 into main"));
         assert_eq!(
             text_box(&app).input.text(),
             "Merge pull request #7 from fork/topic\n\nPR 7"
         );
         type_text(&mut app, "!");
+        key(&mut app, "<esc>");
+        assert!(
+            matches!(
+                app.popups.shown(),
+                Some(Popup::Confirm { title, prompt, .. }) if title.starts_with("Merge #7 into main")
+                    && prompt == "Merge pull request #7 from fork/topic\n\nPR 7"
+            ),
+            "{:?}",
+            app.popups.shown()
+        );
+        key(&mut app, "e");
         let request = sent(&mut app);
         let edited = Merge {
             message: merge_commit().message.map(|message| MergeMessage {
@@ -2628,7 +2660,7 @@ mod tests {
                 is_listed_again,
                 "{effects:?}"
             );
-            let title = &text_box(&app).title;
+            let title = confirm_title(&app).unwrap_or_default();
             assert!(
                 title.starts_with(&format!("Merge #7 into {base}")),
                 "{title}"
@@ -2732,19 +2764,12 @@ mod tests {
             ..merge_commit()
         };
         merges_loaded(&mut app, Ok(vec![merge.clone()]));
-        assert!(
-            text_box(&app)
-                .title
-                .starts_with("Merge #7 into main when ready"),
-            "{}",
-            text_box(&app).title
+        let change = confirm_merge(
+            &mut app,
+            "Merge #7 into main when ready",
+            "Merge pull request #7 from fork/topic\n\nPR 7",
         );
-        let request = sent(&mut app);
-        assert_eq!(request.change, ReviewChange::Merge(merge));
-        app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
-            request,
-            result: Ok(()),
-        })));
+        assert_eq!(change, ReviewChange::Merge(merge));
         assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
         assert_eq!(
             shown_status(&app).as_deref(),
@@ -2837,7 +2862,8 @@ mod tests {
             ["Change its base to main", "Create a merge commit"]
         );
         key(&mut app, "m");
-        assert!(text_box(&app).title.starts_with("Merge #7 into fix"));
+        let title = confirm_title(&app).unwrap_or_default();
+        assert!(title.starts_with("Merge #7 into fix"), "{title}");
         key(&mut app, "<esc>");
 
         merges_loaded(&mut app, Ok(vec![merge]));
@@ -2910,7 +2936,6 @@ mod tests {
             app.popups.close();
             app.offer_merges(&pull_request, vec![merge]);
             let title = match app.popups.shown() {
-                Some(Popup::TextBox(text_box)) => &text_box.title,
                 Some(Popup::Confirm { title, .. }) => title,
                 Some(Popup::Menu(menu)) => &menu.title,
                 popup => panic!("{popup:?}"),
