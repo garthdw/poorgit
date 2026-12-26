@@ -36,9 +36,7 @@ run *args:
         swift run --package-path apps/mac PoorgitApp "$@"
     elif [ "${1:-}" = vscode ]; then
         shift
-        cargo build -p poorgit-json
-        pnpm --dir extensions/vscode install --frozen-lockfile
-        pnpm --dir extensions/vscode build
+        extensions/vscode/build.sh
         code --new-window --extensionDevelopmentPath="$PWD/extensions/vscode" "${1:-$PWD}"
     else
         cargo run --bin poorgit -- "$@"
