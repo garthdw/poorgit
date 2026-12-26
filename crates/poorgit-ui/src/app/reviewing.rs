@@ -11,8 +11,8 @@ use poorgit_git::bstr::BString;
 use poorgit_git::{File, short_hash};
 use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{
-    AutoMerge, Comment, Merge, MergeMethod, MergeOffer, MergedBase, ReviewChange, ReviewRequest,
-    Reviewable, StackLink, Thread, Threads, Verdict, ViewedState,
+    AutoMerge, Comment, Merge, MergeMethod, MergeOffer, ReviewChange, ReviewRequest, Reviewable,
+    StackLink, Thread, Threads, Verdict, ViewedState,
 };
 
 use super::keys::ViewKey;
@@ -633,49 +633,59 @@ impl App {
     /// Asks which of `merges` to merge `pull_request` by, if there are several, or whether to have
     /// it go into another branch first, if it goes into that of a merged one.
     fn offer_merges(&mut self, pull_request: &Reviewable, merges: Vec<Merge>) {
-        let base_merged = merges.first().and_then(|merge| merge.base_merged.clone());
         if let [merge] = &merges[..]
-            && base_merged.is_none()
+            && merge.base_merged.is_none()
         {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
         let listed = &self.reviews.list.items;
         let title = (merges.first()).map(|it| merging::merges_title(listed, pull_request, it));
-        let change_base = base_merged.map(|MergedBase { into, .. }| {
-            let label = format!("Change its base to {into}");
-            let then = Chosen::ChangeBase(pull_request.clone(), into);
-            (label, Some('b'), then)
-        });
-        let ways = merges.into_iter().map(|merge| {
-            let label = merging::method_label(merge.method);
-            let key = match merge.method {
-                MergeMethod::Queue => 'q',
-                MergeMethod::Merge => 'm',
-                MergeMethod::Squash => 's',
-                MergeMethod::Rebase => 'r',
-            };
-            let then = Chosen::MergePullRequest(pull_request.clone(), merge);
-            (label.to_owned(), Some(key), then)
-        });
-        let items: Vec<_> = change_base.into_iter().chain(ways).collect();
+        let items: Vec<_> = merging::merge_offers(listed, pull_request, merges)
+            .into_iter()
+            .filter_map(|(offer, change)| {
+                let (key, then) = match change {
+                    ReviewChange::ChangeBase(into) => {
+                        ('b', Chosen::ChangeBase(pull_request.clone(), into))
+                    }
+                    ReviewChange::Merge(merge) => {
+                        let key = match merge.method {
+                            MergeMethod::Queue => 'q',
+                            MergeMethod::Merge => 'm',
+                            MergeMethod::Squash => 's',
+                            MergeMethod::Rebase => 'r',
+                        };
+                        (key, Chosen::MergePullRequest(pull_request.clone(), merge))
+                    }
+                    _ => return None,
+                };
+                Some((offer.label, Some(key), then))
+            })
+            .collect();
         self.open_menu(title.unwrap_or_default(), items);
     }
 
     /// Asks for the message of the commit that `merge` makes, or for a yes if it makes none.
     pub(super) fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let title = merging::merge_title(&self.reviews.list.items, &pull_request, &merge);
-        let popup = match &merge.message {
-            Some(message) => {
-                let suggested = merging::message_text(message);
+        let prompt =
+            (merge.message.is_none()).then(|| merging::merge_prompt(&pull_request, &merge));
+        let (offer, change) = merging::merge_offer(&self.reviews.list.items, &pull_request, merge);
+        let Some(question) = offer.question else {
+            return;
+        };
+        let ReviewChange::Merge(merge) = change else {
+            return;
+        };
+        let popup = match question.message {
+            Some(suggested) => {
                 let then = Written::Merge {
                     pull_request,
                     merge,
                 };
-                self.text_box(title, &suggested, then)
+                self.text_box(question.title, &suggested, then)
             }
             None => Popup::confirm(
-                title,
-                merging::merge_prompt(&pull_request, &merge),
+                question.title,
+                prompt.unwrap_or_default(),
                 Confirmed::SendReview(Box::new(ReviewRequest {
                     pull_request,
                     change: ReviewChange::Merge(merge),
@@ -686,13 +696,16 @@ impl App {
     }
 
     fn ask_to_turn_off_auto_merge(&mut self, pull_request: Reviewable, auto_merge: AutoMerge) {
-        let (title, prompt) = merging::turning_off(&auto_merge);
+        let (offer, change) = merging::turning_off_offer(auto_merge);
+        let Some(question) = offer.question else {
+            return;
+        };
         self.confirm(
-            title,
-            prompt,
+            question.title,
+            question.detail,
             Confirmed::SendReview(Box::new(ReviewRequest {
                 pull_request,
-                change: ReviewChange::TurnOffAutoMerge(auto_merge),
+                change,
             })),
         );
     }
@@ -719,12 +732,16 @@ impl App {
             Ok(link) => link,
             Err(why) => return self.alert(why),
         };
+        let (offer, change) = merging::stacking_offer(link);
+        let Some(question) = offer.question else {
+            return;
+        };
         self.confirm(
-            merging::stacking_title(&link),
+            question.title,
             merging::STACKING_PROMPT,
             Confirmed::SendReview(Box::new(ReviewRequest {
                 pull_request,
-                change: ReviewChange::LinkStack(link),
+                change,
             })),
         );
     }
@@ -1080,8 +1097,8 @@ mod tests {
     use poorgit_git::bstr::BString;
     use poorgit_git::{Operation, ReflogEntry};
     use poorgit_hosting::pull_request::{
-        MergeMessage, MergeOffer, Remark, RemarkKind, Stack, StackEntry, StackMember, StackTop,
-        ThreadState, Threads, ViewedState,
+        MergeMessage, MergeOffer, MergedBase, Remark, RemarkKind, Stack, StackEntry, StackMember,
+        StackTop, ThreadState, Threads, ViewedState,
     };
 
     use crate::Config;
