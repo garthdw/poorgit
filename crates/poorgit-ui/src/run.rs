@@ -58,9 +58,12 @@ pub async fn run(
     app.version = version;
     let mut notices = Vec::new();
     if !loaded.unknown_keys.is_empty() {
+        let unknown_keys: Vec<String> = (loaded.unknown_keys.iter())
+            .map(ToString::to_string)
+            .collect();
         notices.push(format!(
             "config.yml has settings lazygit doesn't have either: {}",
-            loaded.unknown_keys.join(", ")
+            unknown_keys.join(", ")
         ));
     }
     let state = files.load_state().unwrap_or_else(|error| {

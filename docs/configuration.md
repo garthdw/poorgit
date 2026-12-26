@@ -30,7 +30,7 @@ refresher:
   fetchInterval: 300
 ```
 
-If poorgit doesn't know a setting, such as a misspelled one, it names it in a notice when it starts. [Coming from lazygit](coming-from-lazygit.md#settings) says which settings carry over from a lazygit configuration.
+If poorgit doesn't know a setting, such as a misspelled one, it gives its name and line in a notice when it starts. [Coming from lazygit](coming-from-lazygit.md#settings) says which settings carry over from a lazygit configuration.
 
 The first line, a comment, gives editors that use the YAML language server [poorgit's schema](https://docs.dewet.dev/poorgit/schema/config.json). With it, they complete settings, describe them and mark misspelled ones as errors. They give a warning for lazygit's other settings, which poorgit skips.
 

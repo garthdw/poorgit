@@ -70,7 +70,7 @@ same-file = "1.0.6"
 windows-sys = { version = "0.101.0", features = ["Win32_System_Console"] }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
-serde-saphyr = "3.2.0"
+serde-saphyr = { version = "3.2.0", features = ["path_map"] }
 serde_ignored = "0.1.14"
 serde_json = "1.0.157"
 sha2 = "0.11.3"
