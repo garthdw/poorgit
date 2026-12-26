@@ -1883,8 +1883,9 @@ mod tests {
     use poorgit_git::command_log::Logged;
     use poorgit_git::{CommitSubject, File, Head, LineCounts};
     use poorgit_hosting::pull_request::{
-        Checks, Comment, Merge, MergeMethod, MergeOffer, Place, PullRequest, Remark, Stack,
-        StackEntry, StackMember, State, Threads, Verdict, ViewedState,
+        Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, Place, PullRequest, Remark,
+        ReviewChange, ReviewRequest, Stack, StackEntry, StackMember, State, Threads, Verdict,
+        ViewedState,
     };
     use poorgit_renderer::Update;
     use ratatui::Terminal;
@@ -4134,6 +4135,39 @@ mod tests {
         app.config.keybinding.universal.confirm = Keybinding(vec![Key::parse("y").ok_or("a key")?]);
         let bottom = bottom_row(&app)?;
         assert!(bottom.contains("─<esc> cancel─y delete─"), "{bottom}");
+        Ok(())
+    }
+
+    #[test]
+    fn names_the_key_that_edits_the_message_of_a_merge() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = app_with_file(*b" M", 120, 40);
+        let message = MergeMessage {
+            headline: "Add parser (#7)".into(),
+            body: "It parses".into(),
+        };
+        for (message, options) in [
+            (Some(message), "─<esc> cancel─e edit message─<enter> merge─"),
+            (None, "─<esc> cancel─<enter> merge─"),
+        ] {
+            let request = ReviewRequest {
+                pull_request: reviewable()?,
+                change: ReviewChange::Merge(Merge {
+                    method: MergeMethod::Squash,
+                    base: "main".into(),
+                    base_merged: None,
+                    message,
+                    stack: None,
+                    when_ready: false,
+                }),
+            };
+            app.popups.show(Popup::confirm(
+                "Title",
+                "Prompt",
+                Confirmed::SendReview(Box::new(request)),
+            ));
+            let shown = screen(&app);
+            assert!(shown.iter().any(|row| row.contains(options)), "{shown:?}");
+        }
         Ok(())
     }
 

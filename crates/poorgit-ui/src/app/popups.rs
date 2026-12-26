@@ -17,6 +17,7 @@ use poorgit_hosting::pull_request::{Merge, ReviewChange, ReviewRequest, Verdict}
 use super::branching::new_branch_prompt;
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
+use super::reviewing::merge_question;
 use super::{App, Comparison, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
@@ -527,6 +528,7 @@ impl App {
                 let outcome = MessageBox::new(title, prompt)
                     .with_rows_above(then.rows_above(prompt, body))
                     .key(keys, key, body, offset);
+                let title = title.clone();
                 let then = then.clone();
                 match outcome {
                     Outcome::Confirmed => {
@@ -540,7 +542,19 @@ impl App {
                         }
                         vec![]
                     }
-                    Outcome::Stays => vec![],
+                    Outcome::Stays => {
+                        if keys.edit.contains(key)
+                            && let Some((pull_request, merge, message)) = then.merge_with_message()
+                        {
+                            let written = Written::Merge {
+                                pull_request: pull_request.clone(),
+                                merge: merge.clone(),
+                            };
+                            self.popups.close();
+                            self.write_from(title, &merging::message_text(message), written);
+                        }
+                        vec![]
+                    }
                 }
             }
             Some(Popup::Alert {
@@ -953,7 +967,8 @@ impl App {
     }
 
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
-    /// kept for next time. A reply then goes back to the comments it is to.
+    /// kept for next time. A reply then goes back to the comments it is to, and a merge to the
+    /// question that shows the message suggested.
     fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
         let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() else {
@@ -978,6 +993,15 @@ impl App {
                 && self.review_page().is_none()
             {
                 self.popups.show(Popup::Threads(reader.clone()));
+            }
+            if let Written::Merge {
+                pull_request,
+                merge,
+            } = &text_box.then
+            {
+                let title = text_box.title.clone();
+                self.popups
+                    .show(merge_question(title, pull_request.clone(), merge.clone()));
             }
             if !is_empty {
                 self.unsent = Some(text_box);
