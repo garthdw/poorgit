@@ -230,6 +230,13 @@ struct GitHubStack {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Entries {
+    base_ref_name: String,
+    entries: Nodes<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Entry {
     position: usize,
     pull_request: Stacked,
@@ -261,6 +268,17 @@ impl Stacked {
 }
 
 impl GitHubStack {
+    fn new(stack: Entries, own: Position) -> Self {
+        let mut entries = stack.entries.nodes;
+        entries.retain(|it| it.pull_request.state != "MERGED");
+        entries.sort_by_key(|it| it.position);
+        Self {
+            base: stack.base_ref_name,
+            position: own.position,
+            entries,
+        }
+    }
+
     /// Those that merge with `pull_request`, whose stack this is, and why GitHub blocks one of
     /// them for now, if it does. Fails if any can't be merged, with the reason beside each.
     fn merging_with(&self, pull_request: &Reviewable) -> Result<(Stack, Option<String>)> {
@@ -837,6 +855,8 @@ impl Gh {
             viewer_can_enable_stack_auto_merge: Option<bool>,
             viewer_can_disable_auto_merge: bool,
             viewer_can_disable_stack_auto_merge: Option<bool>,
+            stack: Option<Entries>,
+            stack_entry: Option<Position>,
             merge_headline: String,
             merge_body: String,
             squash_headline: String,
@@ -857,7 +877,11 @@ impl Gh {
             &pull_request.repo.web_domain,
             "stackAutoMergeRequest: autoMergeRequest(includeStack: true) { pullRequest { number } }
     viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)
-    viewerCanDisableStackAutoMerge: viewerCanDisableAutoMerge(includeStack: true)",
+    viewerCanDisableStackAutoMerge: viewerCanDisableAutoMerge(includeStack: true)
+    stackEntry { position }
+    stack { baseRefName entries(first: 100) { nodes {
+      position pullRequest { number title state isDraft mergeStateStatus baseRefName }
+    } } }",
             |stack_fields| {
                 format!(
                     "query($id: ID!) {{
@@ -887,12 +911,13 @@ impl Gh {
         let number = pull_request.summary.number;
         ensure!(node.state != "MERGED", "#{number} is already merged");
         ensure!(node.state != "CLOSED", "#{number} is closed");
+        let stack =
+            (node.stack.zip(node.stack_entry)).map(|(stack, own)| GitHubStack::new(stack, own));
         if let Some(request) = &node.stack_auto_merge_request {
             ensure!(
                 node.viewer_can_disable_stack_auto_merge == Some(true),
                 cant_turn_off(number)
             );
-            let stack = self.stack(pull_request)?;
             let covers = stack.map_or_else(
                 || vec![number],
                 |stack| stack.up_to(request.pull_request.number),
@@ -916,7 +941,7 @@ impl Gh {
             node.is_draft,
             &node.merge_state_status,
         )?;
-        let (base, stack, blocked) = match self.stack(pull_request)? {
+        let (base, stack, blocked) = match stack {
             None => (node.base_ref_name, None, blocked),
             Some(whole) => {
                 let (stack, blocked_below) = whole.merging_with(pull_request)?;
@@ -984,53 +1009,6 @@ impl Gh {
         .collect();
         merges.sort_by_key(|merge| merge.method != allowed.viewer_default_merge_method);
         Ok(MergeOffer::Ways(merges))
-    }
-
-    /// The stack that `pull_request` is in, if it is in one.
-    fn stack(&self, pull_request: &Reviewable) -> Result<Option<GitHubStack>> {
-        #[derive(Deserialize)]
-        struct Data {
-            node: Node,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Node {
-            stack: Option<Entries>,
-            stack_entry: Option<Position>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Entries {
-            base_ref_name: String,
-            entries: Nodes<Entry>,
-        }
-        let found = self.graphql(
-            &pull_request.repo.web_domain,
-            "query($id: ID!) {
-  node(id: $id) { ... on PullRequest {
-    stackEntry { position }
-    stack { baseRefName entries(first: 100) { nodes {
-      position pullRequest { number title state isDraft mergeStateStatus baseRefName }
-    } } }
-  } }
-}",
-            &[("id", &pull_request.id)],
-        );
-        let Data { node } = match found {
-            Err(error) if has_no_stacks(&error) => return Ok(None),
-            found => found?,
-        };
-        let (Some(stack), Some(own)) = (node.stack, node.stack_entry) else {
-            return Ok(None);
-        };
-        let mut entries = stack.entries.nodes;
-        entries.retain(|it| it.pull_request.state != "MERGED");
-        entries.sort_by_key(|it| it.position);
-        Ok(Some(GitHubStack {
-            base: stack.base_ref_name,
-            position: own.position,
-            entries,
-        }))
     }
 
     /// Merges `pull_request` and those below it in its stack, or adds them to a merge queue, which
@@ -1819,10 +1797,22 @@ esac"#;
         for (field, value) in fields {
             node[field] = value.clone();
         }
+        merges_of(&node)
+    }
+
+    /// What `merges` answers for pull request 2, of which GitHub says `node` when asked once.
+    fn merges_of(node: &serde_json::Value) -> Result<MergeOffer, String> {
         let answer = serde_json::json!({"data": {"node": node}});
         let offer = || {
             let dir = tempfile::tempdir()?;
-            fake_gh(dir.path(), &format!("cat <<'JSON'\n{answer}\nJSON"))?.merges(&reviewed()?)
+            let asked = dir.path().join("asked");
+            let script = format!(
+                "echo asked >> '{}'\ncat <<'JSON'\n{answer}\nJSON",
+                asked.display()
+            );
+            let offer = fake_gh(dir.path(), &script)?.merges(&reviewed()?);
+            assert_eq!(std::fs::read_to_string(asked)?, "asked\n");
+            offer
         };
         offer().map_err(|error| error.to_string())
     }
@@ -2248,57 +2238,30 @@ esac"#;
         Ok(())
     }
 
-    /// A `gh` for pull request 2, open in a stack on 1 and 3, whose merge has the `answers`, one
-    /// after another.
-    /// `node` is what GitHub says of 2 itself.
-    fn stacked_gh(
-        dir: &Path,
+    /// What `merges` answers for pull request 2, of which GitHub says `node`, in a stack on 1,
+    /// which is `below`.
+    fn stacked_merges(
         node: &serde_json::Value,
-        below: &str,
-        answers: &[&str],
-    ) -> Result<Gh> {
-        for (index, answer) in answers.iter().enumerate() {
-            std::fs::write(dir.join(format!("answer{index}")), answer)?;
-        }
-        let script = r#"cd 'DIR'
-case "$*" in
-  *merge-async*)
-    echo "$*" >> asked
-    cat "answer$(($(wc -l < asked) - 1))" ;;
-  *stackEntry*) echo '{"data": {"node": {"stackEntry": {"position": 3},
-    "stack": {"baseRefName": "main", "entries": {"nodes": [
-      {"position": 1, "pullRequest": {"number": 9, "title": "", "state": "MERGED", "isDraft": false,
-        "mergeStateStatus": "UNKNOWN", "baseRefName": "main"}},
-      {"position": 2, "pullRequest": BELOW},
-      {"position": 3, "pullRequest": {"number": 2, "title": "Two", "state": "OPEN", "isDraft": false,
-        "mergeStateStatus": "CLEAN", "baseRefName": "one"}},
-      {"position": 4, "pullRequest": {"number": 8, "title": "Eight", "state": "OPEN", "isDraft": true,
-        "mergeStateStatus": "DIRTY", "baseRefName": "feature"}}
-    ]}}}}}' ;;
-  *) echo '{"data": {"node": NODE}}' ;;
-esac"#;
-        let script = script
-            .replace("DIR", &dir.display().to_string())
-            .replace("BELOW", below)
-            .replace("NODE", &node.to_string());
-        fake_gh(dir, &script)
-    }
-
-    /// What `merges` answers for pull request 2, in a stack on 1, which is `below`.
-    fn stacked_merges(node: &serde_json::Value, below: &str) -> Result<MergeOffer, String> {
-        let offer = || {
-            let dir = tempfile::tempdir()?;
-            stacked_gh(dir.path(), node, below, &[])?.merges(&reviewed()?)
-        };
-        offer().map_err(|error| error.to_string())
+        below: &serde_json::Value,
+    ) -> Result<MergeOffer, String> {
+        let mut node = node.clone();
+        node["stackEntry"] = serde_json::json!({"position": 3});
+        node["stack"] = serde_json::json!({"baseRefName": "main", "entries": {"nodes": [
+            {"position": 1, "pullRequest": {"number": 9, "title": "", "state": "MERGED",
+                "isDraft": false, "mergeStateStatus": "UNKNOWN", "baseRefName": "main"}},
+            {"position": 2, "pullRequest": below},
+            {"position": 3, "pullRequest": {"number": 2, "title": "Two", "state": "OPEN",
+                "isDraft": false, "mergeStateStatus": "CLEAN", "baseRefName": "one"}},
+            {"position": 4, "pullRequest": {"number": 8, "title": "Eight", "state": "OPEN",
+                "isDraft": true, "mergeStateStatus": "DIRTY", "baseRefName": "feature"}},
+        ]}});
+        merges_of(&node)
     }
 
     /// That of pull request 1, with 2 on it.
-    fn below(state: &str, is_draft: bool, status: &str) -> String {
-        format!(
-            r#"{{"number": 1, "title": "One", "state": "{state}", "isDraft": {is_draft},
-                "mergeStateStatus": "{status}", "baseRefName": "main"}}"#
-        )
+    fn below(state: &str, is_draft: bool, status: &str) -> serde_json::Value {
+        serde_json::json!({"number": 1, "title": "One", "state": state, "isDraft": is_draft,
+            "mergeStateStatus": status, "baseRefName": "main"})
     }
 
     /// The stack of pull request 2, with 1 below it.
@@ -2405,11 +2368,15 @@ esac"#;
     #[test]
     fn merges_where_github_has_no_stacks() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let gh = fake_gh(
-            dir.path(),
-            r#"echo "gh: Field 'stack' doesn't exist on type 'PullRequest'" >&2; exit 1"#,
-        )?;
-        assert!(gh.stack(&reviewed()?)?.is_none());
+        let answer = serde_json::json!({"data": {"node": mergeable()}});
+        let script = format!(
+            r#"case "$*" in
+  *stackEntry*) echo "gh: Field 'stack' doesn't exist on type 'PullRequest'" >&2; exit 1 ;;
+  *) echo '{answer}' ;;
+esac"#
+        );
+        let offer = fake_gh(dir.path(), &script)?.merges(&reviewed()?)?;
+        assert_eq!(offer, ways(false));
         Ok(())
     }
 
@@ -2419,7 +2386,16 @@ esac"#;
             r#"{"status": "pending", "details": {"message": "Pending", "uuid": "u1"}}"#;
         let merge = |answers: &[&str]| -> Result<(Result<(), String>, String)> {
             let dir = tempfile::tempdir()?;
-            let gh = stacked_gh(dir.path(), &mergeable(), "null", answers)?;
+            for (index, answer) in answers.iter().enumerate() {
+                std::fs::write(dir.path().join(format!("answer{index}")), answer)?;
+            }
+            let script = format!(
+                r#"cd '{}'
+echo "$*" >> asked
+cat "answer$(($(wc -l < asked) - 1))""#,
+                dir.path().display()
+            );
+            let gh = fake_gh(dir.path(), &script)?;
             let result = gh.review(&ReviewRequest {
                 pull_request: reviewed()?,
                 change: ReviewChange::Merge(Merge {
