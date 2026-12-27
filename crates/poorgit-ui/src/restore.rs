@@ -249,7 +249,7 @@ fn aligned_rows(rendering: &Rendering) -> impl Iterator<Item = AlignedRow<'_>> {
         .zip(lines.iter())
         .map(move |(row, lines)| AlignedRow {
             text: &row.text,
-            lines,
+            numbers: lines.iter().flat_map(DiffLine::numbers).collect(),
             has_gutter,
         })
 }

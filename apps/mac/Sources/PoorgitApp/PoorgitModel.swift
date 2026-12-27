@@ -81,6 +81,8 @@ final class PoorgitModel {
     private(set) var threadRows: [FfiThreadRows] = []
     /// A row to scroll to, once it is there.
     var scrollTarget: Int?
+    /// Where to put a row at once, for a diff drawn again to stay on the lines being read.
+    var rowToKeep: RowOnScreen?
     var statusMessage: String?
     var errorMessage: String?
     var selection: Selection?
@@ -149,6 +151,11 @@ final class PoorgitModel {
     private(set) var diffID: UInt32 = 0
     /// Not observed, as scrolling draws nothing from it.
     @ObservationIgnored var isDiffAtTop = true
+    @ObservationIgnored let rowFrames = RowFrames()
+    /// Whether the rows last asked for are still to be shown.
+    private(set) var isRendering = false
+    /// Whether the files may have changed since the diff being drawn was asked for.
+    private var changedWhileRendering = false
     private var diffCommand: ((FfiDiffView) -> FfiCommand)?
     /// How wide the diff's view is, in characters.
     private var diffColumns: UInt16 = 100
@@ -254,14 +261,14 @@ final class PoorgitModel {
                 selectFiles(staged: side)
             } else {
                 diffTitle = files.title(staged: staged)
-                redrawDiff()
+                redrawChangedFiles()
             }
         case .file(let path):
             if let row = files.row(showing: path) {
                 if row.path != path || row.showsStaged != isFileStaged {
                     selectFile(row)
                 } else {
-                    redrawDiff()
+                    redrawChangedFiles()
                 }
             } else {
                 selection = nil
@@ -443,6 +450,8 @@ final class PoorgitModel {
     private func requestDiff() {
         guard let diffCommand else { return }
         diffID += 1
+        isRendering = true
+        changedWhileRendering = false
         let view = FfiDiffView(
             slot: Self.diffSlot,
             id: diffID,
@@ -463,7 +472,37 @@ final class PoorgitModel {
         requestDiff()
     }
 
+    /// Draws the diff again, once the one being drawn is shown: starting over each time would never
+    /// show files that keep changing.
+    private func redrawChangedFiles() {
+        if isRendering {
+            changedWhileRendering = true
+        } else {
+            redrawDiff()
+        }
+    }
+
+    private func finishRendering() {
+        isRendering = false
+        if changedWhileRendering {
+            changedWhileRendering = false
+            redrawDiff()
+        }
+    }
+
+    /// Has the row in the middle of the view, or the nearest that `rows` still have, stay where it
+    /// is on screen as they take the place of those shown. At the top, what is added there shows.
+    private func keepPlace(in rows: [FfiDiffRow]) {
+        guard !isDiffAtTop, let middle = rowFrames.middleRow, let kept = nearestKeptRow(
+            before: diffRows.map(\.toFind), after: rows.map(\.toFind), row: UInt32(middle), hasGutter: !isNativeDiff
+        ) else { return }
+        rowToKeep = rowFrames.place(of: Int(kept.before), for: Int(kept.after))
+    }
+
     private func clearDiff() {
+        isRendering = false
+        changedWhileRendering = false
+        rowToKeep = nil
         // The ID is of no diff asked for, so that what is still to come of the last is dropped.
         diffID += 1
         diffCommand = nil
@@ -488,6 +527,7 @@ final class PoorgitModel {
 
     private func applyRendered(_ update: FfiDiffUpdate) {
         guard update.id == diffID else { return }
+        let isRedrawn = redrawnRows != nil
         var rows = redrawnRows ?? diffRows
         rows.replaceSubrange(min(Int(update.from), rows.count)..., with: update.rows)
         if redrawnRows != nil {
@@ -499,6 +539,9 @@ final class PoorgitModel {
         let clicked = rowsToComment.map { diffRows[$0] }
         let unchanged = rows.indices.first { $0 >= diffRows.count || rows[$0] != diffRows[$0] } ?? rows.count
         if unchanged < max(rows.count, diffRows.count) {
+            if isRedrawn {
+                keepPlace(in: rows)
+            }
             diffRows = rows
             // Styling every row again with each update would take ever longer as a diff is read.
             styledRows.replaceSubrange(
@@ -516,6 +559,9 @@ final class PoorgitModel {
             }
         }
         placeThreads(update.threads)
+        if isRendering, update.done || rows.count >= diffRowsWanted {
+            finishRendering()
+        }
         readAhead()
     }
 
@@ -876,7 +922,11 @@ final class PoorgitModel {
             if failure == nil {
                 statusMessage = isPasted ? "Typed into \(to). Press Return there to send it." : "Sent to \(to)"
             }
-        case .failed(_, let message):
+        case .failed(let what, let message):
+            if what == .diff(id: diffID) {
+                redrawnRows = nil
+                finishRendering()
+            }
             statusMessage = nil
             errorMessage = message
         }

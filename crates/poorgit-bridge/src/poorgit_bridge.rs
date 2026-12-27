@@ -21,6 +21,7 @@ use poorgit_core::{
     FetchedCommits, FileLineCounts, Review, ReviewCommand, ReviewEvent, Session, Settings,
     ShownDiff, Snapshot, Source, WantedOrder, WorkingTreeFiles, merging, todo_count,
 };
+use poorgit_diff::{AlignedRow, Alignment};
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
@@ -256,6 +257,47 @@ pub struct DiffRow {
     pub lines: Vec<DiffRowLine>,
     /// What it shows, or `None` for one that is no line of a file.
     pub place: Option<RowPlace>,
+}
+
+/// What to find a row of a diff by once its files have changed.
+#[derive(Debug, Clone)]
+pub struct RowText {
+    pub text: String,
+    /// Those of the line it shows, in the new file and the old.
+    pub numbers: Vec<u32>,
+}
+
+/// A row of a diff, and where it is once the diff is drawn again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptRow {
+    pub before: u32,
+    pub after: u32,
+}
+
+/// The row of `before` nearest `row` that `after` still has, the same diff drawn again once its
+/// files have changed. `has_gutter` says whether a renderer may have printed line numbers in the
+/// text, which git doesn't.
+pub fn nearest_kept_row(
+    before: &[RowText],
+    after: &[RowText],
+    row: u32,
+    has_gutter: bool,
+) -> Option<KeptRow> {
+    let aligned = |row| aligned_row(row, has_gutter);
+    let alignment = Alignment::new(before.iter().map(aligned), after.iter().map(aligned));
+    let (before, after) = alignment.nearest(row as usize)?;
+    Some(KeptRow {
+        before: u32::try_from(before).ok()?,
+        after: u32::try_from(after).ok()?,
+    })
+}
+
+fn aligned_row(row: &RowText, has_gutter: bool) -> AlignedRow<'_> {
+    AlignedRow {
+        text: &row.text,
+        numbers: row.numbers.clone(),
+        has_gutter,
+    }
 }
 
 /// What couldn't be loaded or done.
