@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import PoorgitApp
 
@@ -88,10 +89,10 @@ struct PoorgitModelTests {
         let folder = try repository(files: ["a": "one\n"])
         let model = try await opened(folder)
         model.selectFile(try #require(model.snapshot?.files.rows.first))
-        try await wait { model.diffDone && model.text.contains("one") }
+        try await wait { model.isDrawn && model.text.contains("one") }
 
         model.toggleStaged(path: Data("a".utf8))
-        try await wait { model.diffTitle == "a (staged)" && model.diffDone }
+        try await wait { model.diffTitle == "a (staged)" && model.isDrawn }
         #expect(model.text.contains("one"))
 
         try git(["commit", "--quiet", "--message", "Add a"], in: folder)
@@ -119,7 +120,7 @@ struct PoorgitModelTests {
         model.selectFile(file)
         model.toggleDirectory(path: Data("src".utf8))
         try await wait { model.selection == .file(path: Data("src".utf8)) }
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         #expect(model.text.contains("two"))
         #expect(model.errorMessage == nil)
     }
@@ -129,7 +130,7 @@ struct PoorgitModelTests {
         try git(["add", "."], in: folder)
         let model = try await opened(folder)
         model.selectFile(try #require(model.snapshot?.files.rows.first { $0.isDir }))
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         #expect(model.text.contains("two"))
     }
 
@@ -137,7 +138,7 @@ struct PoorgitModelTests {
         let folder = try repository(files: ["a": "one\n"])
         let model = try await opened(folder)
         model.selectFiles(staged: false)
-        try await wait { model.diffDone && model.text.contains("one") }
+        try await wait { model.isDrawn && model.text.contains("one") }
         model.startComment(on: 2...2)
         model.commentText = "Why?"
         try git(["add", "."], in: folder)
@@ -153,7 +154,7 @@ struct PoorgitModelTests {
     @Test func aCommentWhoseDiffIsReplacedIsThereForTheNextLines() async throws {
         let model = try await opened(repository(files: ["a": "one\n"]))
         model.selectFiles(staged: false)
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         model.startComment(on: 2...2)
         model.commentText = "Why?"
         model.useRenderer(model.renderer == nil ? 0 : nil)
@@ -170,7 +171,7 @@ struct PoorgitModelTests {
         let model = try await opened(folder)
         model.useRenderer(nil)
         model.selectFiles(staged: false)
-        try await wait { model.diffDone && model.text.contains("two") }
+        try await wait { model.isDrawn && model.text.contains("two") }
         let row = try #require(model.rows.first { $0.text.contains("two") }).id
 
         try "new\none\ntwo\n".write(toFile: folder + "/a", atomically: true, encoding: .utf8)
@@ -187,7 +188,7 @@ struct PoorgitModelTests {
     @Test func aRefusedCommentCanBeSentAgain() async throws {
         let model = try await opened(repository(files: ["a": "one\n"]))
         model.selectFiles(staged: false)
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         model.startComment(on: 2...2)
         model.commentText = "Why?"
         model.addToReview()
@@ -199,7 +200,7 @@ struct PoorgitModelTests {
     @Test func aDiffIsPutInOrderUnlessItIsBeingRead() async throws {
         let model = try await opened(repository(files: ["a": "one\n"]))
         model.selectFiles(staged: false)
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         let shown = model.diffID
         model.apply(.diffOrderReady(id: shown - 1))
         #expect(model.diffID == shown, "of an earlier diff")
@@ -213,7 +214,7 @@ struct PoorgitModelTests {
         model.cancelComment()
         model.apply(.diffOrderReady(id: shown))
         #expect(model.diffID == shown + 1)
-        try await wait { model.diffDone && model.text.contains("one") }
+        try await wait { model.isDrawn && model.text.contains("one") }
     }
 
     @Test func aCommitsDiffIsReadWithoutScrollingAndItsLinesAreCounted() async throws {
@@ -224,11 +225,11 @@ struct PoorgitModelTests {
         let model = try await opened(folder)
         model.useRenderer(nil)
         model.selectCommit(commit: try #require(model.snapshot?.commits.first))
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         try await wait { model.changedFiles != nil && model.diffLineCounts?.added == 3001 }
 
         model.selectChange(path: Data("b".utf8))
-        try await wait { model.diffDone && model.diffLineCounts?.added == 1 }
+        try await wait { model.isDrawn && model.diffLineCounts?.added == 1 }
         #expect(model.diffLineCounts?.deleted == 0)
 
         model.selectFiles(staged: false)
@@ -243,20 +244,20 @@ struct PoorgitModelTests {
         model.useRenderer(nil)
         let commit = try #require(model.snapshot?.commits.first)
         model.selectCommit(commit: commit)
-        try await wait { model.diffDone && model.changedFiles != nil && model.diffLineCounts?.added == 1 }
+        try await wait { model.isDrawn && model.changedFiles != nil && model.diffLineCounts?.added == 1 }
         #expect(model.changedFiles?.generatedPaths == ["Cargo.lock"])
         #expect(model.text.contains("Generated files not shown"))
         #expect(model.text.contains("one"))
         #expect(!model.text.contains("locked"))
 
         model.showGenerated(true)
-        try await wait { model.diffDone && model.diffLineCounts?.added == 2 }
+        try await wait { model.isDrawn && model.diffLineCounts?.added == 2 }
         #expect(model.text.contains("locked"))
         #expect(!model.text.contains("Generated files not shown"))
 
         model.selectChange(path: Data("Cargo.lock".utf8))
         model.showGenerated(false)
-        try await wait { model.diffDone }
+        try await wait { model.isDrawn }
         #expect(!model.text.contains("locked"))
         #expect(model.selectedChange == Data("Cargo.lock".utf8))
         #expect(model.diffLineCounts == nil)
@@ -273,13 +274,56 @@ struct PoorgitModelTests {
         let model = try await opened(folder)
         model.useRenderer(nil)
         model.selectCommit(commit: try #require(model.snapshot?.commits.first))
-        try await wait { model.diffDone && model.changedFiles != nil }
+        try await wait { model.isDrawn && model.changedFiles != nil }
 
         model.goTo(thread: thread(on: "a"))
         #expect(!model.showsGenerated)
         model.goTo(thread: thread(on: "Cargo.lock"))
         #expect(model.showsGenerated)
-        try await wait { model.diffDone && model.text.contains("locked") }
+        try await wait { model.isDrawn && model.text.contains("locked") }
+    }
+
+    @Test func aRefreshDoesNotStartADiffOverWhileItIsBeingDrawn() async throws {
+        let folder = try repository(files: ["a": "one\n"])
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        try await wait { model.isDrawn }
+        let shown = model.diffID
+        model.apply(.refreshedUnchanged)
+        try "one\ntwo\n".write(toFile: folder + "/a", atomically: true, encoding: .utf8)
+        model.apply(.refreshedUnchanged)
+        model.apply(.refreshedUnchanged)
+        #expect(model.diffID == shown + 1, "a slow renderer would never finish")
+        try await wait { model.text.contains("two") }
+        #expect(model.diffID == shown + 2, "drawn once more, for what changed meanwhile")
+    }
+
+    @Test func theLinesReadStayInPlaceAsOthersAreAddedAboveThem() async throws {
+        let lines = (1...100).map { "line \($0)\n" }.joined()
+        let folder = try repository(files: ["a": lines])
+        let model = try await opened(folder)
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        try await wait { model.isDrawn }
+        let middle = try #require(model.rows.first { $0.text == "line 50" }).id
+        model.isDiffAtTop = false
+        model.rowFrames.viewHeight = 420
+        for row in middle - 10...middle + 10 {
+            model.rowFrames.byRow[row] = CGRect(x: 0, y: (row - middle + 10) * 20, width: 100, height: 20)
+        }
+
+        try ("new\nnewer\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
+        model.apply(.refreshedUnchanged)
+        try await wait { model.text.contains("newer") }
+        #expect(model.rowToKeep == RowOnScreen(row: middle + 2, anchor: UnitPoint(x: 0, y: 0.5)))
+
+        model.rowToKeep = nil
+        model.isDiffAtTop = true
+        try ("newest\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
+        model.apply(.refreshedUnchanged)
+        try await wait { model.text.contains("newest") }
+        #expect(model.rowToKeep == nil, "what is added at the top shows")
     }
 
     @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
@@ -300,6 +344,8 @@ struct PoorgitModelTests {
 }
 
 private extension PoorgitModel {
+    /// Whether all of the diff shows, with none to take its place on the way.
+    var isDrawn: Bool { diffDone && !isRendering }
     var rows: [DiffRow] { diffSections.flatMap(\.rows) }
     var text: String { rows.map(\.text).joined(separator: "\n") }
 }

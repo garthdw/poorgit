@@ -196,7 +196,7 @@ impl DiffLine {
     }
 
     /// The numbers a renderer may print beside the line.
-    fn numbers(&self) -> impl Iterator<Item = u32> {
+    pub fn numbers(&self) -> impl Iterator<Item = u32> {
         let old_line = match self.kind {
             Kind::Deleted { old_line, .. } => Some(old_line),
             _ => None,

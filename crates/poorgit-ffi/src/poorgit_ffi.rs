@@ -442,6 +442,34 @@ pub struct FfiDiffRow {
     pub place: Option<FfiRowPlace>,
 }
 
+pub type FfiRowText = poorgit_bridge::RowText;
+
+#[uniffi::remote(Record)]
+pub struct FfiRowText {
+    pub text: String,
+    pub numbers: Vec<u32>,
+}
+
+pub type FfiKeptRow = poorgit_bridge::KeptRow;
+
+#[uniffi::remote(Record)]
+pub struct FfiKeptRow {
+    pub before: u32,
+    pub after: u32,
+}
+
+/// The row of `before` nearest `row` that `after` still has, the same diff drawn again once its
+/// files have changed. `has_gutter` is for a renderer's output, which may have line numbers in it.
+#[uniffi::export]
+fn nearest_kept_row(
+    before: &[FfiRowText],
+    after: &[FfiRowText],
+    row: u32,
+    has_gutter: bool,
+) -> Option<FfiKeptRow> {
+    poorgit_bridge::nearest_kept_row(before, after, row, has_gutter)
+}
+
 pub type FfiDiffView = poorgit_bridge::DiffView;
 
 #[uniffi::remote(Record)]

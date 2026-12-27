@@ -5,13 +5,12 @@ use std::ops::Range;
 
 use imara_diff::{Algorithm, Diff, InternedInput};
 
-use crate::DiffLine;
-
 /// A row of a rendering, to find it by in another.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AlignedRow<'a> {
     pub text: &'a str,
-    pub lines: &'a [DiffLine],
+    /// Those of the lines it shows, which may be printed beside them.
+    pub numbers: Vec<u32>,
     /// Whether the renderer may have printed line numbers beside the line, which git doesn't.
     pub has_gutter: bool,
 }
@@ -60,6 +59,15 @@ impl Alignment {
         Self(runs)
     }
 
+    /// The row nearest `row` that is still there, at or below it first on ties, and where it is now.
+    pub fn nearest(&self, row: usize) -> Option<(usize, usize)> {
+        self.0
+            .iter()
+            .map(|run| (row.clamp(run.before.start, run.before.end - 1), run))
+            .min_by_key(|(kept, _)| (kept.abs_diff(row), *kept < row))
+            .map(|(kept, run)| (kept, run.row_after(kept)))
+    }
+
     /// The rows around `before` that are still there with it, if it is.
     pub fn run_of(&self, before: usize) -> Option<&Run> {
         let index = self.0.partition_point(|run| run.before.end <= before);
@@ -78,7 +86,6 @@ fn text_without_numbers(row: AlignedRow) -> String {
     if !row.has_gutter {
         return row.text.to_owned();
     }
-    let numbers: Vec<u32> = row.lines.iter().flat_map(DiffLine::numbers).collect();
     let mut kept = String::with_capacity(row.text.len());
     let mut seen_letter = false;
     let mut rest = row.text;
@@ -89,8 +96,10 @@ fn text_without_numbers(row: AlignedRow) -> String {
         if digits > 0 {
             let is_in_word = kept.ends_with(char::is_alphanumeric)
                 || rest.starts_with(|c: char| c.is_alphabetic() || c == '_');
-            let is_line_number =
-                !seen_letter || token.parse().is_ok_and(|number| numbers.contains(&number));
+            let is_line_number = !seen_letter
+                || token
+                    .parse()
+                    .is_ok_and(|number| row.numbers.contains(&number));
             if is_line_number && !is_in_word {
                 continue;
             }
@@ -106,12 +115,11 @@ fn text_without_numbers(row: AlignedRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Kind;
 
     fn plain(text: &str) -> AlignedRow<'_> {
         AlignedRow {
             text,
-            lines: &[],
+            numbers: Vec::new(),
             has_gutter: false,
         }
     }
@@ -140,18 +148,23 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_nearest_row_left() {
+        let rows = |texts: [&'static str; 5]| texts.into_iter().map(plain);
+        let alignment = Alignment::new(
+            rows(["a", "b", "c", "d", "e"]),
+            rows(["new", "a", "x", "y", "e"]),
+        );
+        assert_eq!(alignment.nearest(1), Some((0, 1)));
+        assert_eq!(alignment.nearest(2), Some((4, 4)), "below on a tie");
+        assert_eq!(alignment.nearest(4), Some((4, 4)));
+    }
+
+    #[test]
     fn leaves_out_the_line_numbers_beside_a_line() {
-        let line = |new_line| {
-            [DiffLine {
-                path: "f".to_owned(),
-                kind: Kind::Added { new_line },
-                entity: None,
-            }]
-        };
-        let text = |text, new_line| {
+        let text = |text, number| {
             text_without_numbers(AlignedRow {
                 text,
-                lines: &line(new_line),
+                numbers: vec![number],
                 has_gutter: true,
             })
         };

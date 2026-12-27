@@ -29,6 +29,7 @@ The bridge owns the tokio runtime that the session runs on. `BridgeState` keeps 
 - **Refreshes.** Most refreshes find nothing new. `RefreshedUnchanged` then stands in for a whole snapshot, and only the diff may need drawing again.
 - **Changes.** A frontend can have the changes of several commits, branches and pull requests open, as an editor does in its tabs. Each stays until `CloseChanges`, and an answer for one that is closed is dropped. `Failed` says which of them couldn't be loaded, or which diff. The app has one open at a time.
 - **Diffs.** Each is in a slot, in place of the one that was there before. The app shows one at a time, so it uses one slot. Each also has an ID, which its updates carry, so that the app can drop what is left of an earlier one.
+- **Place.** When the files of a diff change, the row in the middle of the view, or the nearest one left, stays where it is on screen. The app gives `nearest_kept_row` the rows from before and after, as only it knows which it has shown, and scrolls to the one it answers with. At the top, the view stays there. A refresh doesn't start over a diff being drawn; the app draws it again once that shows. [The TUI](diff-renderers.md#keeping-the-place) does the same.
 - **Rows.** A row has the styles that the renderer gave it, and its place: the file, the kind of row and its lines. So the app draws a renderer's output as it is and styles git's own diff itself, and takes comments on either.
 
 ## What it can't do yet

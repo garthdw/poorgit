@@ -6,7 +6,6 @@ struct DiffView: View {
     let model: PoorgitModel
     /// The rows being dragged over, before they are commented on.
     @State private var dragged: ClosedRange<Int>?
-    @State private var frames = RowFrames()
 
     private static let space = "diff"
 
@@ -20,6 +19,9 @@ struct DiffView: View {
                         // The gutter, the text's padding and the scroll bar take the rest.
                         let text = width - DiffGutter.width(isNative: false) - 24
                         model.fitDiff(columns: Int(text / CellStyle.cellWidth))
+                    }
+                    .onChange(of: geometry.size.height, initial: true) { _, height in
+                        model.rowFrames.viewHeight = height
                     }
             }
         }
@@ -118,6 +120,11 @@ struct DiffView: View {
                 }
             }
             .coordinateSpace(.named(Self.space))
+            .onChange(of: model.rowToKeep) { _, kept in
+                guard let kept else { return }
+                model.rowToKeep = nil
+                proxy.scrollTo(kept.row, anchor: kept.anchor)
+            }
             .onChange(of: model.scrollTarget, initial: true) { _, target in
                 guard let target else { return }
                 model.scrollTarget = nil
@@ -137,16 +144,16 @@ struct DiffView: View {
             gutterDrag(from: row)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
-            frames.byRow[row.id] = $0
+            model.rowFrames.byRow[row.id] = $0
         }
-        .onDisappear { frames.byRow[row.id] = nil }
+        .onDisappear { model.rowFrames.byRow[row.id] = nil }
     }
 
     /// Selects the rows dragged over, or the one clicked, and comments on them.
     private func gutterDrag(from row: DiffRow) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
             .onChanged { drag in
-                let end = frames.row(nearest: drag.location.y) ?? row.id
+                let end = model.rowFrames.row(nearest: drag.location.y) ?? row.id
                 dragged = min(row.id, end)...max(row.id, end)
             }
             .onEnded { _ in
@@ -180,21 +187,6 @@ struct DiffView: View {
                 marks[row] = marks[row].map { $0.priority > state.priority ? $0 : state } ?? state
             }
         }
-    }
-}
-
-/// Where the rows in view are, for a drag to find the one under it. Not observed, as it changes
-/// with each scroll and nothing is drawn from it.
-private final class RowFrames {
-    var byRow: [Int: CGRect] = [:]
-
-    /// The nearest, for a drag past the first or last row, or over a thread between two.
-    func row(nearest y: CGFloat) -> Int? {
-        byRow.min { distance(to: $0.value, from: y) < distance(to: $1.value, from: y) }?.key
-    }
-
-    private func distance(to frame: CGRect, from y: CGFloat) -> CGFloat {
-        max(frame.minY - y, y - frame.maxY, 0)
     }
 }
 

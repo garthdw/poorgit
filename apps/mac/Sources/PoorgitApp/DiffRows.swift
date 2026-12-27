@@ -64,6 +64,50 @@ struct DiffSection: Identifiable, Equatable {
     }
 }
 
+/// Where the rows in view are, for a drag to find the one under it and for a diff drawn again to stay
+/// where it is. Not observed, as it changes with each scroll and nothing is drawn from it.
+@MainActor
+final class RowFrames {
+    var byRow: [Int: CGRect] = [:]
+    var viewHeight: CGFloat = 0
+
+    /// The nearest, for a drag past the first or last row, or over a thread between two.
+    func row(nearest y: CGFloat) -> Int? {
+        byRow.min { distance(to: $0.value, from: y) < distance(to: $1.value, from: y) }?.key
+    }
+
+    var middleRow: Int? { row(nearest: viewHeight / 2) }
+
+    /// Where `row` is on screen, for `other` to be put there. One off screen counts as at the edge.
+    func place(of row: Int, for other: Int) -> RowOnScreen {
+        let frame = byRow[row]
+        let isAbove = middleRow.map { row < $0 } ?? false
+        let top = frame?.minY ?? (isAbove ? 0 : viewHeight)
+        // `scrollTo` puts the point this far down the row at the point this far down the view.
+        let room = viewHeight - (frame?.height ?? 0)
+        return RowOnScreen(row: other, anchor: UnitPoint(x: 0, y: room > 0 ? top / room : 0))
+    }
+
+    private func distance(to frame: CGRect, from y: CGFloat) -> CGFloat {
+        max(frame.minY - y, y - frame.maxY, 0)
+    }
+}
+
+/// A row, and where to put it in the view.
+struct RowOnScreen: Equatable {
+    let row: Int
+    let anchor: UnitPoint
+}
+
+extension FfiDiffRow {
+    var toFind: FfiRowText {
+        FfiRowText(
+            text: lines.map { $0.spans.map(\.text).joined() }.joined(separator: "\n"),
+            numbers: [place?.newLine, place?.oldLine].compactMap { $0 }
+        )
+    }
+}
+
 /// How a terminal's cells look, as the diff renderers style them.
 enum CellStyle {
     /// A monospaced font, with the icons that renderers print from a Nerd Font, if one is
