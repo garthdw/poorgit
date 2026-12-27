@@ -3269,6 +3269,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "criterion",
+ "hsluv",
+ "md-5",
+ "poorgit-config",
  "poorgit-git",
  "pretty_assertions",
 ]
@@ -3365,11 +3368,9 @@ dependencies = [
  "crossterm",
  "emojis",
  "futures",
- "hsluv",
  "image",
  "insta",
  "libghostty-vt",
- "md-5",
  "osc1717e",
  "poorgit-agents",
  "poorgit-config",

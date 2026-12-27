@@ -9,6 +9,11 @@ description = "The commit graph of poorgit's commits panel, as lazygit draws it"
 [lib]
 path = "src/poorgit_graph.rs"
 
+[dependencies]
+hsluv.workspace = true
+md-5.workspace = true
+poorgit-config.workspace = true
+
 [dev-dependencies]
 anyhow.workspace = true
 criterion.workspace = true

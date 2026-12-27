@@ -7,11 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::list::Listed;
 use crate::theme::{Palette, Theme};
-use md5::{Digest as _, Md5};
 use poorgit_config::Background;
 use poorgit_core::{GraphedCommits, todo_count};
 use poorgit_git::{Bisect, BisectMark, Commit, CommitStatus, TodoCommand};
-use poorgit_graph::Graph;
+use poorgit_graph::{Graph, author_color};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -118,7 +117,10 @@ pub fn lines<'a>(
         *author_styles
             .borrow_mut()
             .entry(commit.author_name.as_str())
-            .or_insert_with(|| Style::new().fg(author_color(&commit.author_name, background)))
+            .or_insert_with(|| {
+                let [red, green, blue] = author_color(&commit.author_name, background);
+                Style::new().fg(Color::Rgb(red, green, blue))
+            })
     };
     let todos = todo_count(commits);
     let hash_width = hash_width(commits, options);
@@ -394,37 +396,6 @@ fn author_initials(name: &str) -> String {
             .collect(),
         _ => name.chars().take(2).collect(),
     }
-}
-
-/// lazygit's colour for an author: a hue, saturation and lightness picked by a hash of the
-/// name, in HSLuv so that every author reads about as well against the background.
-fn author_color(name: &str, background: Background) -> Color {
-    let hash = Md5::digest(name.as_bytes());
-    // lazygit's `randFloat`: the bytes summed modulo 100, as a fraction.
-    let fraction = |bytes: &[u8]| {
-        f64::from(
-            bytes
-                .iter()
-                .fold(0u32, |sum, &byte| (sum + u32::from(byte)) % 100),
-        ) / 100.0
-    };
-    let (hue, saturation, lightness) = (
-        fraction(&hash[0..4]),
-        fraction(&hash[4..8]),
-        fraction(&hash[8..12]),
-    );
-    let min_lightness = match background {
-        Background::Dark => 0.57,
-        Background::Light => 0.31,
-    };
-    let (red, green, blue) = hsluv::hsluv_to_rgb(
-        hue * 360.0,
-        (0.8 + 0.2 * saturation) * 100.0,
-        (min_lightness + 0.15 * lightness) * 100.0,
-    );
-    // Clamped to 0–1 first, each fits a byte.
-    let byte = |channel: f64| (channel.clamp(0.0, 1.0) * 255.0) as u8;
-    Color::Rgb(byte(red), byte(green), byte(blue))
 }
 
 #[cfg(test)]
@@ -808,13 +779,5 @@ mod tests {
         ] {
             assert_eq!(author_initials(name), initials, "{name}");
         }
-    }
-
-    #[test]
-    fn gives_each_author_a_lasting_colour_of_their_own() {
-        let colour = author_color("Jesse Duffield", Background::Dark);
-        assert_eq!(colour, author_color("Jesse Duffield", Background::Dark));
-        assert_ne!(colour, author_color("Stefan Haller", Background::Dark));
-        assert_ne!(colour, author_color("Jesse Duffield", Background::Light));
     }
 }
