@@ -23,6 +23,7 @@ use poorgit_core::{
     full_path, paths_to_open,
 };
 use poorgit_git::{Commands, GitCommand, Repo, recent_repositories};
+use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request;
 use poorgit_platform::shell;
@@ -54,7 +55,13 @@ pub async fn run(
     let repo_name = repo_name(&repo);
     // Asked before the UI starts reading stdin, or the two race for the terminal's answer.
     let background = crate::theme::detect_background();
+    let style = loaded.config.gui.commit_graph_style;
+    // One that left that without any answer would only hold up the start again.
+    let answers = !matches!(background, Err(terminal_colorsaurus::Error::Timeout(_)));
+    let graph_symbols = crate::terminal::graph_symbols(style, answers);
+    let background = background.unwrap_or(Background::Dark);
     let mut app = App::new(repo_name, loaded.config, background);
+    app.graph_symbols = graph_symbols;
     app.version = version;
     let mut notices = Vec::new();
     if !loaded.unknown_keys.is_empty() {
@@ -248,6 +255,7 @@ async fn event_loop(
         &app.config,
         app.forges.clone(),
         app.background,
+        app.graph_symbols,
         files,
     )?;
     runner.remember_opened();
@@ -466,6 +474,7 @@ impl Runner {
         config: &Config,
         forges: Forges,
         background: Background,
+        graph_symbols: Symbols,
         files: Files,
     ) -> Result<Self> {
         let sequence_editor =
@@ -475,6 +484,7 @@ impl Runner {
             pull_request_cache: pull_request::Cache::named("github_pull_requests.json"),
             review_cache: pull_request::Cache::named("open_pull_requests.json"),
             background,
+            graph_symbols,
             sequence_editor: Some(sequence_editor),
             ..Settings::from_config(config)
         };
@@ -983,6 +993,7 @@ mod tests {
             &config,
             Forges::default(),
             Background::Dark,
+            Symbols::default(),
             Files::default(),
         )?;
         // Holds the session's repository lock until TerminalFinished arrives.

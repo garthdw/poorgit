@@ -50,7 +50,7 @@ poorgit doesn't have these features of lazygit:
 |------|---------|
 | The diff | Going from a line to the commit that it comes from, a key to show whole files, and a built-in renderer |
 | Files | Separate sections for staged and unstaged files, and discarding only the staged changes of a file |
-| Commits | Choosing which branches the whole graph shows, and the detailed graph style |
+| Commits | Choosing which branches the whole graph shows |
 | Large repositories | Loading all commits in the background, and cutting the long lines of the graph |
 | Branches | Choosing what a branch's log looks like, such as one with the columns of the commits panel |
 | Stacked branches | An offer to push or pull the branches below in the stack too |

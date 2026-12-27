@@ -2,12 +2,14 @@ use poorgit_config::{Background, SelectionBlend, ThemeConfig};
 use ratatui::style::{Color, Modifier, Style};
 
 /// Asks the terminal for its background colour. It must run before the UI reads stdin, or the
-/// two race for the answer. A terminal that doesn't answer is taken to be dark.
-pub fn detect_background() -> Background {
-    match terminal_colorsaurus::theme_mode(Default::default()) {
-        Ok(terminal_colorsaurus::ThemeMode::Light) => Background::Light,
-        Ok(terminal_colorsaurus::ThemeMode::Dark) | Err(_) => Background::Dark,
-    }
+/// two race for the answer.
+pub fn detect_background() -> Result<Background, terminal_colorsaurus::Error> {
+    Ok(
+        match terminal_colorsaurus::theme_mode(Default::default())? {
+            terminal_colorsaurus::ThemeMode::Light => Background::Light,
+            terminal_colorsaurus::ThemeMode::Dark => Background::Dark,
+        },
+    )
 }
 
 /// cyberdream's colours, from its `lua/cyberdream/colors.lua`.

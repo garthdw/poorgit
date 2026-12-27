@@ -68,17 +68,9 @@ impl Pty {
     /// it can't tell.
     #[cfg(unix)]
     pub fn is_ready_within(&self, timeout: Duration) -> bool {
-        let Some(descriptor) = self.master.as_raw_fd() else {
-            return false;
-        };
-        let mut polled = libc::pollfd {
-            fd: descriptor,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: `polled` is the one entry it is told of, and `master` keeps its descriptor open.
-        unsafe { libc::poll(&raw mut polled, 1, timeout) > 0 }
+        self.master
+            .as_raw_fd()
+            .is_some_and(|descriptor| crate::terminal::is_ready_within(descriptor, timeout))
     }
 
     /// Never, as Windows can't tell.
