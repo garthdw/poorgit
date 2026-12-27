@@ -7,19 +7,41 @@ weight: 20
 
 # Porting from lazygit
 
-poorgit began as a partial port of lazygit, and has [diverged from it](goals.md#how-it-relates-to-lazygit). For a feature that lazygit has, still look there first: it has met the edge cases, and its keys and menus are what many users know. The reference is the [garthdw fork](https://github.com/garthdw/lazygit), which can also stage from any diff renderer.
+poorgit began as a partial port of lazygit, and has [diverged from it](goals.md#how-it-relates-to-lazygit). For a feature that lazygit has, still look there first: it has met the edge cases, and its keys and menus are what many users know. There are two references:
+
+- The [garthdw fork](https://github.com/garthdw/lazygit), which can also stage from any diff renderer. Read it for diffs and staging.
+- [The original](https://github.com/jesseduffield/lazygit), which has features and fixes that the fork doesn't. Read it for everything else.
+
+When you port:
 
 - **Port behaviour, not structure.** Read what lazygit does and why, then write it the way [the crate it lands in](architecture.md#crates) wants. The rules go in the core, and only the keys and drawing in the TUI.
 - **Differ on purpose.** Where lazygit loses work, or another behaviour suits poorgit better, do that instead. Say why in the [area's notes](internals/_index.md), and add what a user notices to [Coming from lazygit](../coming-from-lazygit.md).
 
 ## Setting up
 
-The scripts and commands here find a checkout of the fork through `$LAZYGIT`. Give it the original as `upstream`, to tell what the fork adds:
+The scripts and commands here find a checkout of the fork through `$LAZYGIT`. Give it the original as `upstream`:
 
 ```sh
 git clone https://github.com/garthdw/lazygit && cd lazygit
 git remote add upstream https://github.com/jesseduffield/lazygit && git fetch upstream
 export LAZYGIT="$PWD"
+```
+
+## Read the original
+
+The checkout's files are the fork's. Read the original's from `upstream/master`, after a fetch:
+
+```sh
+git -C "$LAZYGIT" fetch upstream
+git -C "$LAZYGIT" grep -n 'func .*ShowOrigin' upstream/master -- pkg
+git -C "$LAZYGIT" show upstream/master:pkg/config/user_config.go
+```
+
+To see what each has that the other doesn't:
+
+```sh
+git -C "$LAZYGIT" log --oneline --no-merges main..upstream/master    # only in the original
+git -C "$LAZYGIT" log --oneline --no-merges upstream/master..main    # only in the fork
 ```
 
 ## Where to look
@@ -38,8 +60,6 @@ export LAZYGIT="$PWD"
 | Config docs | `docs-master/Config.md`, `docs-master/Custom_DiffRenderers.md` |
 
 The integration tests in `pkg/integration/tests/<area>/` are the best specification: each drives the real app through keypresses and asserts on the screen. Port the ones covering a feature as poorgit tests.
-
-To see what the fork adds over lazygit: `git -C "$LAZYGIT" log --oneline --no-merges upstream/master..main`.
 
 ## Settings
 

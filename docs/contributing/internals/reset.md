@@ -41,6 +41,4 @@ The reflog doesn't record the mode of a reset, so `Step::ResetBack` tells it fro
 - Where they are all as in one commit or the other, nothing can be lost, and it is a hard reset.
 - Otherwise some have changed since, and it is refused, as those changes could conflict. `g` in the reflog resets there in the mode chosen.
 
-lazygit's soft reset leaves the commits a hard reset dropped undone by staged changes.
-
 A hard reset is refused where it, or stashing the changes first, would overwrite a file that git has no copy of. Changes that can't be put back after stay in the stash, and the error says so. What was staged is staged again, unless it no longer applies.
