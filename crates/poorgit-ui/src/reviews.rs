@@ -8,7 +8,9 @@ use poorgit_core::{Command, DiffRange, FetchedCommits, Review, ReviewCommand};
 use poorgit_filetree::{FileTree, Options};
 use poorgit_git::File;
 use poorgit_git::bstr::BString;
-pub use poorgit_hosting::pull_request::{Item, can_stack, code_of, items, place_name};
+pub use poorgit_hosting::pull_request::{
+    Item, can_stack, code_of, items, likely_below, place_name,
+};
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
 use crate::list::{ListState, Listed, rebuild_tree};

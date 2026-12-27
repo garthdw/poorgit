@@ -534,7 +534,10 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
             id: "C_1".into(),
         },
         Rc::LoadMerges(pull_request.clone()),
-        Rc::LoadStackLink(pull_request.clone()),
+        Rc::LoadStackLink {
+            pull_request: pull_request.clone(),
+            likely_below: vec![],
+        },
         Rc::Submit(Box::new(ReviewRequest {
             pull_request: (*pull_request).clone(),
             change: poorgit_hosting::pull_request::ReviewChange::ChangeBase("main".into()),

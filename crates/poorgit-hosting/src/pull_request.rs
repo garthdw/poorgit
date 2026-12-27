@@ -620,14 +620,29 @@ pub fn place_in_list(pull_requests: &[Reviewable], pull_request: &Reviewable) ->
     }
 }
 
+/// The one of `listed` that `pull_request` is based on.
+fn listed_below<'a>(listed: &'a [Reviewable], pull_request: &Reviewable) -> Option<&'a Reviewable> {
+    let on = pull_request.based_on?;
+    listed.iter().find(|it| it.summary.number == on)
+}
+
 /// Whether `pull_request` looks from `listed` as if it can be put in a stack. Its hosting service
 /// may know better by now, or of others that aren't listed.
 pub fn can_stack(listed: &[Reviewable], pull_request: &Reviewable) -> bool {
-    let below = |it: &Reviewable| {
-        let on = it.based_on;
-        Ok(on.and_then(|on| listed.iter().find(|it| it.summary.number == on)))
-    };
-    stack_link(pull_request, below).is_ok()
+    stack_link(pull_request, |it| Ok(listed_below(listed, it))).is_ok()
+}
+
+/// The ids of those that `pull_request` looks from `listed` as if it would be put in a stack with,
+/// the highest first.
+pub fn likely_below(listed: &[Reviewable], pull_request: &Reviewable) -> Vec<String> {
+    std::iter::successors(listed_below(listed, pull_request), |it| {
+        listed_below(listed, it)
+    })
+    .take_while(|it| it.stack.is_none())
+    // Two that go into each other's branches would go on forever.
+    .take(listed.len())
+    .map(|it| it.id.clone())
+    .collect()
 }
 
 /// How to put `pull_request` in a stack with those that it builds on, down to the lowest, or to the
@@ -1002,6 +1017,34 @@ mod tests {
     }
 
     #[test]
+    fn guesses_which_pull_requests_are_below_from_the_list() -> Result<()> {
+        let mut pull_requests = listed(&[
+            (1, None, None),
+            (2, Some(1), None),
+            (3, Some(2), None),
+            (5, None, Some((9, 4))),
+            (6, Some(5), None),
+            (7, Some(6), None),
+            (8, Some(4), None),
+            (10, Some(11), None),
+            (11, Some(10), None),
+        ])?;
+        for it in &mut pull_requests {
+            it.id = format!("PR_{}", it.summary.number);
+        }
+        let below = |number| {
+            let selected = pull_requests.iter().find(|it| it.summary.number == number);
+            selected.map(|it| likely_below(&pull_requests, it))
+        };
+        let ids = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect());
+        assert_eq!(below(3), ids(&["PR_2", "PR_1"]));
+        assert_eq!(below(7), ids(&["PR_6"]), "without the stack they go on");
+        assert_eq!(below(8), ids(&[]), "as #4 isn't listed");
+        assert_eq!(below(10).map(|it| it.len()), Some(pull_requests.len()));
+        Ok(())
+    }
+
+    #[test]
     fn links_a_pull_request_with_those_that_it_builds_on() -> Result<()> {
         let mut pull_requests = listed(&[
             (1, None, None),
@@ -1018,10 +1061,7 @@ mod tests {
         let link = |pull_requests: &[Reviewable], number| {
             let selected = pull_requests.iter().find(|it| it.summary.number == number);
             let selected = selected.ok_or("not listed")?;
-            let below = |it: &Reviewable| {
-                let on = it.based_on;
-                Ok(on.and_then(|on| pull_requests.iter().find(|it| it.summary.number == on)))
-            };
+            let below = |it: &Reviewable| Ok(listed_below(pull_requests, it));
             let link = stack_link(selected, below).map_err(|error| error.to_string());
             assert_eq!(can_stack(pull_requests, selected), link.is_ok());
             link.map(|link| {

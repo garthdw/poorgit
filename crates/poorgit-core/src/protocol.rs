@@ -220,8 +220,12 @@ pub enum ReviewCommand {
     /// Reads what can be done about merging a pull request, answered by `ReviewEvent::MergesLoaded`.
     LoadMerges(Box<Reviewable>),
     /// Reads how to put a pull request in a stack with those that it builds on, answered by
-    /// `ReviewEvent::StackLinkLoaded`.
-    LoadStackLink(Box<Reviewable>),
+    /// `ReviewEvent::StackLinkLoaded`. `likely_below` has the ids of those that it seems to, which
+    /// are asked about in the same request. Any others take one each.
+    LoadStackLink {
+        pull_request: Box<Reviewable>,
+        likely_below: Vec<String>,
+    },
     /// Sends a comment, reply, review or merge to its forge, answered by `ReviewEvent::Reviewed`.
     Submit(Box<ReviewRequest>),
     /// Lists the files that a pull request changes in `range`, from its merge base or what

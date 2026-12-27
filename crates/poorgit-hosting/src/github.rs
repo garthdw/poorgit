@@ -388,8 +388,8 @@ impl Forge for Gh {
         Gh::merges(self, pull_request)
     }
 
-    fn builds_on(&self, pull_request: &Reviewable) -> Result<BuildsOn> {
-        Gh::builds_on(self, pull_request)
+    fn builds_on(&self, repo: &HostedRepo, ids: &[String]) -> Result<Vec<BuildsOn>> {
+        Gh::builds_on(self, repo, ids)
     }
 
     fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>> {
