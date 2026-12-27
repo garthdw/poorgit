@@ -2472,7 +2472,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "libghostty-vt"
 version = "0.2.1"
-source = "git+https://github.com/Uzaaft/libghostty-rs?rev=2ebb50de3415da4fe3c473f3a10951347a268c87#2ebb50de3415da4fe3c473f3a10951347a268c87"
+source = "git+https://github.com/garthdw/libghostty-rs?rev=f51b264b8751cd76f0cbd50f036bab9c695c6ac2#f51b264b8751cd76f0cbd50f036bab9c695c6ac2"
 dependencies = [
  "bitflags 2.13.2",
  "int-enum",
@@ -2482,7 +2482,7 @@ dependencies = [
 [[package]]
 name = "libghostty-vt-sys"
 version = "0.2.1"
-source = "git+https://github.com/Uzaaft/libghostty-rs?rev=2ebb50de3415da4fe3c473f3a10951347a268c87#2ebb50de3415da4fe3c473f3a10951347a268c87"
+source = "git+https://github.com/garthdw/libghostty-rs?rev=f51b264b8751cd76f0cbd50f036bab9c695c6ac2#f51b264b8751cd76f0cbd50f036bab9c695c6ac2"
 dependencies = [
  "flate2",
  "pkg-config",
@@ -3901,7 +3901,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34d6267b8456f3b735f8b11b9ac358f269f18fddcc948ec588f0fa64cfc230fe"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -4227,7 +4227,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
