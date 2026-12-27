@@ -422,22 +422,41 @@ async fn event_loop(
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
 
-/// The longest a key that is held is taken to need to be sent again. Systems mostly wait up to
-/// 500ms before the first repeat, and far less between the others. A longer wait would ignore more
-/// of the presses meant to undo the last.
-const REPEAT_WAIT: Duration = Duration::from_millis(550);
+/// The longest a key that is held is taken to need before its first repeat, for which systems
+/// mostly wait up to 500ms. A longer wait would ignore more of the presses meant to undo the last.
+const FIRST_REPEAT_WAIT: Duration = Duration::from_millis(550);
+
+/// The longest between the repeats after the first, which come far sooner. Without a limit of their
+/// own, a key held soon after it was pressed would pass for held since that press.
+const NEXT_REPEAT_WAIT: Duration = Duration::from_millis(250);
 
 /// The key pressed last, to tell a key that is held from one pressed again. Few terminals say when
 /// a key is released, and asking those that can changes how they send other keys.
 #[derive(Default)]
-struct LastKey(Option<(Key, Instant)>);
+struct LastKey(Option<Pressed>);
+
+struct Pressed {
+    key: Key,
+    at: Instant,
+    is_repeat: bool,
+}
 
 impl LastKey {
     fn press(&mut self, key: Key, now: Instant) -> Message {
-        let last = self.0.replace((key, now));
-        let is_held =
-            last.is_some_and(|(last, at)| last == key && now.duration_since(at) < REPEAT_WAIT);
-        if is_held {
+        let is_repeat = self.0.as_ref().is_some_and(|last| {
+            let wait = if last.is_repeat {
+                NEXT_REPEAT_WAIT
+            } else {
+                FIRST_REPEAT_WAIT
+            };
+            last.key == key && now.duration_since(last.at) < wait
+        });
+        self.0 = Some(Pressed {
+            key,
+            at: now,
+            is_repeat,
+        });
+        if is_repeat {
             Message::KeyRepeat(key)
         } else {
             Message::Key(key)
@@ -983,10 +1002,19 @@ mod tests {
             (space, 0, false),
             (space, 500, true),
             (space, 530, true),
-            (space, 1000, true),
-            (space, 1550, false),
-            (other, 1580, false),
-            (space, 1610, false),
+            (space, 560, true),
+            // Released, and held again.
+            (space, 860, false),
+            (space, 1310, true),
+            (space, 1340, true),
+            (other, 1370, false),
+            // Pressed, and held soon after, which only the second wait for a repeat tells.
+            (space, 1400, false),
+            (space, 1700, true),
+            (space, 2150, false),
+            (space, 2180, true),
+            (space, 2730, false),
+            (space, 3280, false),
         ] {
             let message = last_key.press(key, start + Duration::from_millis(at));
             let repeats = matches!(message, Message::KeyRepeat(_));
