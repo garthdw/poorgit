@@ -272,6 +272,8 @@ async fn fetches_pull_requests_after_a_background_fetch_only_if_it_succeeds() ->
     let connect = format!("git-upload-pack '{}' #", remote.path().display());
     config("core.sshCommand", &connect)?;
     session.shared.fetch_in_background();
+    let event = next(&mut events).await?;
+    assert!(matches!(event, Event::FetchedInBackground), "{event:?}");
     refreshed(&mut events).await?;
     git(dir.path(), &["rev-parse", "origin/main"])?;
     let event = next(&mut events).await?;

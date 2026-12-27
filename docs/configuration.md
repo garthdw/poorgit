@@ -111,7 +111,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 |---------|---------|-------------|
 | `git.autoRefresh` | `true` | Reads the repository again when something outside poorgit changes it, and at an interval. |
 | `refresher.refreshInterval` | `10` | That interval, in seconds. |
-| `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval. Stops when you start a fetch, pull or push of your own. |
+| `git.autoFetch` | `true` | Fetches when a repository opens, then at an interval, and lists the open pull requests again if they are shown. Stops when you start a fetch, pull or push of your own. |
 | `refresher.fetchInterval` | `60` | That interval, in seconds. `0` turns these fetches off. |
 | `git.fetchAll` | `true` | Fetches every remote instead of the default one. |
 | `git.autoForwardBranches` | `onlyMainBranches` | After a fetch, brings branches that are only behind to their upstreams: `onlyMainBranches` for those of `git.mainBranches`, `allBranches` or `none`. Skips the branch you are on, and one with changes in another worktree. |

@@ -240,6 +240,8 @@ async fn fetches_at_once_then_refreshes() -> Result<()> {
     let (remote, dir) = behind_its_remote()?;
     let (_session, mut events) = open(dir.path(), auto_fetching(), FetchTimes::default())?;
 
+    let event = next(&mut events).await?;
+    assert!(matches!(event, Event::FetchedInBackground), "{event:?}");
     let snapshot = refreshed(&mut events).await?;
 
     let origin = snapshot

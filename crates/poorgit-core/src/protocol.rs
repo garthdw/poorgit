@@ -551,6 +551,9 @@ pub enum Event {
     Started(&'static str),
     /// Staging finished with the warnings it gave, or why it failed.
     Staged(Result<Vec<String>, String>),
+    /// A fetch on the session's timer succeeded, so the network is there for a frontend to load again
+    /// what it shows of a hosting service. The refresh for it follows.
+    FetchedInBackground,
     /// Everything was staged, or why it couldn't be.
     StagedAll(Result<(), String>),
     /// `op` was done, or it wasn't because it would lose what it gives, which the frontend may
