@@ -227,6 +227,7 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `G` | Open pull request in browser |
 | `W` | Show changes since |
 | `s` | Stack pull request |
+| `b` | Select base repository |
 | `]` | Next tab |
 | `[` | Previous tab |
 

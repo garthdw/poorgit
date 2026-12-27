@@ -422,6 +422,8 @@ pub struct BranchesKeys {
     pub merge_pull_request: Keybinding,
     /// Puts the selected pull request in a GitHub stack with those that it builds on.
     pub stack_pull_request: Keybinding,
+    /// Chooses the remote whose repository pull requests go into.
+    pub select_base_repository: Keybinding,
     /// Selects the next file of a pull request that the user has yet to view.
     pub next_unviewed_file: Keybinding,
     /// Chooses which changes of a pull request to show, such as those since a commit.
@@ -449,6 +451,7 @@ impl Default for BranchesKeys {
             submit_review: keys(&["S"]),
             merge_pull_request: keys(&["m"]),
             stack_pull_request: keys(&["s"]),
+            select_base_repository: keys(&["b"]),
             next_unviewed_file: keys(&["u"]),
             show_changes_since: keys(&["W"]),
         }

@@ -185,6 +185,8 @@ pub enum Action {
     MergePullRequest,
     /// Puts the selected pull request in a stack with those that it builds on.
     StackPullRequest,
+    /// Offers the remotes whose repositories pull requests can go into.
+    SelectBaseRepository,
     Select(Move),
     ScrollUpMain,
     ScrollDownMain,
@@ -363,6 +365,7 @@ impl Action {
                 | Action::NewWorktree
                 | Action::NewSubmodule
                 | Action::NewRemote
+                | Action::SelectBaseRepository
                 | Action::NewTag
                 | Action::CloseRemote
                 | Action::CloseBranchCommits
@@ -448,6 +451,7 @@ impl Action {
             Action::SubmitReview => "Submit review",
             Action::MergePullRequest => "Merge pull request",
             Action::StackPullRequest => "Stack pull request",
+            Action::SelectBaseRepository => "Select base repository",
             Action::Select(Move::PrevHunk) => "Go to previous hunk",
             Action::Select(Move::NextHunk) => "Go to next hunk",
             Action::Select(Move::PrevFile) => "Go to previous file",
@@ -1868,6 +1872,7 @@ impl App {
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
             Action::StackPullRequest => return self.load_stack_link(),
+            Action::SelectBaseRepository => self.select_base_repository(),
             Action::PrevItem | Action::NextItem => {
                 return self.step_in_panel(action == Action::NextItem);
             }

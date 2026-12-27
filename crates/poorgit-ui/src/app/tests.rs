@@ -19,7 +19,7 @@ use poorgit_git::{
     RecentRepository, ReflogEntry, Remote, RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand,
     UpstreamStatus, Worktree,
 };
-use poorgit_hosting::forge::{Fetched, HostedRemote};
+use poorgit_hosting::forge::Fetched;
 use poorgit_hosting::pull_request::{Comment, PullRequest, ReviewRequest, Reviewable, ViewedState};
 use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
@@ -1173,12 +1173,6 @@ pub(super) fn fetched_pull_request(head: &str, owner: &str, number: u64) -> Pull
         url: format!("https://github.com/parent/repo/pull/{number}"),
         provider: poorgit_hosting::Provider::GitHub,
     }
-}
-
-pub(super) fn hosted_remotes(app: &App) -> Vec<HostedRemote> {
-    let remotes = app.remotes.items.iter();
-    let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
-    app.forges.remotes(remotes, &app.config.services)
 }
 
 /// Open pull request `number`, between commits `base` and `head` followed by its number.

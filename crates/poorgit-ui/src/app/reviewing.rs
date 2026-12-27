@@ -992,6 +992,11 @@ impl App {
             Action::StackPullRequest,
             can_stack.then_some("Stack"),
         ));
+        view_keys.push((
+            &keys.branches.select_base_repository,
+            Action::SelectBaseRepository,
+            (self.remotes.items.len() > 1).then_some("Base repository"),
+        ));
         view_keys
     }
 
@@ -1114,11 +1119,10 @@ mod tests {
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
         app_with_pull_requests, app_with_review_files, changes, comment, confirm_title,
         empty_snapshot, fetch_review_commits, file, files_read, forty_hunks, from_start,
-        hint_names, hosted_remotes, key, listed_paths, load_reviews, marks, menu_labels,
-        menu_title, order_files, pending_request, plain_rows, render_into, rendered,
-        review_commits, review_commits_fetched, review_diff, review_files_loaded, review_source,
-        reviewable, reviews_loaded, selected, selected_review_path, sent, shown_status, text_box,
-        text_rows, type_text, viewed_loaded,
+        hint_names, key, listed_paths, load_reviews, marks, menu_labels, menu_title, order_files,
+        pending_request, plain_rows, render_into, rendered, review_commits, review_commits_fetched,
+        review_diff, review_files_loaded, review_source, reviewable, reviews_loaded, selected,
+        selected_review_path, sent, shown_status, text_box, text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1309,7 +1313,7 @@ mod tests {
     #[test]
     fn asks_for_the_base_remote_only_once_whatever_is_fetched_in_the_background() {
         let mut app = app_loading_reviews();
-        let remotes = hosted_remotes(&app);
+        let remotes = app.hosted_remotes();
         app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
             Ok(Fetched::AskBase(remotes)),
         ))));
@@ -1339,7 +1343,7 @@ mod tests {
             Some(Effect::Core(Command::Review(ReviewCommand::LoadReviews)))
         );
         app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
-            Ok(Fetched::AskBase(hosted_remotes(&app))),
+            Ok(Fetched::AskBase(app.hosted_remotes())),
         ))));
         assert!(matches!(
             app.popups.shown(),
@@ -1353,6 +1357,34 @@ mod tests {
     }
 
     #[test]
+    fn changes_which_remote_pull_requests_go_into() {
+        let mut app = app_reviewing(&[7]);
+        assert_eq!(key(&mut app, "b"), []);
+        assert_eq!(
+            menu_labels(&app),
+            [
+                (None, "origin  fork/repo".into()),
+                (None, "upstream  parent/repo".into()),
+            ]
+        );
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Change(
+                poorgit_core::Change::SetBaseRemote("origin".into())
+            ))]
+        );
+        reviews_loaded(&mut app, vec![]);
+        assert_eq!(hint_names(&app), ["Base repository"]);
+        app.remotes.items.clear();
+        key(&mut app, "b");
+        assert_eq!(app.popups.shown(), None);
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("No remote is on GitHub with gh logged in to its host")
+        );
+    }
+
+    #[test]
     fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
         let mut app = app_reviewing(&[7, 6]);
         assert_eq!(
@@ -1362,7 +1394,8 @@ mod tests {
                 "Submit review",
                 "Merge",
                 "Open in browser",
-                "Changes since"
+                "Changes since",
+                "Base repository"
             ]
         );
         assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");
