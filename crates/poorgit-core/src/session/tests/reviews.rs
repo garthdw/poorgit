@@ -30,8 +30,8 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         "no remotes"
     }
 
-    fn is_signed_in(&self, _host: &str) -> bool {
-        true
+    fn is_signed_in(&self, _host: &str) -> anyhow::Result<bool> {
+        Ok(true)
     }
 
     fn base_setting(&self) -> poorgit_hosting::forge::BaseSetting {
