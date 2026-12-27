@@ -203,8 +203,8 @@ fn next_pipes<Hash: Clone + PartialEq>(
         |(pipe, _)| pipe.to_pos,
     );
 
-    // Where a pipe ends.
-    let mut taken = Vec::<u32>::new();
+    // Where a pipe ends, the one to the first parent included.
+    let mut taken = vec![pos];
     // Where a pipe starts, ends or passes through.
     let mut traversed = Vec::<u32>::new();
     let traversed_by_continuing: Vec<u32> = current
@@ -924,6 +924,17 @@ mod tests {
         assert!(
             graph.pipes(3).is_empty(),
             "a row past the graph has no lines"
+        );
+    }
+
+    #[test]
+    fn a_merge_no_line_leads_to_starts_a_line_to_each_parent() {
+        assert_eq!(
+            drawn(&[("1", &["2"]), ("3", &["2", "4"])], None),
+            expected(
+                "1 ○
+                 3 │ ◎─╮"
+            )
         );
     }
 
