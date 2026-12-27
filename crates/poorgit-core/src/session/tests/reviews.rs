@@ -10,6 +10,8 @@ pub(super) struct FakeForge {
     reviewable: Vec<poorgit_hosting::pull_request::Reviewable>,
     /// The merged pull request of each branch.
     merged: BTreeMap<String, u64>,
+    /// The ids in each request for what pull requests build on.
+    asked: Mutex<Vec<Vec<String>>>,
     threads: poorgit_hosting::pull_request::Threads,
     reviewed: Mutex<Vec<poorgit_hosting::pull_request::ReviewRequest>>,
     viewed: Mutex<BTreeMap<String, poorgit_hosting::pull_request::ViewedState>>,
@@ -80,6 +82,7 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         _repo: &poorgit_hosting::HostedRepo,
         ids: &[String],
     ) -> Result<Vec<poorgit_hosting::pull_request::BuildsOn>> {
+        lock(&self.asked).push(ids.to_vec());
         let asked = self.reviewable.iter().filter(|it| ids.contains(&it.id));
         let builds_on = asked.map(|now| {
             let of_base = |it: &&poorgit_hosting::pull_request::Reviewable| {
@@ -337,34 +340,43 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
         merged: BTreeMap::from([("done".into(), 9)]),
         ..FakeForge::default()
     };
-    let settings = Settings {
-        forges: Forges::new(vec![Arc::new(forge)]),
-        ..quiet()
-    };
-    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
-    for (number, expected) in [
-        (3, Ok(("release", vec![1, 2, 3]))),
+    let forge = Arc::new(forge);
+    let (session, mut events) = open_with_forge(dir.path(), &forge)?;
+    for (number, likely_below, expected, requests) in [
+        (3, vec![2, 1], Ok(("release", vec![1, 2, 3])), 1),
+        // #2 went into the branch of #1 since it was listed.
+        (3, vec![2], Ok(("release", vec![1, 2, 3])), 2),
+        (3, vec![], Ok(("release", vec![1, 2, 3])), 3),
+        // It went into the branches of others when it was listed, one of them merged since.
+        (3, vec![10, 5], Ok(("release", vec![1, 2, 3])), 3),
         (
             5,
+            vec![4],
             Err(
                 "#4 goes into done, the branch of #9, which is merged already. Change its \
                  base to main first",
             ),
+            1,
         ),
         (
             8,
+            vec![6],
             Err(
                 "#8 goes into both, the branch of both #6 and #7, so it isn't clear which one \
                  to stack it on",
             ),
+            1,
         ),
-        (10, Err("#10 is already merged")),
+        (10, vec![], Err("#10 is already merged"), 1),
     ] {
         // As it was when it was listed, before it went into another branch.
         let listed = pull_request(number, "old", "main");
-        session.send(Command::Review(crate::ReviewCommand::LoadStackLink(
-            Box::new(listed),
-        )));
+        session.send(Command::Review(crate::ReviewCommand::LoadStackLink {
+            pull_request: Box::new(listed),
+            likely_below: (likely_below.iter())
+                .map(|number| format!("PR_{number}"))
+                .collect(),
+        }));
         let Event::Review(crate::ReviewEvent::StackLinkLoaded { link, .. }) =
             next(&mut events).await?
         else {
@@ -373,6 +385,8 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
         let link = link.map(|link| (link.base.clone(), link.numbers()));
         let expected = expected.map(|(base, numbers)| (base.to_owned(), numbers));
         assert_eq!(link, expected.map_err(ToOwned::to_owned));
+        let asked = std::mem::take(&mut *lock(&forge.asked));
+        assert_eq!(asked.len(), requests, "#{number} asked for {asked:?}");
     }
     Ok(())
 }

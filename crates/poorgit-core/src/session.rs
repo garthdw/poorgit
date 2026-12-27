@@ -648,9 +648,12 @@ impl Session {
                     merges,
                 })
             }),
-            Rc::LoadStackLink(pull_request) => self.shared.spawn_detached(move |shared| {
+            Rc::LoadStackLink {
+                pull_request,
+                likely_below,
+            } => self.shared.spawn_detached(move |shared| {
                 let link = (shared.reviews())
-                    .and_then(|reviews| reviews.stack_link(&pull_request))
+                    .and_then(|reviews| reviews.stack_link(&pull_request, likely_below))
                     .map_err(error_text);
                 Event::Review(Re::StackLinkLoaded { pull_request, link })
             }),

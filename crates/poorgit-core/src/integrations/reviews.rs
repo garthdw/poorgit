@@ -198,14 +198,20 @@ impl Reviews {
     }
 
     /// How to put `pull_request` in a stack, as the pull requests are now, or why it can't be.
-    pub(crate) fn stack_link(&self, pull_request: &Reviewable) -> Result<StackLink> {
+    /// `likely_below` has the ids of those that it seems to build on.
+    pub(crate) fn stack_link(
+        &self,
+        pull_request: &Reviewable,
+        mut likely_below: Vec<String>,
+    ) -> Result<StackLink> {
         let forge = self.forges.for_repo(&pull_request.repo)?;
         let ask = |ids: &[String]| -> Result<BTreeMap<String, BuildsOn>> {
             let found = forge.builds_on(&pull_request.repo, ids)?.into_iter();
             Ok(found.map(|it| (it.pull_request.id.clone(), it)).collect())
         };
         let gone = |number: u64| format!("#{number} can't be found any more");
-        let mut known = ask(std::slice::from_ref(&pull_request.id))?;
+        likely_below.push(pull_request.id.clone());
+        let mut known = ask(&likely_below)?;
         let number = pull_request.summary.number;
         let selected = known.get(&pull_request.id).with_context(|| gone(number))?;
         let selected = selected.pull_request.clone();
