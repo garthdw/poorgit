@@ -311,6 +311,8 @@ struct Renders {
 struct RenderSlot {
     generation: u64,
     current: Option<Running>,
+    /// How many rows it was asked to read, which may be before it has started.
+    rows_wanted: usize,
 }
 
 /// A render, and the files its git command reads, if any, which go once it stops.
@@ -326,6 +328,7 @@ impl Renders {
         let entry = self.slots.entry(slot).or_default();
         entry.generation += 1;
         entry.current = None;
+        entry.rows_wanted = 0;
         entry.generation
     }
 
@@ -338,18 +341,18 @@ impl Renders {
     fn install(&mut self, slot: usize, generation: u64, render: Running) {
         let entry = self.slots.entry(slot).or_default();
         if entry.generation == generation {
+            render.render.read_until(entry.rows_wanted);
             entry.current = Some(render);
         }
     }
 
     /// Asks the render in `slot`, if any, to read at least `rows` rows.
-    fn read_until(&self, slot: usize, rows: usize) {
-        if let Some(render) = self
-            .slots
-            .get(&slot)
-            .and_then(|entry| entry.current.as_ref())
-        {
-            render.render.read_until(rows);
+    fn read_until(&mut self, slot: usize, rows: usize) {
+        if let Some(entry) = self.slots.get_mut(&slot) {
+            entry.rows_wanted = entry.rows_wanted.max(rows);
+            if let Some(render) = &entry.current {
+                render.render.read_until(rows);
+            }
         }
     }
 
