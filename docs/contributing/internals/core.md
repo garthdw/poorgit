@@ -29,7 +29,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | Command | Event |
 | --- | --- |
 | `Refresh` | `Refreshed`, with the `Snapshot` read, or why it couldn't be read; a refresh asked for while another waits to start joins it |
-| `RefreshAll` | As `Refresh`, and fetches the branches' pull requests again |
+| `RefreshAll` | As `Refresh`, and fetches the branches' pull requests again and has [every uncommitted diff render again](diff-renderers.md#refreshes) |
 | `LoadAllCommits` | `Refreshed`; every refresh after it reads every commit, rather than the first `COMMIT_LIMIT` |
 | `Change` | The event for [what it changes](#changes) |
 | `LoadBranchCommits` | `BranchCommitsLoaded`, giving back `reload`, which says whether the frontend is refreshing what it shows |

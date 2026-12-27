@@ -44,6 +44,7 @@ pub fn file(status: &[u8; 2], path: &str) -> File {
         short_status: *status,
         conflict_marker_size: poorgit_git::MARKER_SIZE,
         is_generated: false,
+        stamp: None,
     }
 }
 

@@ -649,6 +649,9 @@ pub enum FfiEvent {
         snapshot: FfiSnapshot,
     },
     RefreshedUnchanged,
+    DiffOutdated {
+        id: u32,
+    },
     FilesChanged {
         files: FfiFiles,
     },

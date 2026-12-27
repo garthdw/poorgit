@@ -251,9 +251,9 @@ final class PoorgitModel {
         showDiff(title: snapshot?.files.title(staged: staged) ?? "") { .diffFiles(staged: staged, view: $0) }
     }
 
-    /// Redraws the uncommitted changes shown, or those that took their place: staging a file, or all
-    /// of them, moves its changes to the other side.
-    private func refreshUncommitted() {
+    /// Redraws the uncommitted changes shown if they are outdated, or shows those that took their
+    /// place: staging a file, or all of them, moves its changes to the other side.
+    private func refreshUncommitted(isOutdated: Bool = true) {
         guard !holdsDiff, let files = snapshot?.files else { return }
         switch selection {
         case .files(let staged):
@@ -261,13 +261,13 @@ final class PoorgitModel {
                 selectFiles(staged: side)
             } else {
                 diffTitle = files.title(staged: staged)
-                redrawChangedFiles()
+                if isOutdated { redrawChangedFiles() }
             }
         case .file(let path):
             if let row = files.row(showing: path) {
                 if row.path != path || row.showsStaged != isFileStaged {
                     selectFile(row)
-                } else {
+                } else if isOutdated {
                     redrawChangedFiles()
                 }
             } else {
@@ -788,7 +788,11 @@ final class PoorgitModel {
         switch event {
         case .refreshedUnchanged:
             if selection?.isUncommitted == true {
-                refreshUncommitted()
+                refreshUncommitted(isOutdated: false)
+            }
+        case .diffOutdated(let id):
+            if id == diffID, !holdsDiff {
+                redrawChangedFiles()
             }
         case .refreshed(let snapshot):
             self.snapshot = snapshot
@@ -797,7 +801,7 @@ final class PoorgitModel {
                 loadPullRequests()
             }
             if selection?.isUncommitted == true {
-                refreshUncommitted()
+                refreshUncommitted(isOutdated: false)
             }
             let widest = snapshot.commits.lazy
                 .compactMap(\.graph)

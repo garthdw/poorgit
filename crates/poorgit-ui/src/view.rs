@@ -1954,6 +1954,7 @@ mod tests {
                 short_status: *b"MM",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
                 is_generated: false,
+                stamp: None,
             }]),
         )))));
         let diff = [
@@ -2009,6 +2010,7 @@ mod tests {
                 short_status: *b"M ",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
                 is_generated: false,
+                stamp: None,
             }]),
         )))));
         app.update(Message::Key(Key::parse("w").ok_or("a key")?));
@@ -3050,6 +3052,7 @@ mod tests {
                         short_status,
                         conflict_marker_size: poorgit_git::MARKER_SIZE,
                         is_generated: false,
+                        stamp: None,
                     })
                     .collect(),
             ),
@@ -3773,6 +3776,7 @@ mod tests {
                 short_status: *b" M",
                 conflict_marker_size: poorgit_git::MARKER_SIZE,
                 is_generated: false,
+                stamp: None,
             }])
         })))));
         let text = |lines: Vec<Line<'static>>| -> Vec<String> {

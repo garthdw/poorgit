@@ -175,12 +175,12 @@ struct PoorgitModelTests {
         let row = try #require(model.rows.first { $0.text.contains("two") }).id
 
         try "new\none\ntwo\n".write(toFile: folder + "/a", atomically: true, encoding: .utf8)
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         model.startComment(on: row...row)
         try await wait { model.text.contains("new") }
         #expect(model.commentRows == nil, "the row is another line now")
 
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         model.startComment(on: row...row)
         try await wait { model.commentRows == row...row }
     }
@@ -283,6 +283,19 @@ struct PoorgitModelTests {
         try await wait { model.isDrawn && model.text.contains("locked") }
     }
 
+    @Test func aRefreshDrawsOnlyADiffWhoseFilesMayHaveChanged() async throws {
+        let model = try await opened(repository(files: ["a": "one\n"]))
+        model.selectFiles(staged: false)
+        try await wait { model.isDrawn }
+        let shown = model.diffID
+        model.apply(.refreshedUnchanged)
+        model.apply(.refreshed(snapshot: try #require(model.snapshot)))
+        model.apply(.diffOutdated(id: shown - 1))
+        #expect(model.diffID == shown)
+        model.apply(.diffOutdated(id: shown))
+        #expect(model.diffID == shown + 1)
+    }
+
     @Test func aRefreshDoesNotStartADiffOverWhileItIsBeingDrawn() async throws {
         let folder = try repository(files: ["a": "one\n"])
         let model = try await opened(folder)
@@ -290,10 +303,10 @@ struct PoorgitModelTests {
         model.selectFiles(staged: false)
         try await wait { model.isDrawn }
         let shown = model.diffID
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         try "one\ntwo\n".write(toFile: folder + "/a", atomically: true, encoding: .utf8)
-        model.apply(.refreshedUnchanged)
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
+        model.apply(.diffOutdated(id: model.diffID))
         #expect(model.diffID == shown + 1, "a slow renderer would never finish")
         try await wait { model.text.contains("two") }
         #expect(model.diffID == shown + 2, "drawn once more, for what changed meanwhile")
@@ -314,14 +327,14 @@ struct PoorgitModelTests {
         }
 
         try ("new\nnewer\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         try await wait { model.text.contains("newer") }
         #expect(model.rowToKeep == RowOnScreen(row: middle + 2, anchor: UnitPoint(x: 0, y: 0.5)))
 
         model.rowToKeep = nil
         model.isDiffAtTop = true
         try ("newest\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         try await wait { model.text.contains("newest") }
         #expect(model.rowToKeep == nil, "what is added at the top shows")
     }
@@ -338,7 +351,7 @@ struct PoorgitModelTests {
             try await wait { model.diffDone || model.rows.count > read }
         }
         try ("changed\n" + lines).write(toFile: folder + "/a", atomically: true, encoding: .utf8)
-        model.apply(.refreshedUnchanged)
+        model.apply(.diffOutdated(id: model.diffID))
         try await wait { model.text.contains("changed") }
     }
 }

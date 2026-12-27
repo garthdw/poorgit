@@ -782,7 +782,7 @@ impl App {
 
     /// Once `pane` shows the diff as staging left it, and has focus, puts the selection on the
     /// change that took the place of the one staged.
-    fn carry_on_after_staging(&mut self, pane: PaneId) -> Vec<Effect> {
+    pub(super) fn carry_on_after_staging(&mut self, pane: PaneId) -> Vec<Effect> {
         let Some(CarryOn {
             ordinal,
             mode,
@@ -1261,6 +1261,7 @@ impl App {
         };
         let path = node.path().to_owned();
         let paths: Arc<[BString]> = self.files.tree.diff_paths(node).into();
+        let version = self.files.tree.version(path.as_ref());
         let unstaged = node.unstaged_side();
         let sides = Sides {
             unstaged: node.files().any(File::has_unstaged_changes),
@@ -1284,6 +1285,7 @@ impl App {
             settings: DiffSettings::from(&self.config.git),
             in_order: false,
             generated: poorgit_core::GeneratedFiles::Show,
+            version,
         };
         let requests = [
             request(unstaged, PaneId::Main),
@@ -1426,6 +1428,7 @@ impl App {
             settings: DiffSettings::from(&self.config.git),
             in_order: is_whole_review && self.commit_tree_options().layout == Layout::Ordered,
             generated,
+            version: None,
         };
         effects.extend(self.line_counts.want(&request).map(Effect::Core));
         let page = self.page(PaneId::Main);
@@ -3921,6 +3924,93 @@ diff --git a/file1 b/file1
             }),
         });
         assert_eq!(renders(&effects).len(), 1);
+    }
+
+    fn stamped(status: &[u8; 2], stamp: u64) -> File {
+        File {
+            stamp: Some(stamp),
+            ..file(status, "file1")
+        }
+    }
+
+    #[test]
+    fn renders_again_only_for_a_refresh_that_finds_the_files_changed() {
+        let (mut app, effects) = app_with(vec![stamped(b" M", 1)]);
+        let page = app.page(PaneId::Main);
+        let rows = diff_with_lines_above(0);
+        read(&mut app, &render_request(&effects), &rows, 0, 2 * page);
+        assert_eq!(renders(&snapshot(&mut app, vec![stamped(b" M", 1)])), []);
+        assert!(
+            key(&mut app, "J")
+                .iter()
+                .any(|effect| matches!(effect, Effect::ReadRender { .. })),
+            "it is still read"
+        );
+        let effects = snapshot(&mut app, vec![stamped(b" M", 2)]);
+        assert_eq!(renders(&effects).len(), 1);
+    }
+
+    #[test]
+    fn shows_what_a_change_adds_at_the_top_to_whoever_is_there() {
+        let (mut app, effects) = app_with(vec![stamped(b" M", 1)]);
+        let request = render_request(&effects);
+        rendered(&mut app, &request, 0, diff_with_lines_above(0), true);
+        let again = render_request(&snapshot(&mut app, vec![stamped(b" M", 2)]));
+        rendered(&mut app, &again, 0, diff_with_lines_above(7), true);
+        assert_eq!(app.main.offset, 0);
+    }
+
+    #[test]
+    fn renders_what_changes_while_it_renders_once_more() {
+        let (mut app, effects) = app_with(vec![stamped(b" M", 1)]);
+        let first = render_request(&effects);
+        for stamp in [1, 2, 3] {
+            let effects = snapshot(&mut app, vec![stamped(b" M", stamp)]);
+            assert_eq!(renders(&effects), [], "one at a time");
+        }
+        rendered(&mut app, &first, 0, diff_with_lines_above(0), true);
+        let second = pending_request(&app);
+        assert_ne!(second.version, first.version);
+        rendered(&mut app, &second, 0, diff_with_lines_above(1), true);
+        assert_eq!(app.main.pending_request(), None);
+        assert_eq!(renders(&snapshot(&mut app, vec![stamped(b" M", 3)])), []);
+    }
+
+    #[test]
+    fn renders_a_diff_again_whose_render_was_stopped_before_its_end() {
+        let files = || {
+            ["a", "b"].map(|path| File {
+                stamp: Some(1),
+                ..file(b" M", path)
+            })
+        };
+        for (done, renders_again) in [(false, 1), (true, 0)] {
+            let (mut app, effects) = app_with(files().to_vec());
+            let count = 2 * app.page(PaneId::Main);
+            rendered(
+                &mut app,
+                &render_request(&effects),
+                0,
+                rows(count, "a"),
+                done,
+            );
+            assert_eq!(renders(&key(&mut app, "j")).len(), 1);
+            assert_eq!(renders(&key(&mut app, "k")).len(), renders_again, "{done}");
+        }
+    }
+
+    #[test]
+    fn carries_on_after_staging_that_changed_nothing() {
+        let changes = [5, 15];
+        let (mut app, effects) = app_with(vec![stamped(b" M", 1)]);
+        let rows = text_rows(&changed_lines(3, &changes));
+        rendered(&mut app, &render_request(&effects), 0, rows, true);
+        key(&mut app, "<enter>");
+        key(&mut app, "<space>");
+        assert!(app.carry_on.is_some());
+        app.update(Message::Core(Event::Staged(Ok(Vec::new()))));
+        snapshot(&mut app, vec![stamped(b" M", 1)]);
+        assert!(app.carry_on.is_none(), "or nothing more could be staged");
     }
 
     #[test]
