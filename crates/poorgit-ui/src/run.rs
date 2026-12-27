@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::io::stdout;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::keybindings::{self, Key};
 use crate::{Config, Loaded};
@@ -270,6 +270,7 @@ async fn event_loop(
     let mut redraw = true;
     let mut resumed = false;
     let mut images = Images::default();
+    let mut last_key = LastKey::default();
     loop {
         let mut following = Vec::new();
         for effect in effects.drain(..) {
@@ -356,7 +357,7 @@ async fn event_loop(
         let message = tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Key(event))) if event.kind == KeyEventKind::Press => match key(&event) {
-                    Some(key) => Message::Key(key),
+                    Some(key) => last_key.press(key, Instant::now()),
                     None => continue,
                 },
                 Some(Ok(Event::Resize(width, height))) => Message::Resize { width, height },
@@ -420,6 +421,29 @@ async fn event_loop(
 
 /// How long a popup that wasn't expected is shown before it takes keys.
 const TIME_TO_READ: Duration = Duration::from_millis(500);
+
+/// The longest a key that is held is taken to need to be sent again. Systems mostly wait up to
+/// 500ms before the first repeat, and far less between the others. A longer wait would ignore more
+/// of the presses meant to undo the last.
+const REPEAT_WAIT: Duration = Duration::from_millis(550);
+
+/// The key pressed last, to tell a key that is held from one pressed again. Few terminals say when
+/// a key is released, and asking those that can changes how they send other keys.
+#[derive(Default)]
+struct LastKey(Option<(Key, Instant)>);
+
+impl LastKey {
+    fn press(&mut self, key: Key, now: Instant) -> Message {
+        let last = self.0.replace((key, now));
+        let is_held =
+            last.is_some_and(|(last, at)| last == key && now.duration_since(at) < REPEAT_WAIT);
+        if is_held {
+            Message::KeyRepeat(key)
+        } else {
+            Message::Key(key)
+        }
+    }
+}
 
 /// lazygit's wait before a render says it is loading.
 const LOADING_DELAY: Duration = Duration::from_millis(200);
@@ -909,8 +933,6 @@ fn key(event: &KeyEvent) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use poorgit_core::{Change, CommitOp};
     use poorgit_git::test_support::repo_with;
     use pretty_assertions::assert_eq;
@@ -949,6 +971,28 @@ mod tests {
             let pressed = KeyEvent::new(KeyCode::Char(character), modifiers);
             assert_eq!(key(&pressed), Key::parse(expected));
         }
+    }
+
+    #[test]
+    fn tells_a_key_that_is_held_from_one_pressed_again() -> Result<()> {
+        let space = Key::parse("<space>").context("a key")?;
+        let other = Key::parse("j").context("a key")?;
+        let start = Instant::now();
+        let mut last_key = LastKey::default();
+        for (key, at, is_held) in [
+            (space, 0, false),
+            (space, 500, true),
+            (space, 530, true),
+            (space, 1000, true),
+            (space, 1550, false),
+            (other, 1580, false),
+            (space, 1610, false),
+        ] {
+            let message = last_key.press(key, start + Duration::from_millis(at));
+            let repeats = matches!(message, Message::KeyRepeat(_));
+            assert_eq!(repeats, is_held, "{key:?} at {at}ms");
+        }
+        Ok(())
     }
 
     /// Checks that poorgit quits without waiting for what `start` starts, which takes 3 seconds.

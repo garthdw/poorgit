@@ -105,6 +105,8 @@ With the files open, the count at the top right is of the selected file or direc
 
 In a file's diff, press `<space>` once you have read it. poorgit marks it as viewed and opens the next file to view, so you can go through them all without leaving the diff. In the diff of a directory, it marks the file that the selection is in. Press `<space>` in the diff of a file you have viewed to take the mark off.
 
+Hold `<space>` to go through several files. It only adds marks, or only takes them off, until you release it. Wait a moment before you press it again to do the other.
+
 Press `R` to load the marks and any new commits. poorgit doesn't mark files while the pull request has commits that you haven't loaded, as you would mark changes you haven't seen.
 
 With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of the whole pull request is in dependency order too, unless you chose another view. The diff of a directory is always in path order.

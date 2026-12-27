@@ -127,6 +127,12 @@ pub(super) fn key_at_once(app: &mut App, label: &str) -> Vec<Effect> {
     app.update(Message::Key(key))
 }
 
+/// Sends a key again as a terminal does while it is held.
+pub(super) fn key_repeat(app: &mut App, label: &str) -> Vec<Effect> {
+    let key = Key::parse(label).unwrap_or_else(|| panic!("{label} isn't a key"));
+    app.update(Message::KeyRepeat(key))
+}
+
 /// The path and side of each render the effects start.
 pub(super) fn renders(effects: &[Effect]) -> Vec<(String, DiffSide)> {
     effects
