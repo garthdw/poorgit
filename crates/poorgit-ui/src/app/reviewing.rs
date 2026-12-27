@@ -289,7 +289,7 @@ impl App {
                 None
             }
             Ok(Fetched::AskBase(remotes)) => {
-                self.ask_for_github_base_remote(remotes);
+                self.ask_for_base_remote(remotes);
                 None
             }
             Err(error) => {
@@ -1407,7 +1407,7 @@ mod tests {
         ));
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
+            &app.update(Message::Core(Event::BaseRemoteSet(Ok(()))))[..],
             [Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         ));
     }
@@ -2133,7 +2133,10 @@ mod tests {
         let written = text_box(&app).input.clone();
         let request = sent(&mut app);
         assert_eq!(app.popups.shown(), None);
-        assert_eq!(shown_status(&app).as_deref(), Some("Sending to GitHub"));
+        assert_eq!(
+            shown_status(&app).as_deref(),
+            Some("Updating the pull request")
+        );
         app.update(Message::Core(Event::Review(ReviewEvent::Reviewed {
             request,
             result: Err("no network".into()),
@@ -3205,13 +3208,13 @@ mod tests {
             (
                 vec![7],
                 "Turn off auto-merge of #7",
-                "GitHub will no longer merge #7 once it is ready.",
+                "#7 will no longer be merged once it is ready.",
                 "Turned off auto-merge of #7",
             ),
             (
                 vec![6, 7, 8],
                 "Turn off auto-merge of #6, #7 and #8",
-                "GitHub will no longer merge #6, #7 and #8 once they are all ready.",
+                "#6, #7 and #8 will no longer be merged once they are all ready.",
                 "Turned off auto-merge of #6, #7 and #8",
             ),
         ] {

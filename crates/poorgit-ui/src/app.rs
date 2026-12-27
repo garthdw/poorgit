@@ -708,7 +708,7 @@ const SAVING_VIEWED: &str = "Saving viewed files";
 const LOADING_MERGES: &str = "Checking whether it can be merged";
 const LOADING_STACK_LINK: &str = "Checking what it builds on";
 
-const SENDING: &str = "Sending to GitHub";
+const SENDING: &str = "Updating the pull request";
 
 const PULLING: &str = "Pulling";
 
@@ -1448,11 +1448,11 @@ impl App {
             }
             Message::Core(Event::PullRequestsFound(Err(error))) => {
                 self.command_log.log(Logged::Command(format!(
-                    "Error fetching pull requests from GitHub: {error}"
+                    "Error fetching pull requests: {error}"
                 )));
             }
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
-                self.ask_for_github_base_remote(remotes);
+                self.ask_for_base_remote(remotes);
             }
             Message::Core(Event::Review(ReviewEvent::ReviewsCached(cached))) => {
                 return self.reviews_cached(cached);
@@ -1510,7 +1510,7 @@ impl App {
             Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, marks, result })) => {
                 return self.marked_viewed(&id, marks, result);
             }
-            Message::Core(Event::GithubBaseRemoteSet(result)) => {
+            Message::Core(Event::BaseRemoteSet(result)) => {
                 if let Err(error) = result {
                     self.alert(error);
                 }

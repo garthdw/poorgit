@@ -299,13 +299,13 @@ impl App {
     }
 
     /// lazygit's `promptForBaseGithubRepo`: asks which of `remotes` pull requests go into.
-    pub(super) fn ask_for_github_base_remote(&mut self, remotes: Vec<HostedRemote>) {
+    pub(super) fn ask_for_base_remote(&mut self, remotes: Vec<HostedRemote>) {
         let items = remotes.into_iter().map(|remote| {
             let repo = format!("{}/{}", remote.repo.owner, remote.repo.name);
             (
                 format!("{}  {repo}", remote.name),
                 None,
-                Chosen::SetGithubBaseRemote(remote.name),
+                Chosen::SetBaseRemote(remote.name),
             )
         });
         self.open_menu("Select base repository for pull requests", items);
@@ -2865,7 +2865,7 @@ mod tests {
         assert_eq!(app.notice, None);
         assert_eq!(
             logged_commands(&app),
-            ["Error fetching pull requests from GitHub: API rate limit exceeded"]
+            ["Error fetching pull requests: API rate limit exceeded"]
         );
         assert!(app.pull_requests.of("feature").is_some(), "the last found");
     }
@@ -2929,12 +2929,12 @@ mod tests {
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "<enter>"),
-            [Effect::Core(Command::Change(Change::SetGithubBaseRemote(
+            [Effect::Core(Command::Change(Change::SetBaseRemote(
                 "upstream".into()
             )))]
         );
         assert_eq!(
-            app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(())))),
+            app.update(Message::Core(Event::BaseRemoteSet(Ok(())))),
             [],
             "the session refreshes by itself"
         );

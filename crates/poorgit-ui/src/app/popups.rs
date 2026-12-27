@@ -793,9 +793,7 @@ impl App {
                 vec![]
             }
             Chosen::CreatePullRequest { from, into } => self.create_pull_request(&from, &into),
-            Chosen::SetGithubBaseRemote(remote) => {
-                self.send_change(Change::SetGithubBaseRemote(remote))
-            }
+            Chosen::SetBaseRemote(remote) => self.send_change(Change::SetBaseRemote(remote)),
             Chosen::DeleteComment {
                 pull_request,
                 comment,

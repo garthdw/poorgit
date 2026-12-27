@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::forge::Forge;
+use crate::forge::{BaseSetting, Forge};
 use crate::pull_request::{
     BuildsOn, Checks, DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, State, Threads,
     ViewedState,
@@ -380,6 +380,14 @@ impl Forge for Gh {
         self.is_logged_in(host)
     }
 
+    /// As `gh repo set-default` marks it, which lazygit's `ConfiguredBaseRemoteName` reads.
+    fn base_setting(&self) -> BaseSetting {
+        BaseSetting {
+            key: "gh-resolved",
+            value: "base",
+        }
+    }
+
     fn pull_requests(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
         Gh::pull_requests(self, repo, branches)
     }
@@ -743,10 +751,13 @@ esac"#,
             remote("other", "github.com"),
         );
         let work = remote("upstream", "ghe.work");
-        let fetch = |remotes: &[&HostedRemote], configured: Option<&str>| {
+        let fetch = |remotes: &[&HostedRemote], marked: Option<&str>| {
             forges.fetch_from_base(
                 remotes.iter().map(|&remote| remote.clone()).collect(),
-                || Ok(configured.map(str::to_owned)),
+                |key| {
+                    assert_eq!(key, "gh-resolved");
+                    Ok(marked.map(str::to_owned))
+                },
                 |_, base| Ok(base.name.clone()),
             )
         };
@@ -789,7 +800,7 @@ esac"#,
         let forges = Forges::new(vec![Arc::new(gh)]);
         let remotes = forges.remotes([("origin", "git@github.com:me/repo.git")], &BTreeMap::new());
         let error = forges
-            .fetch_from_base(remotes, || Ok(None), |_, _| Ok(()))
+            .fetch_from_base(remotes, |_| Ok(None), |_, _| Ok(()))
             .err()
             .context("a gh that fails isn't one that is logged out")?;
         assert_eq!(

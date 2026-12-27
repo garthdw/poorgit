@@ -353,9 +353,9 @@ pub enum Change {
     /// Adds, edits or removes a remote, answered by `Event::RemoteDone`.
     Remote(RemoteOp),
     /// Makes this remote's repository the one pull requests go into, as `gh repo set-default`,
-    /// answered by `Event::GithubBaseRemoteSet`.
+    /// answered by `Event::BaseRemoteSet`.
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    SetGithubBaseRemote(String),
+    SetBaseRemote(String),
     /// Commits, amends `HEAD` or runs `git mergetool`, asking for the terminal
     /// with `Event::TerminalRequested` when needed and reporting `pre-commit` hooks with
     /// `Event::HookStarted` and `Event::HookFinished`, answered by `Event::Committed`.
@@ -433,7 +433,7 @@ impl Change {
                 RemoteOp::Remove(_) => "Remove remote",
             },
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Self::SetGithubBaseRemote(_) => "Select base repository for pull requests",
+            Self::SetBaseRemote(_) => "Select base repository for pull requests",
             Self::Commit(op) => match op {
                 CommitOp::Commit { .. } | CommitOp::InEditor { .. } => "Commit",
                 CommitOp::Amend => "Amend commit",
@@ -675,7 +675,7 @@ pub enum Event {
     /// they are as they were.
     #[cfg(feature = "pull-requests")]
     PullRequestsFound(Result<PullRequests, String>),
-    /// The branches' pull requests can't be found until `Change::SetGithubBaseRemote` says which of
+    /// The branches' pull requests can't be found until `Change::SetBaseRemote` says which of
     /// these remotes they go into. Told once a session.
     #[cfg(feature = "pull-requests")]
     BaseRemoteNeeded(Vec<HostedRemote>),
@@ -684,7 +684,7 @@ pub enum Event {
     Review(ReviewEvent),
     /// The remote pull requests go into was chosen, or why it couldn't be.
     #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    GithubBaseRemoteSet(Result<(), String>),
+    BaseRemoteSet(Result<(), String>),
     /// A command needs the frontend's terminal to run `GitCommand`, answered by
     /// `Command::TerminalFinished`.
     TerminalRequested(GitCommand),
@@ -889,7 +889,7 @@ impl Event {
             | Self::Committed { .. }
             | Self::Undone { .. } => true,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Self::GithubBaseRemoteSet(_) => true,
+            Self::BaseRemoteSet(_) => true,
             Self::Discarded { .. } | Self::StashDone { .. } | Self::Rebased { .. } => {
                 !self.is_question()
             }
@@ -935,7 +935,7 @@ impl Event {
             Self::Bisected { result, .. } => result.is_err(),
             Self::Discarded { result, .. } | Self::StashDone { result, .. } => result.is_err(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Self::GithubBaseRemoteSet(result) => result.is_err(),
+            Self::BaseRemoteSet(result) => result.is_err(),
             _ => false,
         }
     }

@@ -181,14 +181,14 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     try {
-      const { title, offers, make } = await inProgress("Asking GitHub", () => reviews.offers(number, method));
+      const { title, offers, make } = await inProgress("Checking the pull request", () => reviews.offers(number, method));
       const items = offers.map(({ label, question }, index) => ({ label, question, index }));
       const chosen = items.length > 1 ? await vscode.window.showQuickPick(items, { title }) : items[0];
       if (!chosen) {
         return;
       }
       const { index, question } = chosen;
-      const send = (message: string | null) => sendToGithub(() => make(index, message));
+      const send = (message: string | null) => update(() => make(index, message));
       if (question?.message != null) {
         await messages.write({ ...question, text: question.message, send });
       } else if (!question || (await confirms(question))) {
@@ -214,7 +214,7 @@ export function activate(context: vscode.ExtensionContext): void {
           title: chosen.title(number),
           detail: chosen.detail,
           text: "",
-          send: (summary) => sendToGithub(() => reviews.submit(number, head, chosen.verdict, summary.trim())),
+          send: (summary) => update(() => reviews.submit(number, head, chosen.verdict, summary.trim())),
         });
       }
     } catch (error) {
@@ -517,9 +517,9 @@ function inProgress<T>(title: string, task: () => Promise<T>): Thenable<T> {
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title }, task);
 }
 
-/** Makes a change on GitHub, and tells the user what `change` says was done. */
-async function sendToGithub(change: () => Promise<string | null>): Promise<void> {
-  const done = await inProgress("Sending to GitHub", change);
+/** Makes a change to a pull request, and tells the user what `change` says was done. */
+async function update(change: () => Promise<string | null>): Promise<void> {
+  const done = await inProgress("Updating the pull request", change);
   if (done !== null) {
     vscode.window.showInformationMessage(done);
   }

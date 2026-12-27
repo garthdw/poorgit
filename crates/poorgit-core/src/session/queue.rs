@@ -83,7 +83,7 @@ impl Lane {
             | Change::Remote(_)
             | Change::Undo { .. } => Self::Alone,
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Change::SetGithubBaseRemote(_) => Self::Alone,
+            Change::SetBaseRemote(_) => Self::Alone,
         }
     }
 
@@ -268,7 +268,7 @@ impl Touched {
             },
             Change::Tag(_) | Change::Remote(_) => Self::default(),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Change::SetGithubBaseRemote(_) => Self::default(),
+            Change::SetBaseRemote(_) => Self::default(),
         }
     }
 
