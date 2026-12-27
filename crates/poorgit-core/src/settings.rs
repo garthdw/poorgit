@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use poorgit_config as config;
+use poorgit_graph::Symbols;
 #[cfg(any(feature = "pull-requests", feature = "reviews"))]
 use poorgit_hosting::forge::Forges;
 #[cfg(feature = "pull-requests")]
@@ -57,6 +58,8 @@ pub struct Settings {
     #[cfg(feature = "agents")]
     pub agents: Vec<config::AgentCommand>,
     pub background: config::Background,
+    /// What the graph beside a log is drawn with.
+    pub graph_symbols: Symbols,
     pub tab_width: u16,
     pub wrap_diffs: bool,
     /// The program git runs as the sequence editor of a rebase: one that hands what follows
@@ -83,6 +86,7 @@ impl Default for Settings {
             #[cfg(feature = "agents")]
             agents: Vec::new(),
             background: config::Background::Dark,
+            graph_symbols: Symbols::default(),
             tab_width: 4,
             wrap_diffs: true,
             sequence_editor: None,

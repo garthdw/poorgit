@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use poorgit_git::{Commit, Repo};
-use poorgit_graph::Graph;
+use poorgit_graph::{Graph, Symbols};
 
 const ROWS_SHOWN: usize = 40;
 
@@ -44,6 +44,7 @@ fn graph(c: &mut Criterion) {
                 None,
                 'd',
                 'h',
+                Symbols::BoxDrawing,
             )
         })
     });

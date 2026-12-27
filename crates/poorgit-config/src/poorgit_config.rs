@@ -167,6 +167,8 @@ pub struct Gui {
     pub commit_length: CommitLength,
     /// How much of each commit's hash the commits panel shows; at 0 or below, `*` in its place.
     pub commit_hash_length: i32,
+    /// What the graph beside commits is drawn with.
+    pub commit_graph_style: CommitGraphStyle,
     /// The Nerd Fonts version whose icons to show, or empty for none.
     #[serde(deserialize_with = "nerd_fonts_version")]
     #[schemars(schema_with = "nerd_fonts_version_schema")]
@@ -175,6 +177,20 @@ pub struct Gui {
     pub show_icons: bool,
     /// Whether files show icons too, where icons are shown.
     pub show_file_icons: bool,
+}
+
+/// What the graph beside commits is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CommitGraphStyle {
+    /// Detailed in a terminal known to draw its symbols, and classic in any other.
+    #[default]
+    Auto,
+    /// Box drawing characters, which every font has.
+    Classic,
+    /// Symbols that show where each line goes where lines meet. They take a terminal or a font that
+    /// has U+F5D0 to U+F60D.
+    Detailed,
 }
 
 /// A Nerd Fonts major version, whose icons sit at different code points.
@@ -256,6 +272,7 @@ impl Default for Gui {
             switch_to_files_after_stash_apply: true,
             commit_length: CommitLength::default(),
             commit_hash_length: 8,
+            commit_graph_style: CommitGraphStyle::default(),
             nerd_fonts_version: None,
             show_icons: false,
             show_file_icons: true,

@@ -15,6 +15,8 @@ The log of the selected branch is git's `--pretty=medium`, with the graph of the
 
 The [log of all branches](../../using/branches.md#see-the-log-of-all-branches) looks the same, unless `git.allBranchesLogCmds` has commands for it. Then it shows whatever they print, git's graph included.
 
+`Symbols` in `poorgit-graph` is what the graphs of commits and logs are drawn with, as `gui.commitGraphStyle` has it. For `auto`, `terminal.rs` in `poorgit-ui` asks the terminal for its name and version before the UI starts to read keys. tmux answers with its own name, so it gets box drawing characters: the terminal outside it can be another each time it is attached.
+
 ## Checking out
 
 Every checkout, from whichever panel, first focuses the local branches tab, closing a remote's branches, a branch's commits or a commit's files there, as lazygit's `CheckoutRef` does. A checkout of a local branch then shows `Checking out` on it, as a push does ([upstreams](upstreams.md)); any other shows it in the footer.

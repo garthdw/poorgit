@@ -161,6 +161,26 @@
       },
       "type": "object"
     },
+    "CommitGraphStyle": {
+      "description": "What the graph beside commits is drawn with.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detailed in a terminal known to draw its symbols, and classic in any other.",
+          "type": "string"
+        },
+        {
+          "const": "classic",
+          "description": "Box drawing characters, which every font has.",
+          "type": "string"
+        },
+        {
+          "const": "detailed",
+          "description": "Symbols that show where each line goes where lines meet. They take a terminal or a font that\nhas U+F5D0 to U+F60D.",
+          "type": "string"
+        }
+      ]
+    },
     "CommitLength": {
       "additionalProperties": false,
       "properties": {
@@ -692,9 +712,8 @@
           "description": "A lazygit setting that poorgit skips."
         },
         "commitGraphStyle": {
-          "deprecated": true,
-          "deprecationMessage": "A lazygit setting that poorgit skips.",
-          "description": "A lazygit setting that poorgit skips."
+          "$ref": "#/$defs/CommitGraphStyle",
+          "description": "What the graph beside commits is drawn with."
         },
         "commitHashLength": {
           "default": 8,

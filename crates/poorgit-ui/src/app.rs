@@ -37,6 +37,7 @@ use poorgit_git::{
     Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, RecentRepository,
     ReflogEntry, Remote, RemoteBranch, StashKind, Stop, Submodule, Tag, Worktree,
 };
+use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
 use poorgit_hosting::pull_request::ReviewRequest;
 use poorgit_renderer::Update;
@@ -1101,6 +1102,7 @@ pub struct App {
     carry_on: Option<CarryOn>,
     renderer: RendererChoice,
     pub background: Background,
+    pub graph_symbols: Symbols,
     /// The selected node's unstaged changes.
     pub main: DiffPane,
     /// Its staged changes.
@@ -1147,6 +1149,7 @@ impl App {
     pub fn switched_to(self, repo_name: String) -> Self {
         Self {
             version: self.version,
+            graph_symbols: self.graph_symbols,
             commit_layout: self.commit_layout,
             command_log: self.command_log.in_another_repository(),
             shell_commands: self.shell_commands,
@@ -1160,6 +1163,7 @@ impl App {
         let capabilities = Capabilities::resolve(config.features, !forges.is_empty());
         Self {
             version: "",
+            graph_symbols: Symbols::default(),
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),

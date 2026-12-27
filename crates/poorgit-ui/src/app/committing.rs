@@ -1258,6 +1258,7 @@ impl App {
                 ShowGraph::Never => false,
                 ShowGraph::WhenMaximised => self.screen_mode != ScreenMode::Normal,
             },
+            graph_symbols: self.graph_symbols,
         }
     }
 
