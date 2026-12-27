@@ -91,7 +91,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `git.mainBranches` | `[master, main]` | Branches whose commits count as merged, and that you rebase onto. |
-| `git.allBranchesLogCmds` | one `git log --graph --all` | The git commands that show the [log of all branches](using/branches.md#see-the-log-of-all-branches). Each starts with `git`, and runs without a shell. |
+| `git.allBranchesLogCmds` | none | The git commands that show the [log of all branches](using/branches.md#see-the-log-of-all-branches), in place of the one poorgit draws. Each starts with `git`, and runs without a shell. |
 | `git.skipHookPrefix` | `WIP` | A commit whose summary starts with this skips its hooks. |
 | `git.truncateCopiedCommitHashesTo` | `12` | How many characters of a commit's hash `<ctrl+o>` copies. `0` copies all of it. |
 | `git.overrideGpg` | `false` | Runs signed commits without the terminal. Set it if your signing never asks for a passphrase. |

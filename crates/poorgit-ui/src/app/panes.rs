@@ -279,7 +279,7 @@ impl App {
         }
         if self.shows_all_branches_log() {
             return match self.all_branches_logs().len() {
-                0 | 1 => "Log".to_owned(),
+                1 => "Log".to_owned(),
                 logs => format!("Log {} of {logs}", self.all_branches_log.index + 1),
             };
         }
@@ -1221,7 +1221,7 @@ impl App {
                 let commands = self.all_branches_logs();
                 let command = commands.get(self.all_branches_log.index).copied();
                 let shown = command.map(|command| {
-                    let source = Source::AllBranchesLog(command.to_owned());
+                    let source = Source::AllBranchesLog(command.map(str::to_owned));
                     (BString::default(), Vec::new(), source)
                 });
                 return self.show_in_main(shown, None);
@@ -1303,14 +1303,21 @@ impl App {
         effects
     }
 
-    /// The commands that show the log of all branches, as lazygit's `allBranchesLogCandidates`.
-    fn all_branches_logs(&self) -> Vec<&str> {
+    /// The commands that show the log of all branches, as lazygit's `allBranchesLogCandidates`, or
+    /// only `None`, for poorgit's own, if the config has none.
+    fn all_branches_logs(&self) -> Vec<Option<&str>> {
         let mut seen = HashSet::new();
         let commands = self.config.git.all_branches_log_cmds.iter();
-        commands
+        let commands: Vec<Option<&str>> = commands
             .map(String::as_str)
             .filter(|command| !command.is_empty() && seen.insert(*command))
-            .collect()
+            .map(Some)
+            .collect();
+        if commands.is_empty() {
+            vec![None]
+        } else {
+            commands
+        }
     }
 
     /// Whether the status panel has focus and shows the log of all branches.
@@ -1322,11 +1329,8 @@ impl App {
 
     /// Shows the log of all branches, or if it is shown, the next or previous of them.
     pub(super) fn show_all_branches_log(&mut self, backward: bool) -> Vec<Effect> {
-        let count = self.all_branches_logs().len();
-        if count == 0 {
-            return self.refuse("Set git.allBranchesLogCmds for a log of all branches to show");
-        }
         if self.shows_all_branches_log() {
+            let count = self.all_branches_logs().len();
             let step = if backward { count - 1 } else { 1 };
             self.all_branches_log.index = (self.all_branches_log.index + step) % count;
         }
@@ -4011,12 +4015,12 @@ diff --git a/file1 b/file1
             ("A", "git two", "Log 2 of 2"),
         ] {
             let effects = key(&mut app, pressed);
-            assert_eq!(shown(&effects), command);
+            assert_eq!(shown(&effects).as_deref(), Some(command));
             assert_eq!(app.pane_title(PaneId::Main), title);
         }
         app.show_selected_diff();
         let refreshed = pending_request(&app).source;
-        assert_eq!(refreshed, Source::AllBranchesLog("git two".into()));
+        assert_eq!(refreshed, Source::AllBranchesLog(Some("git two".into())));
 
         let effects = key(&mut app, "4");
         assert_eq!(
@@ -4025,13 +4029,21 @@ diff --git a/file1 b/file1
         );
         key(&mut app, "1");
         assert!(app.diffs_files(), "as before it was asked for");
-        assert_eq!(shown(&key(&mut app, "a")), "git two", "the last shown");
+        assert_eq!(
+            shown(&key(&mut app, "a")).as_deref(),
+            Some("git two"),
+            "the last shown"
+        );
+    }
 
-        app.config.git.all_branches_log_cmds.clear();
-        key(&mut app, "2");
+    #[test]
+    fn shows_its_own_log_of_all_branches_without_commands_for_one() {
+        let mut app = commits_panel(3);
         key(&mut app, "1");
-        assert_eq!(key(&mut app, "a"), []);
-        assert!(app.notice.is_some());
+        let source = render_into(&key(&mut app, "a"), PaneId::Main).source;
+        assert_eq!(source, Source::AllBranchesLog(None));
+        assert_eq!(app.pane_title(PaneId::Main), "Log");
+        assert_eq!(key(&mut app, "a"), [], "there is no other to show");
     }
 
     #[test]

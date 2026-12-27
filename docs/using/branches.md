@@ -73,7 +73,7 @@ Press `<enter>` on a branch or tag to list its commits, and `<esc>` to go back.
 
 Press `1` to focus the status panel, then `a`. The log stays in the main pane until you focus another panel.
 
-To choose what the log shows, set [`git.allBranchesLogCmds`](../configuration.md#commits-and-branches). With several commands, `a` goes to the next and `A` to the previous one:
+To show the output of git commands of your own instead, set [`git.allBranchesLogCmds`](../configuration.md#commits-and-branches). With several commands, `a` goes to the next and `A` to the previous one:
 
 ```yaml
 git:
