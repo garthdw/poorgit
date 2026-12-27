@@ -124,7 +124,7 @@ pub(crate) fn fetch(
 ) -> Result<Fetched<Vec<PullRequest>>> {
     let fetched = forges.fetch_from_base(
         fetch.remotes,
-        || lock(repo).github_base_remote(),
+        |setting| lock(repo).remote_with_setting(setting.key),
         |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
     )?;
     if let Fetched::Found(pull_requests) = &fetched

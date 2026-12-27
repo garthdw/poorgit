@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
-use crate::forge::Forge;
+use crate::forge::{BaseSetting, Forge};
 use crate::pull_request::{
     BuildsOn, Checks, DiffLine, MergeOffer, PullRequest, ReviewRequest, Reviewable, State, Threads,
     ViewedState,
@@ -362,6 +362,14 @@ impl Forge for Gh {
 
     fn is_signed_in(&self, host: &str) -> bool {
         self.is_logged_in(host)
+    }
+
+    /// As `gh repo set-default` marks it, which lazygit's `ConfiguredBaseRemoteName` reads.
+    fn base_setting(&self) -> BaseSetting {
+        BaseSetting {
+            key: "gh-resolved",
+            value: "base",
+        }
     }
 
     fn pull_requests(&self, repo: &HostedRepo, branches: &[String]) -> Result<Vec<PullRequest>> {
@@ -722,10 +730,13 @@ esac"#,
             remote("other", "github.com"),
         );
         let work = remote("upstream", "ghe.work");
-        let fetch = |remotes: &[&HostedRemote], configured: Option<&str>| {
+        let fetch = |remotes: &[&HostedRemote], marked: Option<&str>| {
             forges.fetch_from_base(
                 remotes.iter().map(|&remote| remote.clone()).collect(),
-                || Ok(configured.map(str::to_owned)),
+                |setting| {
+                    assert_eq!(setting.key, "gh-resolved");
+                    Ok(marked.map(str::to_owned))
+                },
                 |_, base| Ok(base.name.clone()),
             )
         };

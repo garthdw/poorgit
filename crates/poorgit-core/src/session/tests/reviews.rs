@@ -34,6 +34,13 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         true
     }
 
+    fn base_setting(&self) -> poorgit_hosting::forge::BaseSetting {
+        poorgit_hosting::forge::BaseSetting {
+            key: "fake-base",
+            value: "chosen",
+        }
+    }
+
     fn pull_requests(
         &self,
         _repo: &poorgit_hosting::HostedRepo,
@@ -206,6 +213,8 @@ async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<(
         made(&mut events).await?,
         Event::GithubBaseRemoteSet(Ok(()))
     ));
+    let marked = Repo::open(dir.path())?.remote_with_setting("fake-base")?;
+    assert_eq!(marked.as_deref(), Some("origin"));
 
     let found: PullRequests = [("main".into(), pr)].into_iter().collect();
     refreshed(&mut events).await?;

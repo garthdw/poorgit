@@ -455,16 +455,11 @@ impl Repo {
         self.run_git(&["branch", "--unset-upstream", branch])
     }
 
-    /// The remote whose GitHub repository `gh repo set-default` chose for pull requests to go
-    /// into, as lazygit's `ConfiguredBaseRemoteName`. git reads it, as gh may have set it since
-    /// the repository was opened.
-    pub fn github_base_remote(&self) -> Result<Option<String>> {
-        let args = [
-            "config",
-            "--local",
-            "--get-regexp",
-            r"^remote\..*\.gh-resolved$",
-        ];
+    /// The first remote with the setting `key`, `remote.<name>.<key>`, of this repository. git
+    /// reads it, as another program may have set it since the repository was opened.
+    pub fn remote_with_setting(&self, key: &str) -> Result<Option<String>> {
+        let pattern = format!(r"^remote\..*\.{key}$");
+        let args = ["config", "--local", "--get-regexp", &pattern];
         let output = self.reading(&args).output()?;
         // git exits with 1 when no key matches.
         if output.status.code() == Some(1) {
@@ -472,17 +467,16 @@ impl Repo {
         }
         let stdout = crate::check_output(&args, output)?;
         Ok(stdout.lines().next().and_then(|line| {
-            let key = line.split_str(" ").next()?.to_str().ok()?;
-            let remote = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
-            Some(remote.to_owned())
+            let setting = line.split_str(" ").next()?.to_str().ok()?;
+            let remote = setting.strip_prefix("remote.")?.strip_suffix(key)?;
+            Some(remote.strip_suffix('.')?.to_owned())
         }))
     }
 
-    /// Makes `remote`'s GitHub repository the one pull requests go into, as `gh repo
-    /// set-default` does.
-    pub fn set_github_base_remote(&self, remote: &str) -> Result<()> {
-        let key = format!("remote.{remote}.gh-resolved");
-        self.run_git(&["config", "--local", "--add", &key, "base"])
+    /// Gives `remote` the setting `key`, beside any value it has already.
+    pub fn add_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
+        let key = format!("remote.{remote}.{key}");
+        self.run_git(&["config", "--local", "--add", &key, value])
     }
 
     /// Whether `git push` goes to a branch of the same name without an upstream, as
@@ -1189,13 +1183,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_and_sets_the_github_base_remote_as_gh_does() -> Result<()> {
+    fn finds_the_remote_with_a_setting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         crate::test_support::git(dir.path(), &["init", "-q"])?;
         let repo = Repo::open(dir.path())?;
-        assert_eq!(repo.github_base_remote()?, None);
-        repo.set_github_base_remote("my.upstream")?;
-        assert_eq!(repo.github_base_remote()?, Some("my.upstream".into()));
+        assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
+        repo.add_remote_setting("my.upstream", "gh-resolved", "base")?;
+        assert_eq!(
+            repo.remote_with_setting("gh-resolved")?,
+            Some("my.upstream".into())
+        );
+        assert_eq!(repo.remote_with_setting("resolved")?, None);
         Ok(())
     }
 

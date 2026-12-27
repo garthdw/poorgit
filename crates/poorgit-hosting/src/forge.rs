@@ -19,6 +19,13 @@ pub struct HostedRemote {
     pub repo: HostedRepo,
 }
 
+/// The config of a remote, `remote.<name>.<key>`, that marks it as the one pull requests go into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BaseSetting {
+    pub key: &'static str,
+    pub value: &'static str,
+}
+
 /// What was fetched from the repository that pull requests go into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched<T> {
@@ -40,6 +47,9 @@ pub trait Forge: Send + Sync {
     /// Whether the user is signed in to it at `host`. Not being is no error: there are then just
     /// no pull requests to show.
     fn is_signed_in(&self, host: &str) -> bool;
+
+    /// How a remote on it is marked as the one pull requests go into.
+    fn base_setting(&self) -> BaseSetting;
 
     /// The newest few pull requests from each of `branches`, by their names on the remotes they
     /// are on, into `repo`.
@@ -165,13 +175,24 @@ impl Forges {
             .collect()
     }
 
+    /// How to mark the remote at `url` as the one pull requests go into. `services` is as
+    /// `HostedRepo::of_remote` has it.
+    pub fn base_setting(
+        &self,
+        url: &str,
+        services: &BTreeMap<String, String>,
+    ) -> Result<BaseSetting> {
+        let repo = HostedRepo::of_remote(url, services)?;
+        Ok(self.for_repo(&repo)?.base_setting())
+    }
+
     /// lazygit's `refreshGithubPullRequests`: what `fetch` gets from the one of `remotes` that
-    /// pull requests go into, of those whose hosts the user is signed in to. `configured` reads
-    /// the one `gh repo set-default` chose.
+    /// pull requests go into, of those whose hosts the user is signed in to. `marked` finds the
+    /// remote that has a setting.
     pub fn fetch_from_base<T>(
         &self,
         remotes: Vec<HostedRemote>,
-        configured: impl FnOnce() -> Result<Option<String>>,
+        marked: impl Fn(BaseSetting) -> Result<Option<String>>,
         fetch: impl FnOnce(&dyn Forge, &HostedRemote) -> Result<T>,
     ) -> Result<Fetched<T>> {
         let mut signed_in = HashMap::new();
@@ -190,8 +211,14 @@ impl Forges {
         if remotes.is_empty() {
             return Ok(Fetched::NoRemotes);
         }
-        let configured = configured()?;
-        let Some(base) = base_remote(&remotes, configured.as_deref()) else {
+        let mut chosen = None;
+        for forge in &self.0 {
+            let has_remotes = (remotes.iter()).any(|it| it.repo.provider == forge.provider());
+            if chosen.is_none() && has_remotes {
+                chosen = marked(forge.base_setting())?;
+            }
+        }
+        let Some(base) = base_remote(&remotes, chosen.as_deref()) else {
             return Ok(Fetched::AskBase(remotes));
         };
         match self.get(base.repo.provider) {
@@ -214,14 +241,11 @@ impl Forges {
 }
 
 /// lazygit's `getGithubBaseRemote`: the remote whose repository pull requests are made into.
-/// That is the one `gh repo set-default` chose, `configured`, else the only one, else
-/// `upstream`, as the parent of a fork is often called.
-fn base_remote<'a>(
-    remotes: &'a [HostedRemote],
-    configured: Option<&str>,
-) -> Option<&'a HostedRemote> {
+/// That is the one `chosen` by the user, else the only one, else `upstream`, as the parent of a
+/// fork is often called.
+fn base_remote<'a>(remotes: &'a [HostedRemote], chosen: Option<&str>) -> Option<&'a HostedRemote> {
     let named = |name: &str| remotes.iter().find(|remote| remote.name == name);
-    match (configured, remotes) {
+    match (chosen, remotes) {
         (Some(name), _) => named(name),
         (None, [only]) => Some(only),
         (None, _) => named("upstream"),
@@ -242,12 +266,12 @@ mod tests {
 
     /// lazygit's `TestGetGithubBaseRemote`.
     #[test]
-    fn takes_the_base_remote_gh_chose_else_the_only_one_else_upstream() -> Result<()> {
+    fn takes_the_base_remote_chosen_else_the_only_one_else_upstream() -> Result<()> {
         let origin = remote("origin", "git@github.com:me/repo.git")?;
         let upstream = remote("upstream", "git@github.com:them/repo.git")?;
         let other = remote("other", "git@github.com:other/repo.git")?;
-        let names = |remotes: &[HostedRemote], configured| {
-            base_remote(remotes, configured).map(|remote| remote.name.clone())
+        let names = |remotes: &[HostedRemote], chosen| {
+            base_remote(remotes, chosen).map(|remote| remote.name.clone())
         };
         let both = [origin.clone(), upstream.clone()];
         assert_eq!(names(&both, Some("origin")), Some("origin".into()));
@@ -268,7 +292,7 @@ mod tests {
         let remotes = forges.remotes([("origin", "git@github.com:me/repo.git")], &BTreeMap::new());
         assert_eq!(remotes, []);
         let origin = remote("origin", "git@github.com:me/repo.git")?;
-        let fetched = forges.fetch_from_base(vec![origin], || Ok(None), |_, _| Ok(()))?;
+        let fetched = forges.fetch_from_base(vec![origin], |_| Ok(None), |_, _| Ok(()))?;
         assert_eq!(fetched, Fetched::NoRemotes);
         assert_eq!(
             forges.no_remotes(),

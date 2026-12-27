@@ -139,7 +139,7 @@ impl Reviews {
         let remotes = self.remotes(&mut lock(head_repo))?;
         self.forges.fetch_from_base(
             remotes,
-            || lock(repo).github_base_remote(),
+            |setting| lock(repo).remote_with_setting(setting.key),
             |forge, base| {
                 if !self.has_loaded.swap(true, Ordering::Relaxed)
                     && let Some(cached) = self.cached(workdir, base)
