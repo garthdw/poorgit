@@ -345,6 +345,9 @@ pub struct DiffUpdate {
     pub from: u32,
     pub rows: Vec<DiffRow>,
     pub done: bool,
+    /// Whether it stays as it is until its files change, so that it can be read on ahead of the
+    /// view. Another is outdated by each refresh.
+    pub is_settled: bool,
     /// Where the threads of the pull request it is of are in all that was read so far.
     pub threads: Vec<ThreadRows>,
 }
@@ -2640,6 +2643,7 @@ fn convert_update(
         from: from as u32,
         rows,
         done,
+        is_settled: rendering.diff.request.is_settled(),
         threads,
     }
 }
