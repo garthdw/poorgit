@@ -1452,7 +1452,7 @@ impl App {
                 )));
             }
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
-                self.ask_for_github_base_remote(remotes);
+                self.ask_for_base_remote(remotes);
             }
             Message::Core(Event::Review(ReviewEvent::ReviewsCached(cached))) => {
                 return self.reviews_cached(cached);
@@ -1510,7 +1510,7 @@ impl App {
             Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, marks, result })) => {
                 return self.marked_viewed(&id, marks, result);
             }
-            Message::Core(Event::GithubBaseRemoteSet(result)) => {
+            Message::Core(Event::BaseRemoteSet(result)) => {
                 if let Err(error) = result {
                     self.alert(error);
                 }

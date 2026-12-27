@@ -285,7 +285,7 @@ impl App {
                 None
             }
             Ok(Fetched::AskBase(remotes)) => {
-                self.ask_for_github_base_remote(remotes);
+                self.ask_for_base_remote(remotes);
                 None
             }
             Err(error) => {
@@ -1347,7 +1347,7 @@ mod tests {
         ));
         key(&mut app, "<enter>");
         assert!(matches!(
-            &app.update(Message::Core(Event::GithubBaseRemoteSet(Ok(()))))[..],
+            &app.update(Message::Core(Event::BaseRemoteSet(Ok(()))))[..],
             [Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         ));
     }

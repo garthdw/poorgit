@@ -56,7 +56,7 @@ impl App {
                 | Change::WriteFile { .. }
                 | Change::Ignore { .. }
                 | Change::Remote(_)
-                | Change::SetGithubBaseRemote(_) => {}
+                | Change::SetBaseRemote(_) => {}
             }
         }
         if let Some(message) = cancelled.message() {
@@ -267,7 +267,7 @@ fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
         | Change::ResolveConflict { .. }
         | Change::Remote(_)
         | Change::Bisect(_)
-        | Change::SetGithubBaseRemote(_) => None,
+        | Change::SetBaseRemote(_) => None,
     }
 }
 

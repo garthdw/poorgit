@@ -1676,7 +1676,7 @@ impl Bridge {
             }
             BridgeCommand::SetBaseRemote { name } => self
                 .session
-                .send(Command::Change(Change::SetGithubBaseRemote(name))),
+                .send(Command::Change(Change::SetBaseRemote(name))),
             BridgeCommand::OpenPullRequest { id } => {
                 let commands = lock(&self.state).open_pull_request(id)?;
                 self.tell(Answer::new(None, commands));
@@ -2029,7 +2029,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
                 problem: Some(error),
             }),
         },
-        Event::GithubBaseRemoteSet(Ok(())) => Command::Review(ReviewCommand::LoadReviews).into(),
+        Event::BaseRemoteSet(Ok(())) => Command::Review(ReviewCommand::LoadReviews).into(),
         Event::Review(ReviewEvent::ReviewCommitsFetched { commits, fetched }) => {
             guard.review_commits_fetched(&commits, &fetched)
         }
@@ -2215,7 +2215,7 @@ fn answer_event(event: Event, state: &Mutex<BridgeState>) -> Answer {
             failure: result.err(),
         }
         .into(),
-        Event::GithubBaseRemoteSet(Err(problem)) => BridgeEvent::PullRequestsLoaded {
+        Event::BaseRemoteSet(Err(problem)) => BridgeEvent::PullRequestsLoaded {
             pull_requests: Vec::new(),
             problem: Some(problem),
         }
@@ -3253,10 +3253,7 @@ mod tests {
 
     #[test]
     fn answers_a_remote_that_cant_be_chosen_as_a_list_that_cant_be_loaded() {
-        let answer = answer_event(
-            Event::GithubBaseRemoteSet(Err("read-only".into())),
-            &state(),
-        );
+        let answer = answer_event(Event::BaseRemoteSet(Err("read-only".into())), &state());
         assert!(matches!(
             &answer.events[..],
             [BridgeEvent::PullRequestsLoaded { problem: Some(problem), .. }] if problem == "read-only"

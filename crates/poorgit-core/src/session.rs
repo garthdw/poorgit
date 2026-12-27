@@ -552,12 +552,12 @@ impl Session {
     fn unless_disabled(&self, command: Command) -> Option<Command> {
         let checked: Result<Command, Event> = match command {
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Command::Change(Change::SetGithubBaseRemote(_))
+            Command::Change(Change::SetBaseRemote(_))
                 if !(self.shared.capabilities.pull_requests
                     || self.shared.capabilities.reviews) =>
             {
-                Err(Event::GithubBaseRemoteSet(Err(
-                    "Pull requests are disabled".into(),
+                Err(Event::BaseRemoteSet(Err(
+                    "Pull requests are disabled".into()
                 )))
             }
             #[cfg(feature = "consumers")]
@@ -1113,12 +1113,12 @@ impl Shared {
                 Event::RemoteDone { op, result }
             }
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Change::SetGithubBaseRemote(remote) => {
+            Change::SetBaseRemote(remote) => {
                 let repo = &mut lock(&self.repo);
                 let result = set_base_remote(repo, &self.forges, &self.services, &remote)
                     .map_err(error_text);
                 self.wants_pull_requests();
-                Event::GithubBaseRemoteSet(result)
+                Event::BaseRemoteSet(result)
             }
             Change::Commit(op) => {
                 let result = self.commit(&lock(&self.repo), &op);

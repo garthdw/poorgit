@@ -206,12 +206,10 @@ async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<(
         Event::BaseRemoteNeeded(remotes) if remotes.len() == 2
     ));
 
-    session.send(Command::Change(Change::SetGithubBaseRemote(
-        "origin".into(),
-    )));
+    session.send(Command::Change(Change::SetBaseRemote("origin".into())));
     assert!(matches!(
         made(&mut events).await?,
-        Event::GithubBaseRemoteSet(Ok(()))
+        Event::BaseRemoteSet(Ok(()))
     ));
     let marked = Repo::open(dir.path())?.remote_with_setting("fake-base")?;
     assert_eq!(marked.as_deref(), Some("origin"));

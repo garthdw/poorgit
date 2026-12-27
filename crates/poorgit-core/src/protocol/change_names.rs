@@ -101,7 +101,7 @@ impl Change {
                 RemoteOp::Add { name, .. } | RemoteOp::Edit { name, .. } | RemoteOp::Remove(name),
             ) => Some(name.clone()),
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            Self::SetGithubBaseRemote(_) => None,
+            Self::SetBaseRemote(_) => None,
             Self::Commit(op) => match op {
                 CommitOp::Commit { summary, .. } => quoted(summary),
                 CommitOp::Amend | CommitOp::InEditor { .. } | CommitOp::MergeTool => None,

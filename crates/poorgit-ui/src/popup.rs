@@ -477,7 +477,7 @@ pub enum Chosen {
         remote: String,
     },
     /// Makes this remote's repository the one pull requests go into.
-    SetGithubBaseRemote(String),
+    SetBaseRemote(String),
     /// Asks whether to delete this comment of the pending review of `pull_request`.
     DeleteComment {
         pull_request: Reviewable,

@@ -111,7 +111,7 @@ Every change starts with `Started`. `ToggleStaged`, `Discard`, `Rebase` and `Sta
 | `Tag` | `TagDone`, asking for the terminal with `TerminalRequested` to sign a tag |
 | `Submodule` | `SubmoduleDone` |
 | `Remote` | `RemoteDone` |
-| `SetGithubBaseRemote` | `GithubBaseRemoteSet`, setting the remote pull requests go into |
+| `SetBaseRemote` | `BaseRemoteSet`, setting the remote pull requests go into |
 | `Commit` | `Committed`, asking for the terminal with `TerminalRequested` when needed and reporting `pre-commit` hooks with `HookStarted` / `HookFinished` |
 | `Undo` | `Undone`, taking an undo or redo step |
 
@@ -203,7 +203,7 @@ Nothing that a refresh leads to, such as drawing the diff again, may change what
 
 ## Pull requests of the branches
 
-After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Follower` coordinates the cache, tracker and fetch loop, and `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into, and `SetGithubBaseRemote`, the answer, has them fetched again. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
+After a refresh, the session finds the branches' pull requests and tells the frontend of them with `PullRequestsFound` whenever they have changed: first those an earlier run cached, then those it fetches. `pull_requests::Follower` coordinates the cache, tracker and fetch loop, and `pull_requests::Tracker` says [when it fetches](pull-requests.md#githubs-pull-requests). `BaseRemoteNeeded` asks, once a session, which remote they go into, and `SetBaseRemote`, the answer, has them fetched again. A frontend that doesn't show them turns the `pull_requests` feature off, for nothing to be fetched.
 
 ## Choices
 
