@@ -597,9 +597,8 @@ impl App {
 
     /// Forgets the draft if it is `comment`, and not one typed since.
     pub(super) fn forget_draft(&mut self, comment: &AgentComment) {
-        self.unsent.take_if(|unsent| {
-            unsent.then.is_for_agent() && unsent.input.text().trim() == comment.text
-        });
+        self.unsent
+            .take_if(|unsent| unsent.for_agent.as_ref() == Some(&comment.text));
     }
 
     pub(super) fn find_agents(&mut self, comment: AgentComment) -> Effect {
@@ -1530,7 +1529,7 @@ impl App {
     }
 
     pub(super) fn comment_not_written(&mut self, error: String) {
-        match self.unsent.take_if(|unsent| unsent.then.is_for_agent()) {
+        match self.unsent.take_if(|unsent| unsent.for_agent.is_some()) {
             Some(text_box) => self.open(Popup::TextBox(TextBox {
                 failed: Some(error),
                 ..text_box

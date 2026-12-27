@@ -1133,6 +1133,10 @@
         "prevHunk": {
           "$ref": "#/$defs/Keybinding"
         },
+        "sendToAgent": {
+          "$ref": "#/$defs/Keybinding",
+          "description": "Gives a comment written for a review to a coding agent instead."
+        },
         "showConsumers": {
           "$ref": "#/$defs/Keybinding"
         },

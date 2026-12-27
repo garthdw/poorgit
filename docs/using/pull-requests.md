@@ -129,6 +129,12 @@ Comments go into your pending review, which only you can see. The list shows how
 
 GitHub only takes comments on changed lines and the 3 lines around them. If the pull request has new commits, press `R` to see them before you comment.
 
+### Send a comment to an agent
+
+To give what you typed to a [coding agent](agents.md) instead of your review, press `<ctrl+t>` in the box and pick an agent. Nothing goes to GitHub. The agent gets the pull request's number and branch, the lines, and the selected part of the diff.
+
+To have an agent deal with somebody's comment, press `t` on that comment, then `<ctrl+t>`. The agent gets the comment with its replies. Type something first to add your own instructions, or leave the box empty.
+
 ### Read, answer and delete comments in the diff
 
 A mark beside the diff shows each comment: `●` on the line that it ends on, which is where GitHub shows it, and `│` on the lines above. The colour shows its state:

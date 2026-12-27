@@ -4,7 +4,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use poorgit_core::{Changes, Command, DiffRange, Review, ReviewCommand, Source, merging};
+use poorgit_core::{
+    AgentCommand, Changes, Command, DiffRange, DiffSelection, Review, ReviewCommand, Source,
+    merging,
+};
+use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
 use poorgit_git::bstr::BString;
@@ -339,6 +343,9 @@ impl App {
             Ok(place) => place,
             Err(refused) => return self.refuse(refused),
         };
+        let Some(on) = review.comment_on(source, FileLines::of(selected)) else {
+            return vec![];
+        };
         let pull_request = &review.pull_request;
         let number = pull_request.summary.number;
         let name = [
@@ -351,6 +358,7 @@ impl App {
             Written::ReviewComment {
                 pull_request: pull_request.clone(),
                 place,
+                on,
             },
         );
         vec![]
@@ -370,12 +378,64 @@ impl App {
             (unsent.title == title && unsent.then.thread() == then.thread())
                 || (unsent.then.is_for_agent() && then.is_for_agent())
         });
+        let is_for_review = matches!(then, Written::ReviewComment { .. } | Written::Reply(_));
         self.popups.show(Popup::TextBox(TextBox {
             title,
             input: unsent.map_or_else(|| TextInput::new(suggested, true), |unsent| unsent.input),
             then,
             failed: None,
+            offers_agent: is_for_review && self.capabilities.agents,
+            for_agent: None,
         }));
+    }
+
+    /// The lines that a comment for an agent typed in `text_box` is on, and its text: with the
+    /// thread, if it is a reply to one.
+    fn written_for_agent(&self, text_box: &TextBox) -> Result<(DiffSelection, String), String> {
+        let text = text_box.input.text().trim();
+        match &text_box.then {
+            Written::Reply(reader) => {
+                const NOT_SHOWN: &str = "The pull request's diff isn't shown yet";
+                let thread = reader.thread().ok_or("There is no comment to reply to")?;
+                let diff = &self.main.shown.as_ref().ok_or(NOT_SHOWN)?.diff;
+                let source = &diff.request.source;
+                let review = self.under_review(source).ok_or(NOT_SHOWN)?;
+                let (lines, text) = review.thread_for_agent(&thread.id, diff, text)?;
+                Ok((review.comment_on(source, lines).ok_or(NOT_SHOWN)?, text))
+            }
+            Written::AgentComment(on) | Written::ReviewComment { on, .. } => {
+                match text_box.then.refuses_empty().filter(|_| text.is_empty()) {
+                    Some(refused) => Err(refused.into()),
+                    None => Ok((on.clone(), text.to_owned())),
+                }
+            }
+            Written::Review { .. } | Written::Merge { .. } => {
+                Err("Only a comment can go to an agent".into())
+            }
+        }
+    }
+
+    /// Writes the comment for an agent that is typed in `text_box`, which is kept until an agent
+    /// has it, or opened again if it can't go to one.
+    pub(super) fn give_to_agent(&mut self, text_box: TextBox) -> Vec<Effect> {
+        let (on, text) = match self.written_for_agent(&text_box) {
+            Ok(written) => written,
+            Err(error) => {
+                self.popups.show(Popup::TextBox(text_box));
+                return self.refuse(error);
+            }
+        };
+        if let Written::Reply(reader) = &text_box.then {
+            self.main.go_back(reader.before);
+        }
+        self.unsent = Some(TextBox {
+            for_agent: Some(text.clone()),
+            ..text_box
+        });
+        vec![Effect::Core(Command::Agent(AgentCommand::WriteComment {
+            on,
+            text,
+        }))]
     }
 
     /// The review of the pull request whose diff `source` is, if it is the one selected to review.
@@ -1096,7 +1156,7 @@ pub(super) fn merge_question(title: String, pull_request: Reviewable, merge: Mer
 
 #[cfg(test)]
 mod tests {
-    use poorgit_core::ReviewEvent;
+    use poorgit_core::{AgentEvent, ReviewEvent};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -2096,6 +2156,135 @@ mod tests {
         );
         key(&mut app, "t");
         assert_eq!(text_box(&app).input.text(), "");
+    }
+
+    /// What the key that gives the box to an agent asks to be written: what of, the lines of each
+    /// file, and the text.
+    fn given(app: &mut App) -> (String, Vec<String>, String) {
+        match &key(app, "<ctrl+t>")[..] {
+            [
+                Effect::Core(Command::Agent(AgentCommand::WriteComment {
+                    on:
+                        DiffSelection::Range {
+                            name: Some(name),
+                            base,
+                            last,
+                            files,
+                        },
+                    text,
+                })),
+            ] => {
+                assert_eq!(
+                    (base.as_deref(), last.as_str()),
+                    (Some("start"), "head7"),
+                    "the commits of the diff shown"
+                );
+                let files = files
+                    .iter()
+                    .map(|file| format!("{} {}", file.path, file.describe()))
+                    .collect();
+                (name.clone(), files, text.clone())
+            }
+            effects => panic!("{effects:?}"),
+        }
+    }
+
+    fn agent_has(app: &mut App, text: &str) {
+        app.update(Message::Core(Event::Agent(AgentEvent::CommentSent {
+            comment: poorgit_agents::Comment {
+                text: text.into(),
+                workdir: "/repo".into(),
+                of: "pull request #7".into(),
+                files: Vec::new(),
+            },
+            to: "agent".into(),
+            result: Ok(poorgit_agents::Delivery::Sent),
+        })));
+    }
+
+    #[test]
+    fn gives_a_comment_on_a_pull_request_to_an_agent() {
+        let mut app = app_reviewing(&[7]);
+        review_diff(&mut app);
+        let (line, row) = first_added(&app);
+        app.main.selection = Some(Selection::line(row));
+        key(&mut app, "t");
+        assert_eq!(key(&mut app, "<ctrl+t>"), []);
+        assert_eq!(app.notice.as_deref(), Some("A comment needs some text"));
+        type_text(&mut app, "Why?");
+        let (name, files, text) = given(&mut app);
+        assert!(name.starts_with("pull request #7 ("), "{name}");
+        assert_eq!(files, [format!("file1 line {line}")]);
+        assert_eq!(text, "Why?");
+        assert_eq!(app.popups.shown(), None);
+
+        app.update(Message::Core(Event::Agent(AgentEvent::CommentWritten(
+            Err("changed since".into()),
+        ))));
+        assert_eq!(text_box(&app).failed.as_deref(), Some("changed since"));
+        given(&mut app);
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "Why?", "kept without an agent");
+        given(&mut app);
+        agent_has(&mut app, "Why?");
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "");
+    }
+
+    #[test]
+    fn gives_a_thread_to_an_agent_with_or_without_a_reply() {
+        let mut app = app_reviewing(&[7]);
+        review_diff(&mut app);
+        let (line, _) = first_added(&app);
+        let threads = vec![thread(line, ThreadState::Open, "Rename it")];
+        threads_loaded(&mut app, 7, "head7", threads);
+        let before = selected(&app, PaneId::Main);
+        key(&mut app, "<enter>");
+        key(&mut app, "t");
+        let (_, files, text) = given(&mut app);
+        assert_eq!(files, [format!("file1 line {line}")]);
+        assert!(text.starts_with("Address this review comment."), "{text}");
+        assert!(text.ends_with("somebody wrote:\n> Rename it"), "{text}");
+        assert_eq!(app.popups.shown(), None);
+        assert_eq!(selected(&app, PaneId::Main), before);
+
+        // From the comments tab, over the diff that it hides.
+        key(&mut app, "]");
+        assert_eq!(app.review_tab(), Some(reviews::Tab::Comments));
+        key(&mut app, "t");
+        type_text(&mut app, "To what?");
+        let (_, files, text) = given(&mut app);
+        assert_eq!(files, [format!("file1 line {line}")]);
+        assert!(text.starts_with("To what?\n\n"), "{text}");
+        agent_has(&mut app, &text);
+        key(&mut app, "t");
+        assert_eq!(text_box(&app).input.text(), "", "not once an agent has it");
+    }
+
+    #[test]
+    fn offers_an_agent_only_a_comment_and_only_with_agents_on() {
+        let offers = |app: &App| {
+            let options = (app.popups.shown()).map(|popup| popup.options(&app.config.keybinding));
+            let mut options = options.into_iter().flatten();
+            options.any(|option| option.does == "send to agent")
+        };
+        let mut app = app_reviewing(&[7]);
+        review_diff(&mut app);
+        key(&mut app, "t");
+        assert!(offers(&app));
+        key(&mut app, "<esc>");
+        key(&mut app, "S");
+        key(&mut app, "c");
+        assert!(!offers(&app), "a review's summary");
+        assert_eq!(key(&mut app, "<ctrl+t>"), []);
+        key(&mut app, "<esc>");
+
+        app.capabilities.agents = false;
+        key(&mut app, "t");
+        type_text(&mut app, "Why?");
+        assert!(!offers(&app));
+        assert_eq!(key(&mut app, "<ctrl+t>"), []);
+        assert_eq!(text_box(&app).input.text(), "Why?");
     }
 
     fn thread(line: u32, state: ThreadState, body: &str) -> Thread {

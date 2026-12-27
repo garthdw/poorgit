@@ -108,6 +108,10 @@ pub struct TextBox {
     pub then: Written,
     /// Why what was typed couldn't be sent, if it has been tried.
     pub failed: Option<String>,
+    /// Whether it can go to a coding agent instead of where `then` sends it.
+    pub offers_agent: bool,
+    /// The comment for an agent made of it, once there is one to choose an agent for.
+    pub for_agent: Option<String>,
 }
 
 /// What sending the text of a `TextBox` does with it.
@@ -119,6 +123,8 @@ pub enum Written {
     ReviewComment {
         pull_request: Reviewable,
         place: Place,
+        /// The lines selected, for an agent.
+        on: DiffSelection,
     },
     /// Adds it to the pending review as a reply to the thread shown.
     Reply(ThreadReader),
@@ -670,10 +676,15 @@ impl Popup {
                     close,
                 ]
             }
-            Self::TextBox(text_box) => vec![
-                option(text_box.then.verb(), &universal.confirm_in_editor),
-                close,
-            ],
+            Self::TextBox(text_box) => {
+                let to_agent = (text_box.offers_agent)
+                    .then(|| option("send to agent", &keys.main.send_to_agent));
+                [option(text_box.then.verb(), &universal.confirm_in_editor)]
+                    .into_iter()
+                    .chain(to_agent)
+                    .chain([close])
+                    .collect()
+            }
             Self::Threads(reader) => {
                 let next = (reader.threads.len() > 1)
                     .then(|| option("next comment", &universal.next_block));

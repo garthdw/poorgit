@@ -974,6 +974,12 @@ impl App {
         let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() else {
             return vec![];
         };
+        if text_box.offers_agent && self.config.keybinding.main.send_to_agent.contains(key) {
+            return match self.popups.close() {
+                Some(Popup::TextBox(text_box)) => self.give_to_agent(text_box),
+                _ => vec![],
+            };
+        }
         let sends = match text_field::key(
             &mut text_box.input,
             key,
@@ -1014,17 +1020,11 @@ impl App {
         }
         let text = text_box.input.text().trim().to_owned();
         let (pull_request, change) = match &text_box.then {
-            Written::AgentComment(on) => {
-                let on = on.clone();
-                self.unsent = Some(text_box);
-                return vec![Effect::Core(Command::Agent(AgentCommand::WriteComment {
-                    on,
-                    text,
-                }))];
-            }
+            Written::AgentComment(_) => return self.give_to_agent(text_box),
             Written::ReviewComment {
                 pull_request,
                 place,
+                ..
             } => {
                 let place = place.clone();
                 (pull_request, ReviewChange::Comment { place, body: text })

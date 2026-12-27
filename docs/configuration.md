@@ -219,7 +219,7 @@ Write a special key in angle brackets, such as `<enter>`, `<f5>`, `<ctrl+s>` or 
 | `amendAttribute` | `resetAuthor`, `setAuthor`, `addCoAuthor` |
 | `commitFiles` | `checkoutCommitFile` |
 | `stash` | `popStash`, `renameStash` |
-| `main` | `prevHunk`, `nextHunk`, `prevFile`, `nextFile`, `toggleSelectHunk`, `stageEntity`, `stageChangeUnit`, `showConsumers`, `comment`, `pickBothHunks` |
+| `main` | `prevHunk`, `nextHunk`, `prevFile`, `nextFile`, `toggleSelectHunk`, `stageEntity`, `stageChangeUnit`, `showConsumers`, `comment`, `sendToAgent`, `pickBothHunks` |
 
 ## What poorgit remembers
 
