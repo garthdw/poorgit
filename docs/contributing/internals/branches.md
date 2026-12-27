@@ -15,7 +15,7 @@ The log of the selected branch is git's `--pretty=medium`, with the graph of the
 
 The [log of all branches](../../using/branches.md#see-the-log-of-all-branches) looks the same, unless `git.allBranchesLogCmds` has commands for it. Then it shows whatever they print, git's graph included.
 
-`Symbols` in `poorgit-graph` is what the graphs of commits and logs are drawn with, as `gui.commitGraphStyle` has it. For `auto`, `terminal.rs` in `poorgit-ui` asks the terminal for its name and version before the UI starts to read keys. tmux answers with its own name, so it gets box drawing characters: the terminal outside it can be another each time it is attached.
+`Symbols` in `poorgit-graph` is what the graphs of commits and logs are drawn with, as `gui.commitGraphStyle` has it. For `auto`, `terminal.rs` in `poorgit-ui` asks the terminal before the UI starts to read keys: first for its name and version, then with the [Glyph Protocol](https://github.com/raphamorim/rio/blob/main/specs/glyph-protocol.md) whether it can draw the symbols. The names it knows are of terminals that draw them but have versions that can't say so. tmux answers with its own name, so it gets box drawing characters: the terminal outside it can be another each time it is attached.
 
 ## Checking out
 

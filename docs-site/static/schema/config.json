@@ -166,7 +166,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Detailed in a terminal known to draw its symbols, and classic in any other.",
+          "description": "Detailed in a terminal that draws its symbols, and classic in any other.",
           "type": "string"
         },
         {
