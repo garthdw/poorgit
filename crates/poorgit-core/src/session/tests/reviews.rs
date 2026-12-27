@@ -77,24 +77,26 @@ impl poorgit_hosting::forge::Forge for FakeForge {
 
     fn builds_on(
         &self,
-        pull_request: &poorgit_hosting::pull_request::Reviewable,
-    ) -> Result<poorgit_hosting::pull_request::BuildsOn> {
-        let id = &pull_request.id;
-        let now = self.reviewable.iter().find(|it| it.id == *id);
-        let now = now.context("no such pull request")?.clone();
-        let of_base = |it: &&poorgit_hosting::pull_request::Reviewable| {
-            it.summary.head_ref_name == now.base_ref_name
-        };
-        Ok(poorgit_hosting::pull_request::BuildsOn {
-            open: self.reviewable.iter().filter(of_base).cloned().collect(),
-            merged: (self.merged.get(&now.base_ref_name)).map(|number| {
-                poorgit_hosting::pull_request::MergedBase {
-                    number: *number,
-                    into: "main".into(),
-                }
-            }),
-            pull_request: now,
-        })
+        _repo: &poorgit_hosting::HostedRepo,
+        ids: &[String],
+    ) -> Result<Vec<poorgit_hosting::pull_request::BuildsOn>> {
+        let asked = self.reviewable.iter().filter(|it| ids.contains(&it.id));
+        let builds_on = asked.map(|now| {
+            let of_base = |it: &&poorgit_hosting::pull_request::Reviewable| {
+                it.summary.head_ref_name == now.base_ref_name
+            };
+            poorgit_hosting::pull_request::BuildsOn {
+                open: self.reviewable.iter().filter(of_base).cloned().collect(),
+                merged: (self.merged.get(&now.base_ref_name)).map(|number| {
+                    poorgit_hosting::pull_request::MergedBase {
+                        number: *number,
+                        into: "main".into(),
+                    }
+                }),
+                pull_request: now.clone(),
+            }
+        });
+        Ok(builds_on.collect())
     }
 
     fn viewed_files(
@@ -318,8 +320,11 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
         it.base_ref_name = base.into();
         it
     };
+    let mut merged = pull_request(10, "ten", "two");
+    merged.summary.state = poorgit_hosting::pull_request::State::Merged;
     let forge = FakeForge {
         reviewable: vec![
+            merged,
             pull_request(1, "one", "release"),
             pull_request(2, "two", "one"),
             pull_request(3, "three", "two"),
@@ -353,6 +358,7 @@ async fn links_a_stack_as_its_pull_requests_are_now() -> Result<()> {
                  to stack it on",
             ),
         ),
+        (10, Err("#10 is already merged")),
     ] {
         // As it was when it was listed, before it went into another branch.
         let listed = pull_request(number, "old", "main");

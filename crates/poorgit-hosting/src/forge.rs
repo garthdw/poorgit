@@ -60,8 +60,8 @@ pub trait Forge: Send + Sync {
     /// merged as it is, if so.
     fn merges(&self, pull_request: &Reviewable) -> Result<MergeOffer>;
 
-    /// What `pull_request` builds on now. Fails if it isn't open.
-    fn builds_on(&self, pull_request: &Reviewable) -> Result<BuildsOn>;
+    /// What each of the pull requests `ids` into `repo` builds on now, whether or not it is open.
+    fn builds_on(&self, repo: &HostedRepo, ids: &[String]) -> Result<Vec<BuildsOn>>;
 
     /// Which files of `pull_request` the user has viewed, by path.
     fn viewed_files(&self, pull_request: &Reviewable) -> Result<BTreeMap<String, ViewedState>>;
