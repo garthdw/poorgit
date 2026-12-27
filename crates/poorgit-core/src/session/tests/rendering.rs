@@ -5,6 +5,40 @@ use super::reviews::{FakeForge, hosted_remote, reviewable};
 use super::*;
 
 #[tokio::test]
+async fn reads_as_far_as_asked_before_the_render_has_started() -> Result<()> {
+    let lines = "line\n".repeat(500);
+    let dir = repo_with_file("one\n", &lines)?;
+    let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+    session.send(Command::Render {
+        slot: 0,
+        id: 0,
+        request: DiffRequest {
+            path: "file1".into(),
+            paths: ["file1".into()].into(),
+            source: Source::Side(DiffSide::Unstaged),
+            renderer: None,
+            columns: 80,
+            rows: 20,
+            settings: DiffSettings::default(),
+            in_order: false,
+            generated: GeneratedFiles::Show,
+        },
+        rows_wanted: 10,
+    });
+    session.send(Command::ReadRender {
+        slot: 0,
+        rows: usize::MAX,
+    });
+    loop {
+        if let Event::Rendered { update, .. } = next(&mut events).await?
+            && update.map_err(anyhow::Error::msg)?.done
+        {
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
 async fn renders_diffs_probes_renderers_and_finds_agents() -> Result<()> {
     let dir = repo_with_file("1\n2\n3\n4\n5\n", "1\n2\nthree\n4\n5\n")?;
     let settings = Settings {
