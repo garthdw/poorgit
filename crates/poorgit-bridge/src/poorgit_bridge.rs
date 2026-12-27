@@ -31,7 +31,7 @@ use poorgit_git::{
 use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request::{
-    MergeOffer, ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState,
+    MergeOffer, ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState, likely_below,
 };
 use poorgit_term::Row as TermRow;
 use tokio::runtime::Runtime;
@@ -1747,11 +1747,15 @@ impl Bridge {
                 self.session.send(submit);
             }
             BridgeCommand::LoadStackLink { id } => {
-                let pull_request = lock(&self.state).listed(&id)?.clone();
-                self.session
-                    .send(Command::Review(ReviewCommand::LoadStackLink(Box::new(
-                        pull_request,
-                    ))));
+                let load = {
+                    let state = lock(&self.state);
+                    let pull_request = state.listed(&id)?;
+                    ReviewCommand::LoadStackLink {
+                        likely_below: likely_below(&state.pull_requests, pull_request),
+                        pull_request: Box::new(pull_request.clone()),
+                    }
+                };
+                self.session.send(Command::Review(load));
             }
             BridgeCommand::LoadMerges { id } => {
                 let pull_request = lock(&self.state).listed(&id)?.clone();

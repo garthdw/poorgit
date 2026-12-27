@@ -964,7 +964,7 @@ impl Effect {
                         | Command::Change(Change::StageAll)
                         | Command::FindConsumers(_)
                         | Command::Review(
-                            ReviewCommand::LoadMerges(_) | ReviewCommand::LoadStackLink(_),
+                            ReviewCommand::LoadMerges(_) | ReviewCommand::LoadStackLink { .. },
                         )
                         | Command::LoadCommitMessage { .. }
                 )

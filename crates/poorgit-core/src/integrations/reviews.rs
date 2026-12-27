@@ -8,14 +8,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
-    Cache, DiffLine, MergeOffer, Place, ReviewRequest, Reviewable, StackLink, Thread, ThreadState,
-    Threads, ViewedState, in_stacks, stack_link,
+    BuildsOn, Cache, DiffLine, MergeOffer, Place, ReviewRequest, Reviewable, StackLink, State,
+    Thread, ThreadState, Threads, ViewedState, in_stacks, stack_link,
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,17 +198,34 @@ impl Reviews {
     }
 
     /// How to put `pull_request` in a stack, as the pull requests are now, or why it can't be.
-    pub(crate) fn stack_link(&self, pull_request: &Reviewable) -> Result<StackLink> {
+    /// `likely_below` has the ids of those that it seems to build on.
+    pub(crate) fn stack_link(
+        &self,
+        pull_request: &Reviewable,
+        mut likely_below: Vec<String>,
+    ) -> Result<StackLink> {
         let forge = self.forges.for_repo(&pull_request.repo)?;
-        let first = forge.builds_on(pull_request)?;
-        let selected = first.pull_request.clone();
-        let mut first = Some(first);
+        let ask = |ids: &[String]| -> Result<BTreeMap<String, BuildsOn>> {
+            let found = forge.builds_on(&pull_request.repo, ids)?.into_iter();
+            Ok(found.map(|it| (it.pull_request.id.clone(), it)).collect())
+        };
+        let gone = |number: u64| format!("#{number} can't be found any more");
+        likely_below.push(pull_request.id.clone());
+        let mut known = ask(&likely_below)?;
+        let number = pull_request.summary.number;
+        let selected = known.get(&pull_request.id).with_context(|| gone(number))?;
+        let selected = selected.pull_request.clone();
+        match selected.summary.state {
+            State::Open | State::Draft => {}
+            State::Merged => bail!("#{number} is already merged"),
+            State::Closed => bail!("#{number} is closed"),
+        }
         stack_link(selected, |it| {
-            let found = match first.take() {
-                Some(first) => first,
-                None => forge.builds_on(it)?,
-            };
             let number = it.summary.number;
+            if !known.contains_key(&it.id) {
+                known.extend(ask(std::slice::from_ref(&it.id))?);
+            }
+            let found = known.remove(&it.id).with_context(|| gone(number))?;
             let base = &found.pull_request.base_ref_name;
             if let [one, other, ..] = &found.open[..] {
                 bail!(
