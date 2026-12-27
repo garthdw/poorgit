@@ -7,13 +7,13 @@ weight: 40
 
 # Coming from lazygit
 
-poorgit follows lazygit, and in particular a [fork of it](https://github.com/garthdw/lazygit) that can stage from any diff renderer. The panels, keys, menus and settings are lazygit's. This page covers the exceptions.
+poorgit follows lazygit, and in particular a [fork of it](https://github.com/garthdw/lazygit) that can stage from any diff renderer. The panels, keys, menus and settings are lazygit's. This page covers the exceptions, compared with lazygit v0.69.0.
 
 poorgit is a separate project. Report its bugs to [poorgit](https://github.com/garthdw/poorgit/issues), not to lazygit.
 
 ## What carries over
 
-- **Keys.** The defaults are the same, and `?` lists them.
+- **Keys.** The defaults are the same for the features that poorgit has, and `?` lists them.
 - **Settings.** poorgit reads its own `config.yml`, with lazygit's names and defaults, so you can copy sections from your lazygit file. [Settings](#settings) has the exceptions.
 - **Your shell function.** One that goes to the repository that you end in works with [`POORGIT_NEW_DIR_FILE`](using/repositories-and-shell.md#end-in-the-repository-that-you-opened) in place of `LAZYGIT_NEW_DIR_FILE`.
 - **Links.** Renderers set up to print `lazygit-edit://` links work as they are.
@@ -22,7 +22,16 @@ poorgit is a separate project. Report its bugs to [poorgit](https://github.com/g
 
 To start from your lazygit configuration, copy it to the [folder poorgit reads](configuration.md#where-the-file-is). Then rewrite the templates in `git.diffRenderers`. lazygit uses Go templates, and poorgit uses [minijinja](https://docs.rs/minijinja): `{{.width}}` becomes `{{ width }}`.
 
-poorgit skips lazygit's settings for features that it doesn't have, without a notice. With [poorgit's schema](configuration.md#where-the-file-is), your editor gives a warning for them. These settings are poorgit's own, and lazygit doesn't have them:
+poorgit skips lazygit's settings for features that it doesn't have, without a notice. With [poorgit's schema](configuration.md#where-the-file-is), your editor gives a warning for them. It does give a notice for settings that lazygit added after v0.67.0, which it doesn't know.
+
+lazygit has renamed some settings that poorgit still reads under their old names:
+
+| In lazygit | In poorgit |
+|------------|------------|
+| `git.skipHookPrefixes`, a list | [`git.skipHookPrefix`](configuration.md#commits-and-branches), a single prefix |
+| `git.allBranchesLogs` | [`git.allBranchesLogCmds`](configuration.md#commits-and-branches), a list of commands |
+
+These settings are poorgit's own, and lazygit doesn't have them:
 
 | Setting | What it does |
 |---------|--------------|
@@ -39,8 +48,16 @@ poorgit doesn't have these features of lazygit:
 
 | Area | Missing |
 |------|---------|
+| The diff | Going from a line to the commit that it comes from, a key to show whole files, and a built-in renderer |
+| Files | Separate sections for staged and unstaged files, and discarding only the staged changes of a file |
+| Commits | Choosing which branches the whole graph shows, and the detailed graph style |
+| Large repositories | Loading all commits in the background, and cutting the long lines of the graph |
+| Branches | Logs of a branch other than git's own, such as one with the graph of the commits panel |
+| Stacked branches | An offer to push or pull the branches below in the stack too |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
-| Everywhere | Custom commands, git-flow, translations, Windows |
+| The mouse | Resizing the side panels, and scrolling sideways with the wheel |
+| The command line | `--filter`, `--blame` and the other options for editors |
+| Everywhere | Copying several items at once with `<ctrl+o>`, custom commands, git-flow, updating itself, translations, Windows |
 
 [The issues](https://github.com/garthdw/poorgit/issues) track the planned ones.
 
@@ -60,15 +77,16 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 
 - **Comparing refs.** While you compare with a ref, the files panel shows your changes as usual, so that you can stage them. lazygit compares your files with the ref there.
 - **Bisecting.** If git can't check out the next commit to test because of your changes, the menu offers to check it out, where lazygit has you mark a commit that you aren't on. Terms that git refuses leave no bisect behind. The commits show no marks in the log of another branch, as in lazygit.
-- **Filtering the log.** The filter leaves the reflog and the stash as they are, and typing a path or an author doesn't suggest any. An author is text to find in any case, not a pattern, so that `name[bot]` works. While you filter, you can still rebase, merge, paste and create fixup commits, as those don't depend on the commits listed. There is no `--filter` flag.
+- **Filtering the log.** The filter leaves the reflog and the stash as they are, and typing a path or an author doesn't suggest any. An author is text to find in any case, not a pattern, so that `name[bot]` works. While you filter, you can still rebase, merge, paste and create fixup commits, as those don't depend on the commits listed.
 - **Earlier shell commands.** In the `:` prompt, `<up>` and `<down>` go through them, as in a shell. lazygit lists those that match what you type.
 - **Git.** On macOS, poorgit prefers Homebrew's git to Apple's. The [`git.path`](configuration.md#editor-and-programs) setting chooses another.
 - **Staging.** One nested repository doesn't stop you staging the other files. Unstaging a rename unstages both of its paths.
+- **Discarding staged lines.** In the staged pane, `d` unstages the selected lines, as `<space>` does. lazygit discards them from the file too.
 - **A directory's diff.** It shows the untracked files in the directory as new files, beside the changes to tracked ones. lazygit leaves them out.
 - **Stashing.** `S` can also stash a snapshot of your changes and leave them in place.
 - **Conflicts.** A binary file or link in conflict stays in conflict until you choose a side. lazygit stages your side.
-- **Refreshing.** What other programs change shows at once, where lazygit waits for the next refresh at the interval. [`git.autoRefresh`](configuration.md#refreshing-and-fetching) turns off both.
-- **The order of commits.** `git.log.order` is `default`, the newest first, where lazygit has `topo-order`, which reads the whole history at each refresh.
+- **Refreshing.** What other programs change shows at once, where lazygit looks for changes at an interval. [`git.autoRefresh`](configuration.md#refreshing-and-fetching) turns this off.
+- **The order of commits.** `git.log.order` is `default`, the newest first, which lazygit doesn't have. Its default is `topo-order`, which is slower in a large repository.
 - **A commit message in the editor.** If you close the editor without a message, poorgit keeps what you typed in the popup. A commit you were rewording keeps its own message, where lazygit leaves the rebase stopped at it.
 - **Generated files.** The diffs of pull requests, ranges of commits and a commit's files leave out the changes to [generated files](using/commits.md#generated-files) until you press `<ctrl+g>`. lazygit shows them.
 - **Diverged pulls.** When git's config doesn't say how to pull a diverged branch, poorgit offers to merge or rebase. lazygit shows git's error.
