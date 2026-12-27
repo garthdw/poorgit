@@ -1433,6 +1433,7 @@ impl App {
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::RecheckReviews => return self.recheck_reviews(),
+            Message::Core(Event::FetchedInBackground) => return self.recheck_reviews_listed(),
             Message::PopupRead(popup) => self.popups.read(popup),
             Message::Core(Event::Started(action)) => self.command_log.action(action),
             Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),

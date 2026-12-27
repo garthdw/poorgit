@@ -1346,6 +1346,7 @@ impl Shared {
                 // After one that failed, offline say, theirs would fail too, and be logged each time.
                 #[cfg(feature = "pull-requests")]
                 shared.wants_pull_requests();
+                (shared.on_event)(Event::FetchedInBackground);
             }
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {

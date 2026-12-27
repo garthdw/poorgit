@@ -130,6 +130,9 @@ pub struct Reviews {
     tab_of: String,
     /// What `asked` was as the pull requests being loaded were asked for.
     loading: Option<u64>,
+    /// Whether there was no remote to list those of, which loading them again would only say, or
+    /// ask about, again.
+    pub lacks_remote: bool,
     /// By ID, those of the list.
     known: HashMap<String, Known>,
     /// Whether a pull request's commits are being fetched, or its conflicts found: only one at a

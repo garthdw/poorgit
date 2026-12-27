@@ -2338,6 +2338,7 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
             error,
         )),
         Event::ConflictsResolved(_)
+        | Event::FetchedInBackground
         | Event::LeftStashed(_)
         | Event::QueueChanged(_)
         | Event::Discarded { .. }

@@ -79,6 +79,17 @@ impl App {
         }
     }
 
+    /// Loads the open pull requests again if their list is shown. Not while one is being read, as
+    /// it would go from the screen if it has been merged or closed since.
+    pub(super) fn recheck_reviews_listed(&mut self) -> Vec<Effect> {
+        let is_listed = self.view(Panel::Branches) == View::PullRequests;
+        let is_reading = self.main_focused && self.is_reviewing();
+        if !is_listed || is_reading || self.reviews.lacks_remote {
+            return vec![];
+        }
+        self.recheck_reviews()
+    }
+
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
     fn load_review_files(&mut self) -> Vec<Effect> {
         let files = self.reviews.list_files();
@@ -266,6 +277,7 @@ impl App {
         result: Result<Fetched<reviews::Loaded>, String>,
     ) -> Vec<Effect> {
         self.statuses.stop(LOADING_REVIEWS);
+        self.reviews.lacks_remote = matches!(result, Ok(Fetched::NoRemotes | Fetched::AskBase(_)));
         let loaded = match result {
             Ok(Fetched::Found(loaded)) => Some(loaded),
             Ok(Fetched::NoRemotes) => {
@@ -1100,13 +1112,13 @@ mod tests {
     use crate::Config;
     use crate::app::tests::{
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
-        app_with_review_files, changes, comment, confirm_title, empty_snapshot,
-        fetch_review_commits, file, files_read, forty_hunks, from_start, hint_names,
-        hosted_remotes, key, listed_paths, load_reviews, marks, menu_labels, menu_title,
-        order_files, pending_request, plain_rows, render_into, rendered, review_commits,
-        review_commits_fetched, review_diff, review_files_loaded, review_source, reviewable,
-        reviews_loaded, selected, selected_review_path, sent, shown_status, text_box, text_rows,
-        type_text, viewed_loaded,
+        app_with_pull_requests, app_with_review_files, changes, comment, confirm_title,
+        empty_snapshot, fetch_review_commits, file, files_read, forty_hunks, from_start,
+        hint_names, hosted_remotes, key, listed_paths, load_reviews, marks, menu_labels,
+        menu_title, order_files, pending_request, plain_rows, render_into, rendered,
+        review_commits, review_commits_fetched, review_diff, review_files_loaded, review_source,
+        reviewable, reviews_loaded, selected, selected_review_path, sent, shown_status, text_box,
+        text_rows, type_text, viewed_loaded,
     };
     use crate::app::{Action, Message};
     use crate::layout;
@@ -1260,6 +1272,56 @@ mod tests {
         app.update(Message::RecheckReviews);
         let effects = load_reviews(&mut app, &[7]);
         assert!(!effects.contains(&Effect::WaitForService), "it is known");
+    }
+
+    #[test]
+    fn lists_new_pull_requests_after_a_background_fetch() {
+        let mut app = app_reviewing(&[7, 6]);
+        key(&mut app, "j");
+        let effects = app.update(Message::Core(Event::FetchedInBackground));
+        assert!(matches!(
+            &effects[..],
+            [Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
+        ));
+        assert_eq!(shown_status(&app), None, "nobody asked for it");
+        load_reviews(&mut app, &[8, 7, 6]);
+        let selected = app.reviews.list.selected();
+        assert_eq!(selected.map(|it| it.summary.number), Some(6));
+        assert_eq!(app.reviews.list.items.len(), 3);
+    }
+
+    #[test]
+    fn leaves_the_pull_requests_alone_after_a_background_fetch_unless_their_list_is_in_use() {
+        let fetched = || Message::Core(Event::FetchedInBackground);
+        let mut app = app_with_pull_requests();
+        assert_eq!(app.update(fetched()), [], "another tab is shown");
+
+        let mut app = app_reviewing(&[7]);
+        app.main_focused = true;
+        assert_eq!(app.update(fetched()), [], "its diff is being read");
+
+        let mut app = app_reviewing(&[7]);
+        key(&mut app, "<enter>");
+        assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
+        assert_eq!(app.update(fetched()), [], "its files are open");
+    }
+
+    #[test]
+    fn asks_for_the_base_remote_only_once_whatever_is_fetched_in_the_background() {
+        let mut app = app_loading_reviews();
+        let remotes = hosted_remotes(&app);
+        app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
+            Ok(Fetched::AskBase(remotes)),
+        ))));
+        key(&mut app, "<esc>");
+        assert_eq!(app.update(Message::Core(Event::FetchedInBackground)), []);
+
+        key(&mut app, "R");
+        app.update(Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(
+            Err("offline".into()),
+        ))));
+        let effects = app.update(Message::Core(Event::FetchedInBackground));
+        assert_eq!(effects.len(), 1, "it may work now");
     }
 
     #[test]
