@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -42,15 +42,31 @@ impl Gh {
     }
 
     /// Whether gh is installed and logged in to `host`. Neither is an error: without them there
-    /// are just no pull requests to show.
-    fn is_logged_in(&self, host: &str) -> bool {
-        poorgit_platform::command(&self.program)
+    /// are just no pull requests to show. A gh that fails for another reason is.
+    ///
+    /// It may take as long as it likes, as gh can be refreshing the token, and one killed as it
+    /// does may leave the user logged out.
+    fn is_logged_in(&self, host: &str) -> Result<bool> {
+        let output = poorgit_platform::command(&self.program)
             .args(["auth", "token", "--hostname", host])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            output => output.with_context(|| format!("couldn't run {:?}", self.program))?,
+        };
+        if output.status.success() {
+            return Ok(true);
+        }
+        let error = String::from_utf8_lossy(&output.stderr);
+        ensure!(
+            error.contains("no oauth token"),
+            "gh couldn't say whether it is logged in to {host} ({}): {}",
+            output.status,
+            error.trim()
+        );
+        Ok(false)
     }
 
     /// lazygit's `FetchRecentPRs`: the newest few pull requests from each of `branches`, by
@@ -360,7 +376,7 @@ impl Forge for Gh {
         "No remote is on GitHub with gh logged in to its host"
     }
 
-    fn is_signed_in(&self, host: &str) -> bool {
+    fn is_signed_in(&self, host: &str) -> Result<bool> {
         self.is_logged_in(host)
     }
 
@@ -449,6 +465,11 @@ mod tests {
     use crate::forge::{Fetched, Forges, HostedRemote};
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
+
+    /// A gh that fails for any other host as the real one does.
+    #[cfg(unix)]
+    const LOGGED_IN_TO_GITHUB: &str =
+        r#"[ "$4" = github.com ] || { echo "no oauth token found for $4" >&2; exit 1; }"#;
 
     #[test]
     fn loads_an_image_from_where_github_serves_it() -> Result<()> {
@@ -705,7 +726,7 @@ esac"#,
     #[test]
     fn fetches_from_the_base_of_the_remotes_gh_is_logged_in_to() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let gh = fake_gh(dir.path(), "[ \"$4\" = github.com ]")?;
+        let gh = fake_gh(dir.path(), LOGGED_IN_TO_GITHUB)?;
         let forges = Forges::new(vec![Arc::new(gh)]);
         let remote = |name, host| HostedRemote {
             name: String::from(name),
@@ -749,14 +770,33 @@ esac"#,
     #[test]
     fn is_logged_in_where_gh_has_a_token() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let gh = fake_gh(dir.path(), "[ \"$4\" = github.com ]")?;
-        assert!(gh.is_logged_in("github.com"));
-        assert!(!gh.is_logged_in("ghe.work"));
+        let gh = fake_gh(dir.path(), LOGGED_IN_TO_GITHUB)?;
+        assert!(gh.is_logged_in("github.com")?);
+        assert!(!gh.is_logged_in("ghe.work")?);
         let missing = Gh {
             program: dir.path().join("missing").into(),
             timeout: Duration::from_secs(1),
         };
-        assert!(!missing.is_logged_in("github.com"));
+        assert!(!missing.is_logged_in("github.com")?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn says_why_gh_cannot_tell_whether_it_is_logged_in() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(dir.path(), "echo 'env: node: No such file' >&2; exit 127")?;
+        let forges = Forges::new(vec![Arc::new(gh)]);
+        let remotes = forges.remotes([("origin", "git@github.com:me/repo.git")], &BTreeMap::new());
+        let error = forges
+            .fetch_from_base(remotes, || Ok(None), |_, _| Ok(()))
+            .err()
+            .context("a gh that fails isn't one that is logged out")?;
+        assert_eq!(
+            format!("{error:#}"),
+            "gh couldn't say whether it is logged in to github.com (exit status: 127): \
+             env: node: No such file"
+        );
         Ok(())
     }
 }

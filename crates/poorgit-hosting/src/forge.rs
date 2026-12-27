@@ -1,6 +1,7 @@
 //! The hosting services that pull requests and reviews are read from, each a [`Forge`], and the
 //! set of them that is enabled.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -38,8 +39,8 @@ pub trait Forge: Send + Sync {
     fn no_remotes(&self) -> &'static str;
 
     /// Whether the user is signed in to it at `host`. Not being is no error: there are then just
-    /// no pull requests to show.
-    fn is_signed_in(&self, host: &str) -> bool;
+    /// no pull requests to show. Not being able to tell is one.
+    fn is_signed_in(&self, host: &str) -> Result<bool>;
 
     /// The newest few pull requests from each of `branches`, by their names on the remotes they
     /// are on, into `repo`.
@@ -174,19 +175,7 @@ impl Forges {
         configured: impl FnOnce() -> Result<Option<String>>,
         fetch: impl FnOnce(&dyn Forge, &HostedRemote) -> Result<T>,
     ) -> Result<Fetched<T>> {
-        let mut signed_in = HashMap::new();
-        let remotes: Vec<_> = remotes
-            .into_iter()
-            .filter(|remote| {
-                let repo = &remote.repo;
-                *signed_in
-                    .entry((repo.provider, repo.web_domain.clone()))
-                    .or_insert_with(|| {
-                        self.get(repo.provider)
-                            .is_some_and(|forge| forge.is_signed_in(&repo.web_domain))
-                    })
-            })
-            .collect();
+        let remotes = self.signed_in(remotes)?;
         if remotes.is_empty() {
             return Ok(Fetched::NoRemotes);
         }
@@ -198,6 +187,26 @@ impl Forges {
             Some(forge) => Ok(Fetched::Found(fetch(forge, base)?)),
             None => Ok(Fetched::NoRemotes),
         }
+    }
+
+    /// Those of `remotes` whose hosts the user is signed in to, asking once for each host.
+    fn signed_in(&self, remotes: Vec<HostedRemote>) -> Result<Vec<HostedRemote>> {
+        let mut hosts = HashMap::new();
+        let mut signed_in = Vec::new();
+        for remote in remotes {
+            let repo = &remote.repo;
+            let is_signed_in = match hosts.entry((repo.provider, repo.web_domain.clone())) {
+                Entry::Occupied(known) => *known.get(),
+                Entry::Vacant(unknown) => *unknown.insert(match self.get(repo.provider) {
+                    Some(forge) => forge.is_signed_in(&repo.web_domain)?,
+                    None => false,
+                }),
+            };
+            if is_signed_in {
+                signed_in.push(remote);
+            }
+        }
+        Ok(signed_in)
     }
 
     /// What to tell the user when no remote is on an enabled forge with them signed in.
