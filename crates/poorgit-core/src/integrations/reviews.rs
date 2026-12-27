@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
 use poorgit_hosting::HostedRepo;
@@ -156,6 +156,14 @@ impl Reviews {
                 Ok(loaded)
             },
         )
+    }
+
+    /// The remotes that pull requests can go into, read from `head_repo` as `load` does.
+    pub(crate) fn base_remotes(&self, head_repo: &Mutex<Repo>) -> Result<Vec<HostedRemote>> {
+        let remotes = self.remotes(&mut lock(head_repo))?;
+        let remotes = self.forges.signed_in(remotes)?;
+        ensure!(!remotes.is_empty(), self.forges.no_remotes());
+        Ok(remotes)
     }
 
     /// The pull requests cached for `workdir`, unless they go into another repository than `base`,

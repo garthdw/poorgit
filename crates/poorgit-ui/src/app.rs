@@ -710,6 +710,7 @@ const LOADING_REVIEWS: &str = "Loading pull requests";
 const SAVING_VIEWED: &str = "Saving viewed files";
 
 const LOADING_MERGES: &str = "Checking whether it can be merged";
+const FINDING_BASE_REMOTES: &str = "Checking the remotes";
 const LOADING_STACK_LINK: &str = "Checking what it builds on";
 
 const SENDING: &str = "Updating the pull request";
@@ -969,7 +970,9 @@ impl Effect {
                         | Command::Change(Change::StageAll)
                         | Command::FindConsumers(_)
                         | Command::Review(
-                            ReviewCommand::LoadMerges(_) | ReviewCommand::LoadStackLink { .. },
+                            ReviewCommand::LoadMerges(_)
+                                | ReviewCommand::LoadStackLink { .. }
+                                | ReviewCommand::FindBaseRemotes,
                         )
                         | Command::LoadCommitMessage { .. }
                 )
@@ -1458,6 +1461,9 @@ impl App {
             Message::Core(Event::BaseRemoteNeeded(remotes)) => {
                 self.ask_for_base_remote(remotes);
             }
+            Message::Core(Event::Review(ReviewEvent::BaseRemotesFound(found))) => {
+                self.base_remotes_found(found);
+            }
             Message::Core(Event::Review(ReviewEvent::ReviewsCached(cached))) => {
                 return self.reviews_cached(cached);
             }
@@ -1872,7 +1878,7 @@ impl App {
             Action::SubmitReview => self.open_submit_review_menu(),
             Action::MergePullRequest => return self.load_merges(),
             Action::StackPullRequest => return self.load_stack_link(),
-            Action::SelectBaseRepository => self.select_base_repository(),
+            Action::SelectBaseRepository => return self.find_base_remotes(),
             Action::PrevItem | Action::NextItem => {
                 return self.step_in_panel(action == Action::NextItem);
             }

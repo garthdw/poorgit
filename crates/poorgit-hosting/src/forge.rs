@@ -217,7 +217,7 @@ impl Forges {
     }
 
     /// Those of `remotes` whose hosts the user is signed in to, asking once for each host.
-    fn signed_in(&self, remotes: Vec<HostedRemote>) -> Result<Vec<HostedRemote>> {
+    pub fn signed_in(&self, remotes: Vec<HostedRemote>) -> Result<Vec<HostedRemote>> {
         let mut hosts = HashMap::new();
         let mut signed_in = Vec::new();
         for remote in remotes {

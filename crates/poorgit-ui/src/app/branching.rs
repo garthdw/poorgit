@@ -311,22 +311,6 @@ impl App {
         self.open_menu("Select base repository for pull requests", items);
     }
 
-    /// Offers the remotes on an enabled forge for pull requests to go into.
-    pub(super) fn select_base_repository(&mut self) {
-        let remotes = self.hosted_remotes();
-        if remotes.is_empty() {
-            self.notice = Some(self.forges.no_remotes());
-        } else {
-            self.ask_for_base_remote(remotes);
-        }
-    }
-
-    pub(super) fn hosted_remotes(&self) -> Vec<HostedRemote> {
-        let remotes = self.remotes.items.iter();
-        let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
-        self.forges.remotes(remotes, &self.config.services)
-    }
-
     /// The pull request `G` opens: the one selected, or the selected branch's in the branches
     /// panel, else the checked-out branch's.
     pub(super) fn pull_request_to_open(&self) -> Option<&PullRequest> {
@@ -1729,8 +1713,8 @@ mod tests {
         app_with_branches, app_with_local_branches, app_with_pull_requests,
         app_with_reflog_and_tags, branch, changes, commit_render, commits_panel, confirm_title,
         conflicts, deleting, discard, empty_snapshot, fetch_review_commits, fetched_pull_request,
-        file, files_read, git_commit, key, labels_shown, load_reviews, log_render, menu_labels,
-        menu_title, merge_planned, mouse, pending_request, pick_upstream_option,
+        file, files_read, git_commit, hosted_remotes, key, labels_shown, load_reviews, log_render,
+        menu_labels, menu_title, merge_planned, mouse, pending_request, pick_upstream_option,
         pull_requests_found, push_effect, queue_changed, queued, rebase_effect, rebase_planned,
         rebasing, render_into, render_request, rendered, review_commits_fetched, review_source,
         reviewable, shown_status, text_rows, topic_on_fork, tracking, tracking_on, type_text,
@@ -2929,7 +2913,7 @@ mod tests {
     #[test]
     fn asks_which_remote_pull_requests_go_into() {
         let mut app = app_with_pull_requests();
-        let remotes = app.hosted_remotes();
+        let remotes = hosted_remotes(&app);
         app.update(Message::Core(Event::BaseRemoteNeeded(remotes)));
         assert!(matches!(
             app.popups.shown(),

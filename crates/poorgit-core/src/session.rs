@@ -604,6 +604,12 @@ impl Session {
                 });
                 Event::Review(Re::ReviewsLoaded(loaded.map_err(error_text)))
             }),
+            Rc::FindBaseRemotes => self.shared.spawn_detached(|shared| {
+                let found = (shared.reviews())
+                    .and_then(|reviews| reviews.base_remotes(&shared.head_repo))
+                    .map_err(error_text);
+                Event::Review(Re::BaseRemotesFound(found))
+            }),
             Rc::FetchReviewCommits { commits, base_tip } => {
                 self.shared.spawn_detached(move |shared| {
                     let reviews::Commits { remote, base, head } = &commits;

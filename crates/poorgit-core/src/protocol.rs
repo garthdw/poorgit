@@ -198,6 +198,9 @@ pub enum ReviewCommand {
     /// Lists the open pull requests into the base remote's repository, answered by
     /// `ReviewEvent::ReviewsLoaded`.
     LoadReviews,
+    /// Finds the remotes whose repositories pull requests can go into, for `Change::SetBaseRemote` to
+    /// choose from, answered by `ReviewEvent::BaseRemotesFound`.
+    FindBaseRemotes,
     /// Fetches the commits of a pull request to find their merge base and list them, asking for credentials
     /// with `Event::CredentialRequested` if needed, answered by `ReviewEvent::ReviewCommitsFetched`.
     /// If they aren't here yet, `base_tip` comes with them, which saves `LoadReviewConflicts` a
@@ -785,6 +788,8 @@ pub enum ReviewEvent {
     ReviewsCached(reviews::Loaded),
     /// The open pull requests to review, or why they couldn't be loaded.
     ReviewsLoaded(Result<Fetched<reviews::Loaded>, String>),
+    /// The remotes whose repositories pull requests can go into, or why there are none.
+    BaseRemotesFound(Result<Vec<HostedRemote>, String>),
     /// What was found in fetching a pull request's commits, or why they couldn't be.
     ReviewCommitsFetched {
         commits: reviews::Commits,
