@@ -26,5 +26,5 @@ pub(crate) fn set_base_remote(
     let (_, url) = (remotes.iter().find(|(name, _)| name == remote))
         .with_context(|| format!("There is no remote {remote}"))?;
     let setting = forges.base_setting(url, services)?;
-    repo.add_remote_setting(remote, setting.key, setting.value)
+    repo.move_remote_setting(remote, setting.key, setting.value)
 }

@@ -473,10 +473,14 @@ impl Repo {
         }))
     }
 
-    /// Gives `remote` the setting `key`, beside any value it has already.
-    pub fn add_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
+    /// Gives `remote` the setting `key`, and takes it from any other remote.
+    pub fn move_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
+        while let Some(marked) = self.remote_with_setting(key)? {
+            let key = format!("remote.{marked}.{key}");
+            self.run_git(&["config", "--local", "--unset-all", &key])?;
+        }
         let key = format!("remote.{remote}.{key}");
-        self.run_git(&["config", "--local", "--add", &key, value])
+        self.run_git(&["config", "--local", &key, value])
     }
 
     /// Whether `git push` goes to a branch of the same name without an upstream, as
@@ -1188,12 +1192,18 @@ mod tests {
         crate::test_support::git(dir.path(), &["init", "-q"])?;
         let repo = Repo::open(dir.path())?;
         assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
-        repo.add_remote_setting("my.upstream", "gh-resolved", "base")?;
+        repo.move_remote_setting("my.upstream", "gh-resolved", "base")?;
         assert_eq!(
             repo.remote_with_setting("gh-resolved")?,
             Some("my.upstream".into())
         );
         assert_eq!(repo.remote_with_setting("resolved")?, None);
+        repo.move_remote_setting("origin", "gh-resolved", "base")?;
+        assert_eq!(
+            repo.remote_with_setting("gh-resolved")?,
+            Some("origin".into()),
+            "only the last one marked"
+        );
         Ok(())
     }
 
