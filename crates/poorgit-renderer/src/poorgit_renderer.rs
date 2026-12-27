@@ -1,6 +1,8 @@
 mod consumers;
 mod file_order;
+mod log_graph;
 
+use std::borrow::Cow;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -20,6 +22,7 @@ pub use consumers::{
     next_depth, run_consumers_command,
 };
 pub use file_order::file_order;
+pub use log_graph::LogGraph;
 
 /// Where a render is going: the size of the main pane, and what a renderer's command template
 /// can refer to.
@@ -380,12 +383,14 @@ struct State {
 
 impl Render {
     /// Runs `diff` in a pty as `renderer` has it, or plainly for git's own diff, reading until
-    /// it has `rows_wanted` rows, after `prefix`, terminal output drawn above it. What is read is
+    /// it has `rows_wanted` rows, after `prefix`, terminal output drawn above it, and with
+    /// `log_graph` drawn beside it if it is a log for one. What is read is
     /// handed to `on_update` from another thread, every `UPDATE_INTERVAL` at most while there is
     /// more to read.
     pub fn start(
         diff: GitCommand,
         prefix: Vec<u8>,
+        log_graph: Option<LogGraph>,
         renderer: Option<&DiffRenderer>,
         values: &Values,
         rows_wanted: usize,
@@ -415,7 +420,9 @@ impl Render {
             move || {
                 // libghostty's terminal stays on the thread it was made on.
                 match DiffTerminal::new(columns, tab_width, wrap) {
-                    Ok(terminal) => read(&mut pty, terminal, &prefix, &shared, on_update),
+                    Ok(terminal) => {
+                        read(&mut pty, terminal, &prefix, log_graph, &shared, on_update)
+                    }
                     Err(error) => on_update(Err(error)),
                 }
                 if let Err(error) = pty.close() {
@@ -522,6 +529,7 @@ fn read(
     pty: &mut Pty,
     mut terminal: DiffTerminal,
     prefix: &[u8],
+    mut log_graph: Option<LogGraph>,
     shared: &Shared,
     mut on_update: impl FnMut(Result<Update>),
 ) {
@@ -561,10 +569,13 @@ fn read(
             return;
         }
         let done = read == 0;
-        let (from, rows) = match terminal
-            .write(buffer.get(..read).unwrap_or_default())
-            .and_then(|()| terminal.read(done))
-        {
+        let output = buffer.get(..read).unwrap_or_default();
+        let output = match &mut log_graph {
+            Some(graph) if done => Cow::Owned(graph.finish()),
+            Some(graph) => Cow::Owned(graph.draw(output)),
+            None => Cow::Borrowed(output),
+        };
+        let (from, rows) = match terminal.write(&output).and_then(|()| terminal.read(done)) {
             Ok(read) => read,
             Err(error) => {
                 if let Some(update) = pending {
@@ -653,6 +664,7 @@ mod tests {
         let render = Render::start(
             diff,
             prefix.into(),
+            None,
             renderer,
             &values(),
             rows_wanted,

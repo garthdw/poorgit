@@ -62,7 +62,7 @@ Everything poorgit does lives in library crates under `crates/`, each owning one
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand`/`fileOrderCommand` ([notes](internals/diff-renderers.md)). |
 | `poorgit-term` | The diff pane's terminal: feeds renderer output to libghostty-vt and yields the rows it printed, as text in runs of one style, OSC 8 link and OSC 1717 record, with the images it sent. |
 | `poorgit-filetree` | The tree or list of changed files, by path or in an order given: building, sorting and compressing it, its collapsed directories, and showing only conflicted files. Shared by the working tree's files and a commit's. |
-| `poorgit-graph` | The commit graph beside each commit. Pure, generic over the style it draws in. |
+| `poorgit-graph` | The commit graph beside each commit, and the colour of each author's lines in it. Pure, generic over the style it draws in. |
 | `poorgit-search` | Matching text as filters and searches do ([notes](internals/search.md)). Pure. |
 | `poorgit-hosting` | A repository's hosting service and its pages, found from a remote's URL, and the forges whose pull requests and reviews are read, GitHub behind a feature ([notes](internals/pull-requests.md)). |
 | `poorgit-agents` | Finding the coding agents running on this machine, and giving them a comment on a diff ([notes](internals/agents.md)). |

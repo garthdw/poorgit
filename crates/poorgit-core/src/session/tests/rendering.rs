@@ -203,6 +203,35 @@ async fn renders_a_directorys_untracked_files_with_its_changes() -> Result<()> {
 }
 
 #[tokio::test]
+async fn draws_the_commits_graph_beside_a_branchs_log() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    git(dir.path(), &["checkout", "-q", "-b", "side"])?;
+    git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "side"])?;
+    git(dir.path(), &["checkout", "-q", "main"])?;
+    git(
+        dir.path(),
+        &["merge", "-q", "--no-ff", "-m", "merge", "side"],
+    )?;
+    let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+    let log = Source::Log {
+        branch: "main".into(),
+        header: None,
+    };
+    let rows = rendered(&session, &mut events, plain_diff(log, "")).await?;
+    let graph: Vec<&str> = rows
+        .iter()
+        .filter_map(|(text, _)| text.split_once("commit ").map(|(graph, _)| graph))
+        .filter(|graph| !graph.ends_with("    "))
+        .collect();
+    assert_eq!(graph, ["◎─╮ ", "│ ○ ", "○─╯ "], "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|(text, _)| text.trim_end() == "│ │     merge")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn wraps_a_branchs_log_whether_or_not_diffs_wrap() -> Result<()> {
     let long = "word ".repeat(50);
     let dir = repo_with_file("one\n", &long)?;

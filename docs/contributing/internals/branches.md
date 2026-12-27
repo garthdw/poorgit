@@ -9,6 +9,12 @@ weight: 70
 
 `v`, or shift and an arrow, selects a range of local branches, or of a remote's branches, as in lazygit. Deleting (`d`), fast-forwarding (`f`), [pushing](upstreams.md#pushing) (`P`) and pulling (`p`) act on all of them; the other branch actions refuse a range.
 
+## A branch's log
+
+The log of the selected branch is git's `--pretty=medium`, with the graph of the commits panel beside it. lazygit v0.69.0 draws that graph too, but with the panel's columns, which leave out the messages. git prints no graph: it lists each commit's parents with it (`--parents`), and `LogGraph` in `poorgit-renderer` takes them out as it reads, and draws the lines from them. It holds a commit back until its `Author:` line, whose colour the commit's lines take. A line that wraps has no graph beside its later rows, as with git's own graph.
+
+The [log of all branches](../../using/branches.md#see-the-log-of-all-branches) shows whatever its command prints, git's graph included.
+
 ## Checking out
 
 Every checkout, from whichever panel, first focuses the local branches tab, closing a remote's branches, a branch's commits or a commit's files there, as lazygit's `CheckoutRef` does. A checkout of a local branch then shows `Checking out` on it, as a push does ([upstreams](upstreams.md)); any other shows it in the footer.

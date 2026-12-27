@@ -12,7 +12,7 @@ use poorgit_git::{
     Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
     ToolDiff,
 };
-use poorgit_renderer::{Render, Update, Values, diff_options, file_order};
+use poorgit_renderer::{LogGraph, Render, Update, Values, diff_options, file_order};
 use tokio::runtime::Handle;
 
 use crate::protocol::{Command, Event, OnEvent};
@@ -25,8 +25,8 @@ pub enum Source {
     Side(DiffSide),
     /// A commit, by its hash.
     Commit(String),
-    /// The log of a branch, as lazygit shows it, under the header of its pull request, if it
-    /// has one, as terminal output.
+    /// The log of a branch, beside a graph like that of the commits, under the header of its pull
+    /// request, if it has one, as terminal output.
     Log {
         branch: String,
         header: Option<String>,
@@ -522,6 +522,7 @@ fn start_render(
         let render = Render::start(
             command,
             prefix.clone(),
+            matches!(request.source, Source::Log { .. }).then(|| LogGraph::new(values.background)),
             renderer,
             values,
             wanted.rows,

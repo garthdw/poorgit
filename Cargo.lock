@@ -3332,6 +3332,7 @@ dependencies = [
  "osc1717e",
  "poorgit-config",
  "poorgit-git",
+ "poorgit-graph",
  "poorgit-platform",
  "poorgit-term",
  "pretty_assertions",

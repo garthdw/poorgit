@@ -54,6 +54,7 @@ fn render(c: &mut Criterion) {
             command.clone(),
             Vec::new(),
             None,
+            None,
             &values,
             usize::MAX,
             move |update| {

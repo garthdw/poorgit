@@ -372,6 +372,35 @@ fn last_cell(pipes: &[Pipe]) -> usize {
     pipes.iter().map(Pipe::right).max().unwrap_or(0)
 }
 
+/// The line of a commit with `pipes`, where `style` gives the style of the lines that start at a
+/// row.
+pub fn render_commit<S: Copy + PartialEq>(
+    pipes: &[Pipe],
+    style: impl Fn(usize) -> S,
+    default: S,
+) -> Vec<Span<S>> {
+    render_pipes(pipes, 0, |row| ("", style(row)), None, default, default)
+}
+
+/// The lines that go on down from a commit with `pipes`, as wide as its own line, for the rest of
+/// what is shown of it.
+pub fn render_below<S: Copy + PartialEq>(
+    pipes: &[Pipe],
+    style: impl Fn(usize) -> S,
+    default: S,
+) -> Vec<Span<S>> {
+    let mut cells = vec![Cell::empty(default); last_cell(pipes) + 1];
+    for pipe in pipes {
+        if pipe.kind != PipeKind::Terminates && !pipe.to_empty_tree {
+            let style = pipe.start_row().map_or(default, &style);
+            let cell = &mut cells[pipe.end_cell()];
+            cell.set_up(style);
+            cell.set_down(style);
+        }
+    }
+    joined(&cells)
+}
+
 /// The text of `cells`, in as few spans as their styles allow.
 fn joined<S: Copy + PartialEq>(cells: &[Cell<S>]) -> Vec<Span<S>> {
     let mut spans: Vec<Span<S>> = Vec::with_capacity(cells.len() * 2);
@@ -924,6 +953,43 @@ mod tests {
         assert!(
             graph.pipes(3).is_empty(),
             "a row past the graph has no lines"
+        );
+    }
+
+    #[test]
+    fn carries_lines_on_below_a_commit() {
+        let commits: [(&str, &[&str]); 5] = [
+            ("1", &["2", "3"]),
+            ("3", &["4"]),
+            ("2", &["4"]),
+            ("4", &["5"]),
+            ("5", &[]),
+        ];
+        let mut layout = Layout::default();
+        let mut lines = Vec::new();
+        for (hash, parents) in commits {
+            let pipes = layout.push(hash, parents.iter().copied());
+            for spans in [
+                render_commit(&pipes, |_| 'd', 'd'),
+                render_below(&pipes, |_| 'd', 'd'),
+            ] {
+                lines.push(spans.into_iter().map(|(text, _)| text).collect::<String>());
+            }
+        }
+        assert_eq!(
+            lines,
+            [
+                "◎─╮ ",
+                "│ │ ",
+                "│ ○ ",
+                "│ │ ",
+                "○ │ ",
+                "│ │ ",
+                "○─╯ ",
+                "│   ",
+                "○ ",
+                "  "
+            ]
         );
     }
 
