@@ -4,12 +4,13 @@ use std::ops::Range;
 
 use anyhow::Result;
 use libghostty_vt::Terminal;
+use libghostty_vt::color::Rgb;
 use libghostty_vt::effect::{OnUnknownSequence, UnknownSequence};
 use libghostty_vt::grid_ref::GridRef;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::screen::{CellWide, keys};
-use libghostty_vt::style::{self, Style};
+use libghostty_vt::style::{self, Style, StyleColor};
 use libghostty_vt::value::MultiSource;
 use osc1717e::Record;
 
@@ -36,6 +37,8 @@ pub struct DiffTerminal {
     wrap: bool,
     /// The style in which the rest of each of the terminal's rows was last erased.
     erased: BTreeMap<usize, Style>,
+    /// The margins of rows, by the first of the terminal's rows each is on.
+    margins: BTreeMap<usize, Margin>,
     /// The end of the output so far, when it may be the start of one of `ERASES`, of a graphics
     /// command, or of a line end.
     held: Vec<u8>,
@@ -89,6 +92,39 @@ pub struct Row {
     pub records: Vec<Record>,
     /// The text on each of the lines a row is wrapped over; empty for one shown on a single line.
     pub lines: Vec<Range<usize>>,
+    /// What each of `lines` but the first is shown after.
+    margin: Margin,
+}
+
+/// What goes in front of the lines a row goes on over when it is wrapped, none of it part of the
+/// row's text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Margin(Vec<(String, Format)>);
+
+impl Margin {
+    /// One of `spans`, each in a colour given as red, green and blue, or in the terminal's own.
+    /// Each character has to take one column.
+    pub fn new(spans: impl IntoIterator<Item = (String, Option<[u8; 3]>)>) -> Self {
+        let format = |color: Option<[u8; 3]>| Format {
+            style: Style {
+                fg_color: color.map_or(StyleColor::None, |[r, g, b]| {
+                    StyleColor::Rgb(Rgb { r, g, b })
+                }),
+                ..Style::default()
+            },
+            ..Format::default()
+        };
+        Self(
+            spans
+                .into_iter()
+                .map(|(text, color)| (text, format(color)))
+                .collect(),
+        )
+    }
+
+    fn columns(&self) -> usize {
+        self.0.iter().map(|(text, _)| text.chars().count()).sum()
+    }
 }
 
 /// Text in a row with one format.
@@ -130,11 +166,27 @@ impl Row {
         self.lines.len().max(1)
     }
 
-    /// The text on one of the row's lines, by format.
+    /// What is shown on one of the row's lines, by format: its margin, if it has one, then its
+    /// text.
     pub fn line(&self, line: usize) -> impl Iterator<Item = (&str, &Format)> {
         let shown = self.lines.get(line).cloned().unwrap_or(0..self.text.len());
-        self.formatted(shown)
-            .map_while(|(text, format)| Some((self.text.get(text)?, format)))
+        let text = self
+            .formatted(shown)
+            .map_while(|(text, format)| Some((self.text.get(text)?, format)));
+        self.margin_of(line)
+            .into_iter()
+            .flat_map(|margin| &margin.0)
+            .map(|(text, format)| (text.as_str(), format))
+            .chain(text)
+    }
+
+    /// How many columns of one of the row's lines are in front of its text.
+    pub fn margin_columns(&self, line: usize) -> usize {
+        self.margin_of(line).map_or(0, Margin::columns)
+    }
+
+    fn margin_of(&self, line: usize) -> Option<&Margin> {
+        (line > 0).then_some(&self.margin)
     }
 
     /// The parts of `range` of the row's text, by format.
@@ -292,6 +344,7 @@ impl DiffTerminal {
             tab_width: tab_width.into(),
             wrap,
             erased: BTreeMap::new(),
+            margins: BTreeMap::new(),
             held: Vec::new(),
             arriving: None,
             images: Vec::new(),
@@ -351,6 +404,13 @@ impl DiffTerminal {
             bytes = &rest[length..];
         }
         self.terminal.vt_write(bytes);
+        Ok(())
+    }
+
+    /// Gives the row being printed `margin`.
+    pub fn set_margin(&mut self, margin: Margin) -> Result<()> {
+        self.follow_cursor()?;
+        self.margins.insert(self.printing.start, margin);
         Ok(())
     }
 
@@ -491,6 +551,7 @@ impl DiffTerminal {
         records.dropped += scrollback - kept;
         records.placed.retain(|record| record.row >= unread);
         self.erased = self.erased.split_off(&unread);
+        self.margins = self.margins.split_off(&unread);
         Ok(())
     }
 
@@ -656,7 +717,16 @@ impl DiffTerminal {
         row.text.shrink_to_fit();
         cells.retain(|cell| cell.start < text_end);
         if self.wrap {
-            row.lines = wrap(&row.text, &cells, self.columns);
+            // One that leaves too little room for the text is left out.
+            let margin = self
+                .margins
+                .get(&rows.start)
+                .filter(|margin| margin.columns() <= self.columns / 2);
+            let room = self.columns - margin.map_or(0, Margin::columns);
+            row.lines = wrap(&row.text, &cells, self.columns, room);
+            if let Some(margin) = margin.filter(|_| !row.lines.is_empty()) {
+                row.margin = margin.clone();
+            }
         }
         let whole = row.runs.partition_point(|run| run.end < text_end);
         row.runs.truncate(whole + usize::from(text_end > 0));
@@ -675,17 +745,18 @@ struct Cell {
     width: usize,
 }
 
-/// Which of `text` is on each line it takes in `columns`, broken as gocui's `lineWrap` breaks it:
-/// at the last space, which is left out, or after the last hyphen, else at the edge. That takes in
-/// a diff's own `-`, or the space before a line of context, which is left on a line by itself when
-/// the rest has no other break in reach.
-fn wrap(text: &str, cells: &[Cell], columns: usize) -> Vec<Range<usize>> {
+/// Which of `text` is on each line it takes in `columns`, or in `room` on each but the first,
+/// broken as gocui's `lineWrap` breaks it: at the last space, which is left out, or after the last
+/// hyphen, else at the edge. That takes in a diff's own `-`, or the space before a line of context,
+/// which is left on a line by itself when the rest has no other break in reach.
+fn wrap(text: &str, cells: &[Cell], columns: usize, room: usize) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
+    let mut columns = columns;
     let mut start = 0;
     let mut taken = 0;
     // Where the last break in reach ends the line and starts the next, and the columns up to it.
     let mut last_break = None;
-    for cell in cells {
+    for (index, cell) in cells.iter().enumerate() {
         let at = cell.start;
         let character = text.as_bytes().get(at);
         let (space, hyphen) = (character == Some(&b' '), character == Some(&b'-'));
@@ -699,15 +770,32 @@ fn wrap(text: &str, cells: &[Cell], columns: usize) -> Vec<Range<usize>> {
         if space {
             lines.push(start..at);
             (start, taken) = (at + 1, 0);
+            columns = room;
         } else if let Some((end, next, columns_to)) = last_break.filter(|_| !hyphen) {
             lines.push(start..end);
             (start, taken) = (next, taken - columns_to);
+            columns = room;
         }
-        // Without a break, or when what it moves down still doesn't fit, as a wide character can
-        // leave it a column too long.
-        if taken > columns && start < at {
-            lines.push(start..at);
-            (start, taken) = (at, cell.width);
+        // Without a break, or when what it moves down still doesn't fit, as where there is less
+        // room than on the line before, or a wide character leaves it a column too long.
+        while taken > columns && start < at {
+            let mut kept = 0;
+            let first = cells.partition_point(|cell| cell.start < start);
+            let cut = cells
+                .iter()
+                .take(index)
+                .skip(first)
+                .find(|cell| {
+                    kept += cell.width;
+                    kept > columns && cell.start > start
+                })
+                .map_or(at, |cell| {
+                    kept -= cell.width;
+                    cell.start
+                });
+            lines.push(start..cut);
+            (start, taken) = (cut, taken - kept);
+            columns = room;
         }
         last_break = None;
     }
@@ -797,7 +885,6 @@ fn hyperlink(grid_ref: &GridRef<'_>) -> Result<Box<str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libghostty_vt::style::StyleColor;
     use pretty_assertions::assert_eq;
 
     fn grid(columns: u16, output: &str) -> Vec<Row> {
@@ -1078,25 +1165,62 @@ mod tests {
         );
     }
 
+    /// What is shown of `output` in a row with `margin`, by line.
+    fn shown_after(margin: &str, columns: u16, output: &str) -> Vec<String> {
+        let mut terminal = DiffTerminal::new(columns, 4, true).expect("terminal");
+        terminal.write(b"above\n").expect("written");
+        terminal
+            .set_margin(Margin::new([(margin.to_owned(), None)]))
+            .expect("set");
+        terminal.write(output.as_bytes()).expect("written");
+        let (_, rows) = terminal.read(true).expect("rows");
+        assert_eq!(rows[1].text, output, "the margin is no part of the text");
+        (0..rows[1].height())
+            .map(|line| rows[1].line(line).map(|(text, _)| text).collect())
+            .collect()
+    }
+
+    #[test]
+    fn goes_on_after_the_rows_margin() {
+        assert_eq!(
+            shown_after("│ ", 12, "│ the quick brown fox"),
+            ["│ the quick", "│ brown fox"]
+        );
+        assert_eq!(
+            shown_after("│ │ ", 10, "a 12345678 b"),
+            ["a 12345678", "│ │ b"],
+            "the first line has all of the columns"
+        );
+        assert_eq!(
+            shown_after("│ │ ", 10, "ab 123456789 b"),
+            ["ab", "│ │ 123456", "│ │ 789 b"],
+            "a word that only fits without the margin"
+        );
+        assert_eq!(
+            shown_after("│ │ │ ", 10, "the quick brown"),
+            ["the quick", "brown"],
+            "it takes more than half of the columns"
+        );
+    }
+
     #[test]
     fn wraps_every_character_into_the_columns() {
         let line = format!("-{} well-{}", "界".repeat(12), "日a".repeat(30));
-        for columns in 1..40 {
-            let row = grid(columns, &line).remove(0);
-            let lines: Vec<String> = (0..row.height())
-                .map(|line| row.line(line).map(|(text, _)| text).collect())
-                .collect();
+        for (columns, margin) in (1..40).flat_map(|columns| [(columns, ""), (columns, "│ ")]) {
+            let lines = shown_after(margin, columns, &line);
             let width = |text: &String| -> usize {
-                text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+                text.chars()
+                    .map(|c| if c.is_ascii() || c == '│' { 1 } else { 2 })
+                    .sum()
             };
             assert!(
-                lines
-                    .iter()
-                    .all(|line| width(line) <= columns.max(2).into()),
+                lines.iter().all(
+                    |line| width(line) <= columns.max(margin.chars().count() as u16 + 2).into()
+                ),
                 "{columns}: {lines:?}"
             );
             assert_eq!(
-                lines.concat().replace(' ', ""),
+                lines.concat().replace([' ', '│'], ""),
                 line.replace(' ', ""),
                 "{columns}"
             );

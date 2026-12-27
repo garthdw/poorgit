@@ -11,7 +11,7 @@ weight: 70
 
 ## A branch's log
 
-The log of the selected branch is git's `--pretty=medium`, with the graph of the commits panel beside it. lazygit v0.69.0 draws that graph too, but with the panel's columns, which leave out the messages. git prints no graph: it lists each commit's parents with it (`--parents`), and `LogGraph` in `poorgit-renderer` takes them out as it reads, and draws the lines from them. It holds a commit back until its `Author:` line, whose colour the commit's lines take. A line that wraps has no graph beside its later rows, as with git's own graph.
+The log of the selected branch is git's `--pretty=medium`, with the graph of the commits panel beside it. lazygit v0.69.0 draws that graph too, but with the panel's columns, which leave out the messages. git prints no graph: it lists each commit's parents with it (`--parents`), and `LogGraph` in `poorgit-renderer` takes them out as it reads, and draws the lines from them. It holds a commit back until its `Author:` line, whose colour the commit's lines take. A line that wraps carries the graph on beside its later rows, as the row's `Margin` in `poorgit-term`, and its text lines up with where it started. It is still one row, so copying and searching take it as a whole. A graph that takes more than half of the pane is left out there.
 
 The [log of all branches](../../using/branches.md#see-the-log-of-all-branches) looks the same, unless `git.allBranchesLogCmds` has commands for it. Then it shows whatever they print, git's graph included.
 

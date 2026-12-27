@@ -2,7 +2,6 @@ mod consumers;
 mod file_order;
 mod log_graph;
 
-use std::borrow::Cow;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -570,12 +569,21 @@ fn read(
         }
         let done = read == 0;
         let output = buffer.get(..read).unwrap_or_default();
-        let output = match &mut log_graph {
-            Some(graph) if done => Cow::Owned(graph.finish()),
-            Some(graph) => Cow::Owned(graph.draw(output)),
-            None => Cow::Borrowed(output),
+        let written = match &mut log_graph {
+            Some(graph) => {
+                let lines = if done {
+                    graph.finish()
+                } else {
+                    graph.draw(output)
+                };
+                lines.into_iter().try_for_each(|line| {
+                    terminal.set_margin(line.margin)?;
+                    terminal.write(&line.output)
+                })
+            }
+            None => terminal.write(output),
         };
-        let (from, rows) = match terminal.write(&output).and_then(|()| terminal.read(done)) {
+        let (from, rows) = match written.and_then(|()| terminal.read(done)) {
             Ok(read) => read,
             Err(error) => {
                 if let Some(update) = pending {

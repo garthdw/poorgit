@@ -3,6 +3,7 @@
 
 use poorgit_config::Background;
 use poorgit_graph::{Layout, Pipe, Span, author_color, render_below, render_commit};
+use poorgit_term::Margin;
 
 /// Red, green and blue, or `None` for the terminal's own colour.
 type Color = Option<[u8; 3]>;
@@ -20,7 +21,15 @@ pub struct LogGraph {
     /// graph takes.
     unattributed: Option<Unattributed>,
     /// What goes in front of the rest of the last commit's lines.
-    below: Vec<u8>,
+    below: Vec<Span<Color>>,
+}
+
+/// A line of the log with the graph in front.
+pub(crate) struct DrawnLine {
+    /// As terminal output.
+    pub output: Vec<u8>,
+    /// What carries the graph on if the line is wrapped, and lines its text up.
+    pub margin: Margin,
 }
 
 struct Unattributed {
@@ -41,7 +50,7 @@ impl LogGraph {
     }
 
     /// `output`, the next of git's, with the graph beside it, as far as it can be drawn yet.
-    pub(crate) fn draw(&mut self, output: &[u8]) -> Vec<u8> {
+    pub(crate) fn draw(&mut self, output: &[u8]) -> Vec<DrawnLine> {
         let mut drawn = Vec::new();
         for piece in output.split_inclusive(|&byte| byte == b'\n') {
             self.partial.extend(piece);
@@ -54,7 +63,7 @@ impl LogGraph {
     }
 
     /// What is left to draw once git has printed everything.
-    pub(crate) fn finish(&mut self) -> Vec<u8> {
+    pub(crate) fn finish(&mut self) -> Vec<DrawnLine> {
         let mut drawn = Vec::new();
         let last = std::mem::take(&mut self.partial);
         if !last.is_empty() {
@@ -64,7 +73,7 @@ impl LogGraph {
         drawn
     }
 
-    fn draw_line(&mut self, line: Vec<u8>, drawn: &mut Vec<u8>) {
+    fn draw_line(&mut self, line: Vec<u8>, drawn: &mut Vec<DrawnLine>) {
         if let Some(commit) = CommitLine::parse(&line) {
             self.draw_commit(None, drawn);
             let pipes = self.layout.push(commit.hash, commit.parents);
@@ -79,35 +88,45 @@ impl LogGraph {
                 self.draw_commit(color, drawn);
             }
         } else {
-            drawn.extend(&self.below);
-            drawn.extend(line);
+            drawn.push(DrawnLine::new(&self.below, &line, &self.below));
         }
     }
 
     /// Draws the lines held back, if any, of a commit whose author has `color`.
-    fn draw_commit(&mut self, color: Color, drawn: &mut Vec<u8>) {
+    fn draw_commit(&mut self, color: Color, drawn: &mut Vec<DrawnLine>) {
         let Some(Unattributed { pipes, lines }) = self.unattributed.take() else {
             return;
         };
         self.colors.push(color);
         let color_of = |row: usize| self.colors.get(row).copied().flatten();
-        self.below = escaped(render_below(&pipes, color_of, None));
-        let mut graph = &escaped(render_commit(&pipes, color_of, None));
+        self.below = render_below(&pipes, color_of, None);
+        let mut graph = &render_commit(&pipes, color_of, None);
         for line in lines {
-            drawn.extend(graph);
-            drawn.extend(line);
+            drawn.push(DrawnLine::new(graph, &line, &self.below));
             graph = &self.below;
         }
     }
 }
 
+impl DrawnLine {
+    /// `line` after `graph`, which goes on as `below`.
+    fn new(graph: &[Span<Color>], line: &[u8], below: &[Span<Color>]) -> Self {
+        let indent = line.iter().take_while(|&&byte| byte == b' ').count();
+        let indent = (" ".repeat(indent), None);
+        Self {
+            output: [&escaped(graph), line].concat(),
+            margin: Margin::new(below.iter().cloned().chain([indent])),
+        }
+    }
+}
+
 /// `spans` as terminal output.
-fn escaped(spans: Vec<Span<Color>>) -> Vec<u8> {
+fn escaped(spans: &[Span<Color>]) -> Vec<u8> {
     let text: String = spans
-        .into_iter()
+        .iter()
         .map(|(text, color)| match color {
             Some([red, green, blue]) => format!("\x1b[38;2;{red};{green};{blue}m{text}\x1b[m"),
-            None => text,
+            None => text.clone(),
         })
         .collect();
     text.into_bytes()
@@ -190,13 +209,14 @@ mod tests {
     /// `log` with its graph, given `size` bytes at a time.
     fn drawn(log: &str, size: usize) -> String {
         let mut graph = LogGraph::new(Background::Dark);
-        let mut drawn: Vec<u8> = log
+        let mut drawn: Vec<DrawnLine> = log
             .as_bytes()
             .chunks(size)
             .flat_map(|output| graph.draw(output))
             .collect();
         drawn.extend(graph.finish());
-        String::from_utf8_lossy(&drawn).into_owned()
+        let output: Vec<u8> = drawn.into_iter().flat_map(|line| line.output).collect();
+        String::from_utf8_lossy(&output).into_owned()
     }
 
     fn without_colors(text: &str) -> String {
@@ -239,6 +259,34 @@ mod tests {
         for size in [1, 7, 64] {
             assert_eq!(drawn(LOG, size), whole, "{size} bytes at a time");
         }
+    }
+
+    #[test]
+    fn carries_the_graph_on_beside_a_line_that_wraps() -> anyhow::Result<()> {
+        let mut graph = LogGraph::new(Background::Dark);
+        let mut terminal = poorgit_term::DiffTerminal::new(24, 4, true)?;
+        let log = LOG.replace("Merge it", "- Merge the branch of the parser");
+        for line in graph.draw(log.as_bytes()) {
+            terminal.set_margin(line.margin)?;
+            terminal.write(&line.output)?;
+        }
+        let (_, rows) = terminal.read(false)?;
+        let shown = |row: usize| -> Vec<String> {
+            (0..rows[row].height())
+                .map(|line| rows[row].line(line).map(|(text, _)| text).collect())
+                .collect()
+        };
+        assert_eq!(
+            shown(4),
+            [
+                "│ │     - Merge the",
+                "│ │     branch of the",
+                "│ │     parser"
+            ]
+        );
+        assert_eq!(rows[4].text, "│ │     - Merge the branch of the parser");
+        assert_eq!(shown(2), ["│ │ Author: Ann", "│ │ <ann@example.com>"]);
+        Ok(())
     }
 
     #[test]

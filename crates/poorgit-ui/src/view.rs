@@ -918,6 +918,12 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
                         ..found.end.min(shown.end) - shown.start;
                     (found, *is_current)
                 });
+            let margin = u16::try_from(row.margin_columns(line)).unwrap_or(u16::MAX);
+            let area = Rect {
+                x: area.x.saturating_add(margin),
+                width: area.width.saturating_sub(margin),
+                ..area
+            };
             highlight_matches(frame, app.theme.palette, area, pane.left, text, marks);
         }
     }
