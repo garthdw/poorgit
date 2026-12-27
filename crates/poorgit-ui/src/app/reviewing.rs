@@ -189,21 +189,14 @@ impl App {
     /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
     /// marks them as not. That shows at once, and is taken back if it can't be sent.
     pub(super) fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let Some((files, review)) = self.reviews.files_in_review() else {
-            return vec![];
-        };
-        let nodes = files.tree.nodes(files.list.selected_range());
-        let selected: Vec<_> = nodes.into_iter().flat_map(Node::files).collect();
-        let (mark, is_viewed) = match review.toggle_viewed(selected) {
-            Ok(marked) => marked,
-            Err(refused) => return self.refuse(refused),
-        };
-        self.statuses.start(SAVING_VIEWED);
-        let mut effects = vec![Effect::Core(mark)];
-        if is_viewed {
-            effects.extend(self.select_next_unviewed());
-        }
-        effects
+        let height = self.panel_height(self.focused);
+        self.toggle_viewed_of(
+            |files| {
+                let nodes = files.tree.nodes(files.list.selected_range());
+                nodes.into_iter().flat_map(Node::files).collect()
+            },
+            |files, review| files.select_next_unviewed(review, height),
+        )
     }
 
     /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
@@ -227,15 +220,30 @@ impl App {
                 Some(path.to_owned())
             })
             .unwrap_or_else(|| shown.diff.request.path.to_string());
+        self.toggle_viewed_of(
+            |files| {
+                let files = files.tree.files().iter();
+                files.filter(|file| file.path == path).collect()
+            },
+            |files, review| files.select_unviewed_after(review, &path, height),
+        )
+    }
+
+    /// Marks the files that `pick` gives as viewed, and shows the one that `select_next` selects,
+    /// or marks them as not.
+    fn toggle_viewed_of(
+        &mut self,
+        pick: impl FnOnce(&reviews::Files) -> Vec<&File>,
+        select_next: impl FnOnce(&mut reviews::Files, &Review) -> Result<(), &'static str>,
+    ) -> Vec<Effect> {
         let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
-        let read = files.tree.files().iter().filter(|file| file.path == path);
-        let (mark, is_viewed) = match review.toggle_viewed(read.collect()) {
+        let (mark, is_viewed) = match review.toggle_viewed(pick(files)) {
             Ok(marked) => marked,
             Err(refused) => return self.refuse(refused),
         };
-        let next = is_viewed.then(|| files.select_unviewed_after(review, &path, height));
+        let next = is_viewed.then(|| select_next(files, review));
         self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
