@@ -16,6 +16,8 @@ use poorgit_hosting::pull_request::{
     DiffLine, Place, ReviewChange, ReviewRequest, Reviewable, Thread, Threads, Verdict, ViewedState,
 };
 
+#[cfg(feature = "agents")]
+use crate::DiffSelection;
 use crate::reviews::{Commits, place_of, rows_of};
 use crate::{Command, DiffRange, ShownDiff, Source};
 
@@ -616,6 +618,19 @@ impl Review {
     /// Whether `source` is the diff of this pull request, or of some of its files.
     pub fn is_diff(&self, source: &Source) -> bool {
         matches!(source, Source::CommitRange { last, .. } if *last == self.pull_request.head)
+    }
+
+    /// What a comment for an agent on `lines` of `source` is on, if that is the diff of this pull
+    /// request.
+    #[cfg(feature = "agents")]
+    pub fn comment_on(&self, source: &Source, lines: Vec<FileLines>) -> Option<DiffSelection> {
+        let (base, last) = source.range().filter(|_| self.is_diff(source))?;
+        Some(DiffSelection::Range {
+            name: Some(self.name()),
+            base,
+            last,
+            files: lines,
+        })
     }
 
     /// The lines of `shown` that thread `id` is on, and its comments for an agent to address, after

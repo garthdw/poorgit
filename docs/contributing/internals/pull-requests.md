@@ -95,6 +95,8 @@ There is no choice of the changes since each file was viewed. GitHub says that a
 
 `main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.
 
+`main.sendToAgent` (`<ctrl+t>`) in the box gives a comment or reply to a coding agent instead, so `main.comment` stays the one key to start with. The box then waits in `App::unsent` until an agent has the comment. `TextBox::for_agent` holds the text that the agent gets, which for a reply quotes the thread too, and tells that box from one typed since.
+
 `reviews::place_of` maps the rows to the lines that GitHub takes a comment on, `RIGHT` for the new file's and `LEFT` for the old one's:
 
 - **Lines** are the first and last one selected, which may be on different sides, as from a deleted line to an added one.

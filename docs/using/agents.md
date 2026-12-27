@@ -16,7 +16,7 @@ When you see something odd in a diff, you can tell the coding agent that wrote i
 3. Press `<cmd+enter>` or `<ctrl+s>`.
 4. Pick an agent.
 
-The agent gets your comment, the files and line numbers, and the selected part of the diff. You can comment on changes in your working tree, and on the diff of a commit. In the diff of a pull request, `t` [comments in your review](pull-requests.md#comment-on-it) instead.
+The agent gets your comment, the files and line numbers, and the selected part of the diff. You can comment on changes in your working tree, and on the diff of a commit. In the diff of a pull request, `t` writes a comment for your review, which you can [send to an agent](pull-requests.md#send-a-comment-to-an-agent) instead.
 
 poorgit keeps what you typed until an agent has it. If you close the box or the menu, press `t` to carry on.
 

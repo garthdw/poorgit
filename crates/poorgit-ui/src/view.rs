@@ -2963,6 +2963,8 @@ mod tests {
             input: TextInput::new("Since", true),
             then: Written::Reply(reader),
             failed: None,
+            offers_agent: true,
+            for_agent: None,
         }));
         for (height, above) in [(40, 9), (18, 5), (14, 0)] {
             app.update(Message::Resize { width: 120, height });
@@ -4208,6 +4210,8 @@ mod tests {
                 input: TextInput::new("", true),
                 then,
                 failed: None,
+                offers_agent: false,
+                for_agent: None,
             }));
             let shown = screen(&app);
             let hint = format!("<ctrl+s> {does}─");

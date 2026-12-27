@@ -597,6 +597,8 @@ pub struct MainKeys {
     pub show_consumers: Keybinding,
     /// Comments on the selected lines: to a coding agent, or in the review of a pull request.
     pub comment: Keybinding,
+    /// Gives a comment written for a review to a coding agent instead.
+    pub send_to_agent: Keybinding,
     /// Keeps both sides of the selected conflict.
     pub pick_both_hunks: Keybinding,
 }
@@ -613,6 +615,7 @@ impl Default for MainKeys {
             stage_change_unit: keys(&["u"]),
             show_consumers: keys(&["i"]),
             comment: keys(&["t"]),
+            send_to_agent: keys(&["<ctrl+t>"]),
             pick_both_hunks: keys(&["b"]),
         }
     }
