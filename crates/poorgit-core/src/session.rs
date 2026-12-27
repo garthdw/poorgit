@@ -6,8 +6,6 @@ pub(crate) mod queue;
 mod viewed_marks;
 pub(crate) mod workflow;
 
-#[cfg(any(feature = "pull-requests", feature = "reviews"))]
-use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +21,6 @@ use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Commands, Credential, GitCommand, Head, Operation, OperationStep, Repo, Stopper,
 };
-#[cfg(any(feature = "pull-requests", feature = "reviews"))]
-use poorgit_hosting::forge::Forges;
 use poorgit_renderer::speaks_osc1717;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -37,8 +33,6 @@ use crate::background_fetch::{BackgroundFetch, FetchTimes};
 use crate::bisect;
 use crate::branches::{self, Checkout};
 use crate::commits::{self, CommitOp};
-#[cfg(any(feature = "pull-requests", feature = "reviews"))]
-use crate::integrations::set_base_remote;
 use crate::protocol::{Change, Command, Event, OnEvent};
 #[cfg(feature = "pull-requests")]
 use crate::pull_requests;
@@ -76,11 +70,6 @@ struct Shared {
     /// Behind an `Arc` for the many reads, which `SetDiffSettings`'s rare writes copy on.
     git: Mutex<Arc<config::Git>>,
     capabilities: Capabilities,
-    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    forges: Forges,
-    /// The hosting service of each domain that its name doesn't tell.
-    #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-    services: BTreeMap<String, String>,
     #[cfg(feature = "pull-requests")]
     pull_requests: pull_requests::Follower,
     #[cfg(feature = "agents")]
@@ -175,18 +164,13 @@ impl Session {
         let reviews = (capabilities.reviews)
             .then(|| Reviews::new(forges.clone(), services.clone(), review_cache));
         #[cfg(feature = "pull-requests")]
-        let pull_requests =
-            pull_requests::Follower::new(forges.clone(), services.clone(), pull_request_cache);
+        let pull_requests = pull_requests::Follower::new(forges, services, pull_request_cache);
         let shared = Arc::new(Shared {
             head_repo,
             repo: Mutex::new(repo),
             commands,
             git: Mutex::new(Arc::new(git)),
             capabilities,
-            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            forges,
-            #[cfg(any(feature = "pull-requests", feature = "reviews"))]
-            services,
             #[cfg(feature = "pull-requests")]
             pull_requests,
             #[cfg(feature = "agents")]
@@ -1121,10 +1105,8 @@ impl Shared {
             #[cfg(any(feature = "pull-requests", feature = "reviews"))]
             Change::SetBaseRemote(remote) => {
                 let repo = &mut lock(&self.repo);
-                let result = set_base_remote(repo, &self.forges, &self.services, &remote)
-                    .map_err(error_text);
-                self.wants_pull_requests();
-                Event::BaseRemoteSet(result)
+                let result = self.pull_requests.set_base_remote(repo, &remote);
+                Event::BaseRemoteSet(result.map_err(error_text))
             }
             Change::Commit(op) => {
                 let result = self.commit(&lock(&self.repo), &op);
