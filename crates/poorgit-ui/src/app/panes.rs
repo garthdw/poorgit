@@ -3950,6 +3950,45 @@ diff --git a/file1 b/file1
         assert_eq!(renders(&effects).len(), 1);
     }
 
+    /// How many rows the render that `effects` start is to read.
+    fn rows_wanted(effects: &[Effect]) -> usize {
+        let wanted = effects.iter().find_map(|effect| match effect {
+            Effect::Render { rows_wanted, .. } => Some(*rows_wanted),
+            _ => None,
+        });
+        wanted.expect("a render")
+    }
+
+    #[test]
+    fn reads_uncommitted_changes_ahead_unless_each_refresh_renders_them() {
+        for (stamp, reads_ahead) in [(Some(1), true), (None, false)] {
+            let changed = File {
+                stamp,
+                ..file(b" M", "file1")
+            };
+            let (mut app, effects) = app_with(vec![changed]);
+            let request = render_request(&effects);
+            let height = 2 * app.page(PaneId::Main);
+            let effects = read(&mut app, &request, &rows(height, "a"), 0, height);
+            let asked = matches!(effects[..], [Effect::ReadRender { rows, .. }] if rows > height);
+            assert_eq!(asked, reads_ahead, "{effects:?}");
+        }
+    }
+
+    #[test]
+    fn reads_a_changed_diff_as_far_as_it_was_read_up_to_a_limit() {
+        let (mut app, mut effects) = app_with(vec![stamped(b" M", 1)]);
+        for (stamp, height, wanted) in [(2, 5_000, 5_000), (3, 50_000, 10_000)] {
+            let request = render_request(&effects);
+            read(&mut app, &request, &rows(height, "a"), 0, height);
+            effects = snapshot(&mut app, vec![stamped(b" M", stamp)]);
+            assert_eq!(rows_wanted(&effects), wanted);
+        }
+        let request = render_request(&effects);
+        read(&mut app, &request, &rows(9_999, "a"), 0, 9_999);
+        assert_eq!(app.main.pending_request(), Some(&request), "not shown yet");
+    }
+
     #[test]
     fn shows_what_a_change_adds_at_the_top_to_whoever_is_there() {
         let (mut app, effects) = app_with(vec![stamped(b" M", 1)]);

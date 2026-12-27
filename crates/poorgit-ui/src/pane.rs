@@ -23,6 +23,10 @@ use crate::search::{Match, Search};
 /// generated files doesn't take hundreds of megabytes.
 const READ_AHEAD: usize = 100_000;
 
+/// How many rows of the screen are read again of a diff whose files have changed before it takes the
+/// place of the one shown, at most, so that an edit shows without a noticeable wait.
+const READ_AGAIN: usize = 10_000;
+
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
 pub struct Rendering {
@@ -175,6 +179,9 @@ struct Pending {
     rendering: Rendering,
     /// Whether it is shown from the top without the selection, though it is of the same content.
     starts_over: bool,
+    /// How many rows of the screen to read before it is shown, wherever the view is, for the
+    /// scrollbar not to jump.
+    shown_from: usize,
     /// What to render next if the files may have changed since it started. It is shown all the same
     /// first: starting over each time would never show files that keep changing.
     next: Option<DiffRequest>,
@@ -278,6 +285,14 @@ impl DiffPane {
     }
 
     fn start(&mut self, request: DiffRequest, rows_wanted: usize) -> Vec<Effect> {
+        // Another layout can take long, and one with no version renders on each refresh, so both show
+        // as soon as they can.
+        let shown_from = (self.shown.as_ref())
+            .filter(|shown| {
+                request.version.is_some() && shown.diff.request.same_but_version(&request)
+            })
+            .map_or(0, |shown| shown.height().min(READ_AGAIN));
+        let rows_wanted = rows_wanted.max(shown_from);
         self.pending = Some(Pending {
             rendering: Rendering {
                 diff: ShownDiff::new(request.clone(), None),
@@ -289,6 +304,7 @@ impl DiffPane {
                 has_entities: OnceCell::new(),
             },
             starts_over: false,
+            shown_from,
             next: None,
         });
         vec![Effect::Render {
@@ -579,15 +595,15 @@ impl DiffPane {
 
     /// Reads further into the rendering as the view, `page` rows tall, nears the end of what is
     /// read, for the rest of the selected block, or so that the scrollbar shows how long the diff
-    /// of commits is. The rest is read in batches, for `take_in_rest` to look at each.
+    /// is. The rest is read in batches, for `take_in_rest` to look at each.
     pub fn read_more(&mut self, page: usize) -> Vec<Effect> {
         let Some(shown) = (self.shown.as_ref()).filter(|shown| !shown.done) else {
             return vec![];
         };
         let height = shown.height();
-        // The diff of the working tree is rendered again on each refresh, which would have the
-        // scrollbar start over.
-        let reads_ahead = shown.diff.request.source.is_of_commits() && height < READ_AHEAD;
+        // One that isn't settled is rendered again on each refresh, which would have the scrollbar
+        // start over.
+        let reads_ahead = shown.diff.request.is_settled() && height < READ_AHEAD;
         if let Some(pending) = self.pending_request() {
             // What is shown is read no further once another render has taken its place.
             let runs_out =
@@ -818,6 +834,9 @@ impl Pending {
             };
         }
         let height = rendering.height();
+        if height < self.shown_from {
+            return Progress::Wait;
+        }
         let found = match shown {
             None => (row < rendering.diff.rows().len()).then_some((offset, offset, None)),
             // Looked for only as each batch asked for arrives, so that a long diff isn't searched

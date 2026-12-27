@@ -128,6 +128,10 @@ final class PoorgitModel {
     /// doesn't fill the memory or keep the app busy: each update goes through all the rows read.
     private static let readAheadRows = 100_000
 
+    /// How many rows are read again of a diff whose files have changed before it takes the place of
+    /// the one shown, at most, so that an edit shows without a noticeable wait.
+    private static let readAgainRows = 10_000
+
     /// The only slot of the bridge's diffs, as one is shown at a time.
     private static let diffSlot: UInt32 = 0
 
@@ -412,11 +416,9 @@ final class PoorgitModel {
         sendReadDiff()
     }
 
-    /// Reads on through the diff of commits, so that the scroll bar shows how long it is. The
-    /// uncommitted changes are drawn again with each refresh, which would have it start over.
+    /// Reads on through the diff, so that the scroll bar shows how long it is.
     private func readAhead() {
-        guard !diffDone, !diffLoading, selection?.isUncommitted == false,
-              diffRows.count < Self.readAheadRows else { return }
+        guard !diffDone, !diffLoading, diffRows.count < Self.readAheadRows else { return }
         diffRowsWanted = diffRows.count * 2
         sendReadDiff()
     }
@@ -469,6 +471,8 @@ final class PoorgitModel {
     private func redrawDiff() {
         guard diffCommand != nil, !holdsDiff else { return }
         redrawnRows = []
+        let onScreen = isDiffAtTop ? 0 : (rowFrames.middleRow ?? 0)
+        diffRowsWanted = max(min(diffRowsWanted, Self.readAgainRows), onScreen + Int(Self.diffPageRows) * 4)
         requestDiff()
     }
 
@@ -562,7 +566,10 @@ final class PoorgitModel {
         if isRendering, update.done || rows.count >= diffRowsWanted {
             finishRendering()
         }
-        readAhead()
+        // Each refresh has another drawn again, which would have the scroll bar start over.
+        if update.isSettled {
+            readAhead()
+        }
     }
 
     func place(ofRow row: Int) -> FfiRowPlace? {

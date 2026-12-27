@@ -23,9 +23,9 @@ A pane that grows, as the staged pane's fit or the focus changes, reads on to it
 
 ## Reading ahead
 
-A render stops once it has the rows asked for, and `DiffPane::read_more` asks for more as the view nears the last of them. The scrollbar goes by the rows read, so its thumb would shrink with each batch. The diff of commits, which is what a review shows, is therefore read on in the background, twice as far each time, up to `READ_AHEAD` rows. Past that it is read as the view nears the end, as a generated file can take hundreds of megabytes.
+A render stops once it has the rows asked for, and `DiffPane::read_more` asks for more as the view nears the last of them. The scrollbar goes by the rows read, so its thumb would shrink with each batch. A diff is therefore read on in the background, twice as far each time, up to `READ_AHEAD` rows. Past that it is read as the view nears the end, as a generated file can take hundreds of megabytes.
 
-The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
+A diff of the working tree that [changed](#refreshes) is read as far as the one it replaces before it shows, so that the thumb doesn't jump. That is up to `READ_AGAIN` rows, for an edit to a longer diff to show without a noticeable wait. The rest is then read on in the background. One that renders again on each refresh isn't read ahead, as the thumb would start over every few seconds.
 
 ## Refreshes
 
@@ -43,7 +43,7 @@ A diff that renders again keeps the line looked at on its screen row, and the se
 
 A refresh that comes while a diff renders doesn't start it over, or a slow renderer would never show files that keep changing. What it renders is shown, and then what changed meanwhile is rendered (`Pending::next`).
 
-The desktop app does the same up to as many rows (`PoorgitModel.readAheadRows`).
+The desktop app does the same up to as many rows (`PoorgitModel.readAheadRows` and `readAgainRows`).
 
 A renderer's output comes a line or so at a time, and both apps go through every row read so far with each update. The render therefore gathers what it reads into an update every `UPDATE_INTERVAL`. It doesn't wait that long once it has the rows asked for or the renderer has finished, so that the first screen shows at once.
 

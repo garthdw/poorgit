@@ -339,6 +339,14 @@ struct PoorgitModelTests {
         #expect(model.rowToKeep == nil, "what is added at the top shows")
     }
 
+    @Test func uncommittedChangesAreReadWithoutScrolling() async throws {
+        let lines = (1...3000).map { "line \($0)\n" }.joined()
+        let model = try await opened(repository(files: ["a": lines]))
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        try await wait { model.isDrawn && model.text.contains("line 3000") }
+    }
+
     @Test func aLongDiffIsRedrawnAsFarAsItWasRead() async throws {
         let lines = String(repeating: "line\n", count: 1000)
         let folder = try repository(files: ["a": lines])

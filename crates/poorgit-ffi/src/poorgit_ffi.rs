@@ -491,6 +491,7 @@ pub struct FfiDiffUpdate {
     pub from: u32,
     pub rows: Vec<FfiDiffRow>,
     pub done: bool,
+    pub is_settled: bool,
     pub threads: Vec<FfiThreadRows>,
 }
 
