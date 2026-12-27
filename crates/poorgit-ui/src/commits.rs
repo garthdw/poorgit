@@ -10,7 +10,7 @@ use crate::theme::{Palette, Theme};
 use poorgit_config::Background;
 use poorgit_core::{GraphedCommits, todo_count};
 use poorgit_git::{Bisect, BisectMark, Commit, CommitStatus, TodoCommand};
-use poorgit_graph::{Graph, author_color};
+use poorgit_graph::{Graph, Symbols, author_color};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -85,6 +85,7 @@ pub struct LineOptions<'a> {
     /// The bisect under way, whose marks to show.
     pub bisect: Option<&'a Bisect>,
     pub shows_graph: bool,
+    pub graph_symbols: Symbols,
 }
 
 /// Each commit's line: an arrow for the side it is on if its branches diverged, its abbreviated
@@ -111,6 +112,7 @@ pub fn lines<'a>(
         icons,
         bisect,
         shows_graph,
+        graph_symbols,
     } = *options;
     let author_styles = RefCell::new(HashMap::new());
     let author_style = |commit: &'a Commit| -> Style {
@@ -139,6 +141,7 @@ pub fn lines<'a>(
             selected,
             theme.default_text,
             highlight,
+            graph_symbols,
         )
     });
     let graph = std::iter::repeat_with(Vec::new)
@@ -418,6 +421,7 @@ mod tests {
             icons: None,
             bisect: None,
             shows_graph: true,
+            graph_symbols: Symbols::BoxDrawing,
         }
     }
 

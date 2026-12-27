@@ -1,14 +1,16 @@
 //! The commit graph beside each commit of the commits panel, as lazygit's
-//! `pkg/gui/presentation/graph` draws it with box drawing characters: each commit's line in its
-//! own style, and the selected commit's lines highlighted over the others.
+//! `pkg/gui/presentation/graph` draws it: each commit's line in its own style, and the selected
+//! commit's lines highlighted over the others.
+
+mod symbols;
 
 use std::ops::Range;
 
 use md5::{Digest as _, Md5};
 use poorgit_config::Background;
 
-const COMMIT_SYMBOL: &str = "○";
-const MERGE_SYMBOL: &str = "◎";
+pub use symbols::Symbols;
+use symbols::{CellType, Course, Lines};
 
 /// A run of text in one style.
 pub type Span<S> = (String, S);
@@ -163,13 +165,16 @@ impl Graph {
         selected: Option<&str>,
         default: S,
         highlight: S,
+        symbols: Symbols,
     ) -> Vec<Vec<Span<S>>> {
         self.rows
             .iter()
             .enumerate()
             .take(rows.end)
             .skip(rows.start)
-            .map(|(row, pipes)| render_pipes(pipes, row, &commit, selected, default, highlight))
+            .map(|(row, pipes)| {
+                render_pipes(pipes, row, &commit, selected, default, highlight, symbols)
+            })
             .collect()
     }
 }
@@ -270,19 +275,9 @@ fn next_pipes<Hash: Clone + PartialEq>(
     pipes
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CellType {
-    Connection,
-    Commit,
-    Merge,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Cell<S> {
-    up: bool,
-    down: bool,
-    left: bool,
-    right: bool,
+    lines: Lines,
     cell_type: CellType,
     style: S,
     right_style: Option<S>,
@@ -292,56 +287,47 @@ impl<S: Copy> Cell<S> {
     /// One without lines.
     fn empty(style: S) -> Self {
         Self {
-            up: false,
-            down: false,
-            left: false,
-            right: false,
+            lines: Lines::default(),
             cell_type: CellType::Connection,
             style,
             right_style: None,
         }
     }
 
-    fn set_up(&mut self, style: S) {
-        self.up = true;
+    fn set_up(&mut self, course: Course, style: S) {
+        self.lines.up = Some(course);
         self.style = style;
     }
 
-    fn set_down(&mut self, style: S) {
-        self.down = true;
+    fn set_down(&mut self, course: Course, style: S) {
+        self.lines.down = Some(course);
         self.style = style;
     }
 
     fn set_left(&mut self, style: S) {
-        self.left = true;
+        self.lines.left = true;
         // A vertical line's style wins over a horizontal one's.
-        if !self.up && !self.down {
+        if self.lines.up.is_none() && self.lines.down.is_none() {
             self.style = style;
         }
     }
 
     fn set_right(&mut self, style: S, override_style: bool) {
-        self.right = true;
+        self.lines.right = true;
         if self.right_style.is_none() || override_style {
             self.right_style = Some(style);
         }
     }
 
-    fn reset(&mut self) {
-        self.up = false;
-        self.down = false;
-        self.left = false;
-        self.right = false;
+    fn set_across(&mut self, style: S, override_right: bool) {
+        self.lines.across = true;
+        self.set_left(style);
+        self.set_right(style, override_right);
     }
 
     /// The cell's two characters, each with its style.
-    fn spans(&self) -> [Span<S>; 2] {
-        let (first, second) = box_drawing_chars(self.up, self.down, self.left, self.right);
-        let first = match self.cell_type {
-            CellType::Commit => COMMIT_SYMBOL,
-            CellType::Merge => MERGE_SYMBOL,
-            CellType::Connection => first,
-        };
+    fn spans(&self, symbols: Symbols) -> [Span<S>; 2] {
+        let (first, second) = symbols.characters(self.cell_type, self.lines);
         [
             (first.to_owned(), self.style),
             (second.to_owned(), self.right_style.unwrap_or(self.style)),
@@ -378,8 +364,10 @@ pub fn render_commit<S: Copy + PartialEq>(
     pipes: &[Pipe],
     style: impl Fn(usize) -> S,
     default: S,
+    symbols: Symbols,
 ) -> Vec<Span<S>> {
-    render_pipes(pipes, 0, |row| ("", style(row)), None, default, default)
+    let commit = |row| ("", style(row));
+    render_pipes(pipes, 0, commit, None, default, default, symbols)
 }
 
 /// The lines that go on down from a commit with `pipes`, as wide as its own line, for the rest of
@@ -388,23 +376,24 @@ pub fn render_below<S: Copy + PartialEq>(
     pipes: &[Pipe],
     style: impl Fn(usize) -> S,
     default: S,
+    symbols: Symbols,
 ) -> Vec<Span<S>> {
     let mut cells = vec![Cell::empty(default); last_cell(pipes) + 1];
     for pipe in pipes {
         if pipe.kind != PipeKind::Terminates && !pipe.to_empty_tree {
             let style = pipe.start_row().map_or(default, &style);
             let cell = &mut cells[pipe.end_cell()];
-            cell.set_up(style);
-            cell.set_down(style);
+            cell.set_up(Course::Straight, style);
+            cell.set_down(Course::Straight, style);
         }
     }
-    joined(&cells)
+    joined(&cells, symbols)
 }
 
 /// The text of `cells`, in as few spans as their styles allow.
-fn joined<S: Copy + PartialEq>(cells: &[Cell<S>]) -> Vec<Span<S>> {
+fn joined<S: Copy + PartialEq>(cells: &[Cell<S>], symbols: Symbols) -> Vec<Span<S>> {
     let mut spans: Vec<Span<S>> = Vec::with_capacity(cells.len() * 2);
-    for span in cells.iter().flat_map(Cell::spans) {
+    for span in cells.iter().flat_map(|cell| cell.spans(symbols)) {
         match spans.last_mut() {
             Some((text, style)) if *style == span.1 => text.push_str(&span.0),
             _ => spans.push(span),
@@ -420,6 +409,7 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     selected: Option<&str>,
     default: S,
     highlight: S,
+    symbols: Symbols,
 ) -> Vec<Span<S>> {
     let (commit_pos, is_merge) = commit_cell(pipes);
     let max_pos = last_cell(pipes);
@@ -429,17 +419,18 @@ fn render_pipes<'a, S: Copy + PartialEq>(
         let (left, right) = (pipe.left(), pipe.right());
         if left != right {
             for cell in &mut cells[left + 1..right] {
-                cell.set_left(style);
-                cell.set_right(style, override_right);
+                cell.set_across(style, override_right);
             }
             cells[left].set_right(style, override_right);
             cells[right].set_left(style);
         }
         if matches!(pipe.kind, PipeKind::Starts | PipeKind::Continues) {
-            cells[pipe.end_cell()].set_down(style);
+            let course = Course::towards(pipe.end_cell(), pipe.start_cell());
+            cells[pipe.end_cell()].set_down(course, style);
         }
         if matches!(pipe.kind, PipeKind::Terminates | PipeKind::Continues) {
-            cells[pipe.start_cell()].set_up(style);
+            let course = Course::towards(pipe.start_cell(), pipe.end_cell());
+            cells[pipe.start_cell()].set_up(course, style);
         }
     };
 
@@ -468,7 +459,11 @@ fn render_pipes<'a, S: Copy + PartialEq>(
             && pipe.start_cell() == commit_pos
             && pipe.end_cell() == commit_pos
         {
-            // Left undrawn, so that the commit symbol keeps the commit's own style.
+            // Only the line is kept, so that the commit symbol has the commit's own style. The pipe
+            // into the first commit has no line.
+            if pipe.from.is_some() {
+                cells[commit_pos].lines.up = Some(Course::Straight);
+            }
             continue;
         }
         render_pipe(&mut cells, pipe, style(pipe), false);
@@ -476,13 +471,14 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     // Box drawing characters can't show every combination of lines in a cell, so the cells the
     // selected commit's lines run through sideways show only those lines. A line that only runs
     // down goes with any other, and the commit's symbol takes the place of the lines in its cell.
+    // Branch drawing symbols show every combination.
     let selected_pipes: Vec<&Pipe> = pipes.iter().filter(|pipe| is_selected(pipe)).collect();
     for pipe in selected_pipes
         .iter()
-        .filter(|pipe| pipe.left() != pipe.right())
+        .filter(|pipe| symbols == Symbols::BoxDrawing && pipe.left() != pipe.right())
     {
         for index in (pipe.left()..=pipe.right()).filter(|&index| index != commit_pos) {
-            cells[index].reset();
+            cells[index].lines = Lines::default();
         }
     }
     for pipe in &selected_pipes {
@@ -494,7 +490,21 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     // A root commit's pipe to the empty tree gives its symbol the commit's style, but no line.
     for pipe in pipes {
         if pipe.kind == PipeKind::Starts && pipe.to_empty_tree {
-            cells[pipe.end_cell()].down = false;
+            cells[pipe.end_cell()].lines.down = None;
+        }
+    }
+    // So that a selected commit's line reads as one, it goes over those of others that it crosses,
+    // which are seen to go on above and below.
+    if symbols == Symbols::BranchDrawing {
+        for pipe in &selected_pipes {
+            let crossed = cells.iter_mut().take(pipe.right()).skip(pipe.left() + 1);
+            for cell in crossed.filter(|cell| cell.style != highlight) {
+                let Lines { up, down, .. } = cell.lines;
+                if (up, down) == (Some(Course::Straight), Some(Course::Straight)) {
+                    cell.lines.across_on_top = true;
+                    cell.style = highlight;
+                }
+            }
         }
     }
 
@@ -503,31 +513,7 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     } else {
         CellType::Commit
     };
-    joined(&cells)
-}
-
-fn box_drawing_chars(
-    up: bool,
-    down: bool,
-    left: bool,
-    right: bool,
-) -> (&'static str, &'static str) {
-    match (up, down, left, right) {
-        (true, true, _, true) => ("│", "─"),
-        (true, true, _, false) => ("│", " "),
-        (true, false, true, true) => ("┴", "─"),
-        (true, false, true, false) => ("╯", " "),
-        (true, false, false, true) => ("╰", "─"),
-        (true, false, false, false) => ("╵", " "),
-        (false, true, true, true) => ("┬", "─"),
-        (false, true, true, false) => ("╮", " "),
-        (false, true, false, true) => ("╭", "─"),
-        (false, true, false, false) => ("╷", " "),
-        (false, false, true, true) => ("─", "─"),
-        (false, false, true, false) => ("─", " "),
-        (false, false, false, true) => ("╶", "─"),
-        (false, false, false, false) => (" ", " "),
-    }
+    joined(&cells, symbols)
 }
 
 /// lazygit's colour for an author, as red, green and blue: a hue, saturation and lightness picked
@@ -590,7 +576,8 @@ mod tests {
         commits: &[(&str, &[&str])],
         selected: Option<&str>,
     ) -> Vec<Vec<Span<char>>> {
-        graph.render(rows, |row| (commits[row].0, 'd'), selected, 'd', 'h')
+        let commit = |row: usize| (commits[row].0, 'd');
+        graph.render(rows, commit, selected, 'd', 'h', Symbols::BoxDrawing)
     }
 
     /// Each commit's hash and its graph's text, as lazygit's `TestRenderCommitGraph` writes
@@ -838,7 +825,15 @@ mod tests {
             pipe(3, 0, 1, PipeKind::Terminates),
             pipe(0, 2, 3, PipeKind::Starts),
         ];
-        let spans = render_pipes(&pipes, 3, |row| commits[row], None, 'd', 'h');
+        let spans = render_pipes(
+            &pipes,
+            3,
+            |row| commits[row],
+            None,
+            'd',
+            'h',
+            Symbols::BoxDrawing,
+        );
         let styled: Vec<(String, char)> = spans
             .iter()
             .flat_map(|(text, style)| text.chars().map(|c| (c.to_string(), *style)))
@@ -912,6 +907,189 @@ mod tests {
             crossing("B").as_deref(),
             Some("C ○───╯"),
             "its own line goes over the one it crosses"
+        );
+    }
+
+    /// The graph in branch drawing symbols, written with the box drawing characters most like them:
+    /// `┤` and `┼` are the symbols of two lines that bend, and `○` and `◎` commits with any lines.
+    fn detailed(commits: &[(&str, &[&str])], selected: Option<&str>) -> String {
+        let look_alike = |symbol| match symbol {
+            '\u{f5d0}' => '─',
+            '\u{f5d1}' => '│',
+            '\u{f5d6}' => '╭',
+            '\u{f5d7}' => '╮',
+            '\u{f5d8}' => '╰',
+            '\u{f5d9}' => '╯',
+            '\u{f5e0}' => '┬',
+            '\u{f5e3}' => '┴',
+            '\u{f5df}' => '┤',
+            '\u{f5e8}' => '┼',
+            '\u{f5ee}'..='\u{f60d}' if u32::from(symbol) % 2 == 0 => '◎',
+            '\u{f5ee}'..='\u{f60d}' => '○',
+            other => other,
+        };
+        let commit = |row: usize| (commits[row].0, 'd');
+        let symbols = Symbols::BranchDrawing;
+        graph(commits)
+            .render(0..commits.len(), commit, selected, 'd', 'h', symbols)
+            .iter()
+            .zip(commits)
+            .map(|(spans, (hash, _))| {
+                let symbols = spans.iter().flat_map(|(text, _)| text.chars());
+                let line: String = symbols.map(look_alike).collect();
+                format!("{hash} {line}").trim_end().to_owned() + "\n"
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shows_where_a_branch_leaves_a_merge_with_branch_drawing_symbols() {
+        let crossed: &[(&str, &[&str])] = &[
+            ("1", &["2", "3"]),
+            ("3", &["5"]),
+            ("2", &["5", "4"]),
+            ("4", &["5"]),
+            ("5", &["6", "7"]),
+            ("7", &["6"]),
+            ("6", &["8"]),
+        ];
+        for selected in [None, Some("5")] {
+            assert_eq!(
+                detailed(crossed, selected),
+                expected(
+                    "1 ◎─╮
+                     3 │ ○
+                     2 ◎─│─╮
+                     4 │ │ ○
+                     5 ◎─┼─╯
+                     7 │ ○
+                     6 ○─╯"
+                )
+            );
+        }
+        assert_eq!(
+            detailed(crossed, Some("2")).lines().nth(2),
+            Some("2 ◎───╮"),
+            "the selected commit's line goes over the one it crosses"
+        );
+        assert_eq!(
+            detailed(
+                &[
+                    ("1", &["2", "3"]),
+                    ("3", &["2"]),
+                    ("2", &["4", "5"]),
+                    ("4", &["6", "7"]),
+                    ("6", &["8"]),
+                ],
+                None
+            ),
+            expected(
+                "1 ◎─╮
+                 3 │ ○
+                 2 ◎─┤
+                 4 ◎─│─╮
+                 6 ○ │ │"
+            )
+        );
+        assert_eq!(
+            detailed(
+                &[
+                    ("1", &["2"]),
+                    ("2", &["3", "4"]),
+                    ("3", &["5", "4"]),
+                    ("5", &["7", "8"]),
+                    ("7", &["4", "A"]),
+                    ("4", &["B"]),
+                    ("B", &["C"]),
+                ],
+                None
+            ),
+            expected(
+                "1 ○
+                 2 ◎─╮
+                 3 ◎─│─╮
+                 5 ◎─│─│─╮
+                 7 ◎─│─│─│─╮
+                 4 ○─┴─╯ │ │
+                 B ○ ╭───╯ │"
+            )
+        );
+    }
+
+    #[test]
+    fn joins_commits_to_their_lines_with_branch_drawing_symbols() {
+        let mut layout = Layout::default();
+        let mut shown = Vec::new();
+        for (hash, parents) in [("1", vec!["2", "3"]), ("3", vec!["2"]), ("2", vec![])] {
+            let pipes = layout.push(hash, parents);
+            let spans = render_commit(&pipes, |_| 'd', 'd', Symbols::BranchDrawing);
+            shown.push(spans.into_iter().map(|(text, _)| text).collect::<String>());
+        }
+        assert_eq!(
+            shown,
+            [
+                // Lines down and to the right, but none up as it is the first.
+                "\u{f5fc}\u{f5d0}\u{f5d7} ",
+                // Lines up and down.
+                "\u{f5d1} \u{f5fb} ",
+                // Lines up and to the right, but none down as it is a root.
+                "\u{f601}\u{f5d0}\u{f5d9} ",
+            ]
+        );
+    }
+
+    #[test]
+    fn styles_the_selected_commits_lines_over_others_with_branch_drawing_symbols() {
+        let pipe = |from_pos, to_pos, from, kind| Pipe {
+            from: Some(from),
+            to_empty_tree: false,
+            from_pos,
+            to_pos,
+            kind,
+        };
+        let rendered = |commits: &[(&str, char)], pipes: &[Pipe]| -> (String, String) {
+            let row = commits.len() - 1;
+            let selected = Some("selected");
+            let symbols = Symbols::BranchDrawing;
+            render_pipes(pipes, row, |row| commits[row], selected, 'd', 'h', symbols)
+                .iter()
+                .flat_map(|(text, style)| text.chars().map(|symbol| (symbol, *style)))
+                .filter(|(symbol, _)| *symbol != ' ')
+                .unzip()
+        };
+        assert_eq!(
+            rendered(
+                &[("b1", 'm'), ("e1", 'g'), ("a1", 'r'), ("selected", 'y')],
+                &[
+                    pipe(0, 0, 2, PipeKind::Terminates),
+                    pipe(0, 0, 3, PipeKind::Starts),
+                    pipe(1, 1, 0, PipeKind::Continues),
+                    pipe(3, 0, 1, PipeKind::Terminates),
+                    pipe(0, 2, 3, PipeKind::Starts),
+                ]
+            ),
+            (
+                "\u{f604}\u{f5d0}\u{f5d0}\u{f5d0}\u{f5e0}\u{f5d0}\u{f5d9}".into(),
+                "hhhhhgg".into()
+            ),
+            "crossing another line"
+        );
+        assert_eq!(
+            rendered(
+                &[("b1", 'm'), ("selected", 'c'), ("a1", 'r'), ("a2", 'g')],
+                &[
+                    pipe(0, 0, 2, PipeKind::Terminates),
+                    pipe(1, 0, 0, PipeKind::Terminates),
+                    pipe(2, 0, 1, PipeKind::Terminates),
+                    pipe(0, 0, 3, PipeKind::Starts),
+                    pipe(0, 1, 3, PipeKind::Starts),
+                ]
+            ),
+            (
+                "\u{f604}\u{f5d0}\u{f5e8}\u{f5d0}\u{f5d9}".into(),
+                "hhmhh".into()
+            ),
+            "through a cell in which others bend"
         );
     }
 
@@ -998,8 +1176,8 @@ mod tests {
         for (hash, parents) in commits {
             let pipes = layout.push(hash, parents.iter().copied());
             for spans in [
-                render_commit(&pipes, |_| 'd', 'd'),
-                render_below(&pipes, |_| 'd', 'd'),
+                render_commit(&pipes, |_| 'd', 'd', Symbols::BoxDrawing),
+                render_below(&pipes, |_| 'd', 'd', Symbols::BoxDrawing),
             ] {
                 lines.push(spans.into_iter().map(|(text, _)| text).collect::<String>());
             }

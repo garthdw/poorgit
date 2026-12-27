@@ -2,7 +2,7 @@
 //! of `git log --graph`.
 
 use poorgit_config::Background;
-use poorgit_graph::{Layout, Pipe, Span, author_color, render_below, render_commit};
+use poorgit_graph::{Layout, Pipe, Span, Symbols, author_color, render_below, render_commit};
 use poorgit_term::Margin;
 
 /// Red, green and blue, or `None` for the terminal's own colour.
@@ -12,6 +12,7 @@ type Color = Option<[u8; 3]>;
 /// comes. The parents are only there to draw it from, so it takes them out.
 pub struct LogGraph {
     background: Background,
+    symbols: Symbols,
     layout: Layout<String>,
     /// The colour of each commit's lines, by its row.
     colors: Vec<Color>,
@@ -38,9 +39,10 @@ struct Unattributed {
 }
 
 impl LogGraph {
-    pub fn new(background: Background) -> Self {
+    pub fn new(background: Background, symbols: Symbols) -> Self {
         Self {
             background,
+            symbols,
             layout: Layout::default(),
             colors: Vec::new(),
             partial: Vec::new(),
@@ -99,8 +101,8 @@ impl LogGraph {
         };
         self.colors.push(color);
         let color_of = |row: usize| self.colors.get(row).copied().flatten();
-        self.below = render_below(&pipes, color_of, None);
-        let mut graph = &render_commit(&pipes, color_of, None);
+        self.below = render_below(&pipes, color_of, None, self.symbols);
+        let mut graph = &render_commit(&pipes, color_of, None, self.symbols);
         for line in lines {
             drawn.push(DrawnLine::new(graph, &line, &self.below));
             graph = &self.below;
@@ -208,7 +210,7 @@ mod tests {
 
     /// `log` with its graph, given `size` bytes at a time.
     fn drawn(log: &str, size: usize) -> String {
-        let mut graph = LogGraph::new(Background::Dark);
+        let mut graph = LogGraph::new(Background::Dark, Symbols::BoxDrawing);
         let mut drawn: Vec<DrawnLine> = log
             .as_bytes()
             .chunks(size)
@@ -263,7 +265,7 @@ mod tests {
 
     #[test]
     fn carries_the_graph_on_beside_a_line_that_wraps() -> anyhow::Result<()> {
-        let mut graph = LogGraph::new(Background::Dark);
+        let mut graph = LogGraph::new(Background::Dark, Symbols::BoxDrawing);
         let mut terminal = poorgit_term::DiffTerminal::new(24, 4, true)?;
         let log = LOG.replace("Merge it", "- Merge the branch of the parser");
         for line in graph.draw(log.as_bytes()) {

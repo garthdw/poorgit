@@ -128,6 +128,7 @@ impl Session {
             #[cfg(feature = "agents")]
             agents,
             background,
+            graph_symbols,
             tab_width,
             wrap_diffs,
             sequence_editor,
@@ -153,6 +154,7 @@ impl Session {
             head_repo.clone(),
             DiffLook {
                 background,
+                graph_symbols,
                 tab_width,
                 wrap_diffs,
             },

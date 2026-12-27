@@ -12,6 +12,7 @@ use poorgit_git::{
     Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
     ToolDiff,
 };
+use poorgit_graph::Symbols;
 use poorgit_renderer::{LogGraph, Render, Update, Values, diff_options, file_order};
 use tokio::runtime::Handle;
 
@@ -444,6 +445,7 @@ fn start_render(
     commands: &Commands,
     git: &config::Git,
     values: &Values,
+    graph_symbols: Symbols,
     wanted: &Wanted,
     on_update: impl Fn(Result<Update, String>) + Clone + Send + 'static,
     on_notice: impl FnOnce(String),
@@ -528,7 +530,7 @@ fn start_render(
         let render = Render::start(
             command,
             prefix.clone(),
-            has_log_graph.then(|| LogGraph::new(values.background)),
+            has_log_graph.then(|| LogGraph::new(values.background, graph_symbols)),
             renderer,
             values,
             wanted.rows,
@@ -569,6 +571,7 @@ struct RenderJob {
 /// How a session's diffs look, whatever each is of.
 pub(crate) struct DiffLook {
     pub background: config::Background,
+    pub graph_symbols: Symbols,
     pub tab_width: u16,
     pub wrap_diffs: bool,
 }
@@ -704,7 +707,16 @@ impl Diffs {
             rows: rows_wanted,
         };
         let on_notice = |notice| (self.on_event)(Event::RenderNotice(notice));
-        match start_render(&self.commands, git, &values, &wanted, on_update, on_notice) {
+        let symbols = self.look.graph_symbols;
+        match start_render(
+            &self.commands,
+            git,
+            &values,
+            symbols,
+            &wanted,
+            on_update,
+            on_notice,
+        ) {
             Ok(render) => lock(&self.renders).install(slot, generation, render),
             Err(error) => (self.on_event)(Event::Rendered {
                 slot,
