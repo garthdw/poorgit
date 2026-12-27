@@ -474,11 +474,15 @@ fn render_pipes<'a, S: Copy + PartialEq>(
         render_pipe(&mut cells, pipe, style(pipe), false);
     }
     // Box drawing characters can't show every combination of lines in a cell, so the cells the
-    // selected commit's lines run through show only those lines.
+    // selected commit's lines run through sideways show only those lines. A line that only runs
+    // down goes with any other, and the commit's symbol takes the place of the lines in its cell.
     let selected_pipes: Vec<&Pipe> = pipes.iter().filter(|pipe| is_selected(pipe)).collect();
-    for pipe in &selected_pipes {
-        for cell in &mut cells[pipe.left()..=pipe.right()] {
-            cell.reset();
+    for pipe in selected_pipes
+        .iter()
+        .filter(|pipe| pipe.left() != pipe.right())
+    {
+        for index in (pipe.left()..=pipe.right()).filter(|&index| index != commit_pos) {
+            cells[index].reset();
         }
     }
     for pipe in &selected_pipes {
@@ -884,6 +888,30 @@ mod tests {
             highlighted(&[("1", &["2"]), ("2", &["3"]), ("3", &[])], "1"),
             ["○", "", ""],
             "a straight line to the next commit isn't highlighted twice"
+        );
+    }
+
+    #[test]
+    fn keeps_other_lines_beside_the_selected_commits() {
+        let commits: &[(&str, &[&str])] = &[
+            ("P", &["C"]),
+            ("A", &["Q"]),
+            ("B", &["C"]),
+            ("C", &["D"]),
+            ("D", &["Q"]),
+            ("Q", &[]),
+        ];
+        let crossing = |selected| {
+            let drawn = drawn(commits, Some(selected));
+            drawn.lines().nth(3).map(str::to_owned)
+        };
+        for selected in ["P", "A", "C"] {
+            assert_eq!(crossing(selected).as_deref(), Some("C ○─│─╯"), "{selected}");
+        }
+        assert_eq!(
+            crossing("B").as_deref(),
+            Some("C ○───╯"),
+            "its own line goes over the one it crosses"
         );
     }
 
