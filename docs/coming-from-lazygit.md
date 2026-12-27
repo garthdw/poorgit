@@ -79,7 +79,6 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 - **Deleting branches.** A range with branches checked out in other worktrees gets one menu for all of them.
 - **Pull requests.** A tab of the branches panel lists the repository's open pull requests, which you can [review](using/pull-requests.md#review-a-pull-request).
 - **Submodules.** Before you remove a submodule, poorgit lists what you would lose, such as uncommitted changes. If you have unstaged changes to `.gitmodules`, it removes nothing. It also asks before you deinitialise submodules that have uncommitted changes. `<enter>` doesn't open a submodule that isn't checked out.
-- **Undo.** Undoing a hard reset doesn't leave the commits it dropped behind as staged changes.
 - **Searching.** A search of the commits goes on past those already read, and finds a match that wraps onto another line.
 - **Command log.** A hidden log shows itself while a `pre-commit` or `pre-push` hook runs.
 
