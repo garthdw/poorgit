@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::Arc;
 
-use poorgit_core::ShownDiff;
+use poorgit_core::{ShownDiff, Source};
 use poorgit_diff::DiffLine;
 use poorgit_diff::selection::{self, Row as SelectRow, Selection};
 use poorgit_git::DiffSide;
@@ -175,9 +175,9 @@ struct Pending {
     rendering: Rendering,
     /// Whether it is shown from the top without the selection, though it is of the same content.
     starts_over: bool,
-    /// Whether the files may have changed since it started. It is shown all the same, and then
-    /// rendered again: starting over each time would never show files that keep changing.
-    is_outdated: bool,
+    /// What to render next if the files may have changed since it started. It is shown all the same
+    /// first: starting over each time would never show files that keep changing.
+    next: Option<DiffRequest>,
 }
 
 /// What a pending rendering is ready for.
@@ -211,18 +211,24 @@ impl DiffPane {
 
     /// Renders `request` to show in a view `page` rows tall, unless it is being rendered already.
     pub fn render(&mut self, request: DiffRequest, page: usize) -> Vec<Effect> {
-        if self.pending_request() == Some(&request) {
+        if let Some(pending) = &mut self.pending
+            && pending.rendering.diff.request.same_but_version(&request)
+        {
+            if pending.next.is_some() || pending.rendering.diff.request != request {
+                pending.next = Some(request);
+            }
             return vec![];
         }
         if !(self.latest_request()).is_some_and(|it| it.same_content(&request)) {
             self.once_read = None;
         }
-        // A commit's patch is fixed by its hash, so one shown already is shown as it is.
-        if request.source.is_of_commits()
+        // Another render has stopped that of the diff shown, which then can't be read any further.
+        let is_whole = |shown: &Rendering| shown.done || self.pending.is_none();
+        if request.is_settled()
             && self
                 .shown
                 .as_ref()
-                .is_some_and(|shown| shown.diff.request == request)
+                .is_some_and(|shown| shown.diff.request == request && is_whole(shown))
         {
             self.loading = false;
             return self
@@ -238,10 +244,13 @@ impl DiffPane {
         self.start(request, offset + 2 * page)
     }
 
-    /// The repository may have changed, and with it what the render under way is of.
+    /// The repository may have changed, and with it what the render under way is of, where its
+    /// request can't say so.
     pub fn refreshed(&mut self) {
-        if let Some(pending) = &mut self.pending {
-            pending.is_outdated = !pending.rendering.diff.request.source.is_of_commits();
+        if let Some(pending) = &mut self.pending
+            && !pending.rendering.diff.request.is_settled()
+        {
+            pending.next = Some(pending.rendering.diff.request.clone());
         }
     }
 
@@ -280,7 +289,7 @@ impl DiffPane {
                 has_entities: OnceCell::new(),
             },
             starts_over: false,
-            is_outdated: false,
+            next: None,
         });
         vec![Effect::Render {
             pane: self.id,
@@ -315,10 +324,18 @@ impl DiffPane {
     }
 
     /// `swaps` as it is until the diff last asked for is shown: one more than now if a render
-    /// that is outdated is shown first.
+    /// that is outdated is shown first, and one less if the working tree's is shown already. That
+    /// of a commit may be about to give way to another commit's.
     pub fn swaps_before_latest(&self) -> u64 {
-        let outdated = self.pending.as_ref().is_some_and(|it| it.is_outdated);
-        self.swaps + u64::from(outdated)
+        let shows_files = || {
+            (self.shown.as_ref())
+                .is_some_and(|shown| matches!(shown.diff.request.source, Source::Side(_)))
+        };
+        match &self.pending {
+            Some(pending) => self.swaps + u64::from(pending.next.is_some()),
+            None if shows_files() => self.swaps.saturating_sub(1),
+            None => self.swaps,
+        }
     }
 
     /// Whether the whole of the diff to show is read, with no other about to replace it.
@@ -365,7 +382,7 @@ impl DiffPane {
             .and_then(|shown| shown.line_at(self.offset))
             .unwrap_or_default();
         let mut changed_from = update.from;
-        let mut is_outdated = false;
+        let mut next = None;
         if let Some(pending) = self
             .pending
             .as_mut()
@@ -383,7 +400,7 @@ impl DiffPane {
                 .filter(|shown| shown.has_place_in(&pending.rendering.diff.request));
             match pending.progress(page, shown, top) {
                 Progress::Show { offset, selection } => {
-                    is_outdated = pending.is_outdated;
+                    next = pending.next.take();
                     self.shown = self.pending.take().map(|pending| pending.rendering);
                     changed_from = 0;
                     self.swaps += 1;
@@ -428,8 +445,8 @@ impl DiffPane {
         self.take_in_rest();
         self.clamp_left();
         self.find_matches(changed_from);
-        if is_outdated && let Some(shown) = &self.shown {
-            return self.start(shown.diff.request.clone(), self.offset + 2 * page);
+        if let Some(next) = next {
+            return self.start(next, self.offset + 2 * page);
         }
         // All of its matches are counted.
         let unread = self.shown.as_ref().is_some_and(|shown| !shown.done);

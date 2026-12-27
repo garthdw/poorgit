@@ -8,7 +8,7 @@ pub(crate) mod workflow;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -93,6 +93,8 @@ struct Shared {
     /// The refresh that is waiting to start, if any, which any refresh asked for meanwhile can join:
     /// timer ticks pile up while a command in the terminal holds the repository.
     queued_refresh: Mutex<Option<Locks>>,
+    /// How many times the frontend has asked for everything to be read again.
+    readings: AtomicU64,
     /// Told after each refresh.
     refreshed: Notify,
     /// Told whenever work that quitting waits for may have changed.
@@ -187,6 +189,7 @@ impl Session {
             runtime: Handle::current(),
             limit_commits: AtomicBool::new(true),
             queued_refresh: Mutex::default(),
+            readings: AtomicU64::default(),
             refreshed: Notify::new(),
             settling: Settling::default(),
             workflow: Mutex::default(),
@@ -301,6 +304,7 @@ impl Session {
         match command {
             Command::Refresh => self.shared.refresh(),
             Command::RefreshAll => {
+                self.shared.readings.fetch_add(1, Ordering::Relaxed);
                 #[cfg(feature = "pull-requests")]
                 self.shared.wants_pull_requests();
                 self.shared.refresh();
@@ -1261,7 +1265,8 @@ impl Shared {
             .limit_commits
             .load(Ordering::Relaxed)
             .then_some(COMMIT_LIMIT);
-        let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit, locks)
+        let reading = self.readings.load(Ordering::Relaxed);
+        let snapshot = read_snapshot(&self.repo, &self.git(), commit_limit, locks, reading)
             .map(Box::new)
             .map_err(error_text);
         let after = snapshot.as_ref().ok().map(|snapshot| {

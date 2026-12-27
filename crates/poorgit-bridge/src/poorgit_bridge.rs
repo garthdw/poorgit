@@ -542,9 +542,12 @@ pub enum BridgeEvent {
     Refreshed {
         snapshot: SnapshotRows,
     },
-    /// A refresh found nothing changed in the snapshot. The contents of a file that already had
-    /// changes may have, so the diff shown may be out of date.
+    /// A refresh found nothing changed in the snapshot.
     RefreshedUnchanged,
+    /// The refresh just told of found that the files in diff `id` may have changed.
+    DiffOutdated {
+        id: u32,
+    },
     /// The working tree's files, sent again when their tree changes shape.
     FilesChanged {
         files: FileRows,
@@ -1089,7 +1092,9 @@ impl BridgeState {
     fn refreshed(&mut self, mut snapshot: Snapshot) -> Answer {
         let files = std::mem::take(&mut snapshot.files);
         // Most refreshes find nothing changed, and the frontend has the last one already.
-        let unchanged = self.working_tree.tree.files() == files.as_slice()
+        let listed = self.working_tree.tree.files();
+        let unchanged = listed.len() == files.len()
+            && listed.iter().zip(&files).all(|(a, b)| a.is_listed_as(b))
             && self
                 .snapshot
                 .as_ref()
@@ -1103,7 +1108,14 @@ impl BridgeState {
             }
         };
         self.snapshot = Some(snapshot);
-        Answer::new([event], order)
+        let outdated = self.diffs.values().filter(|shown| {
+            let request = &shown.diff.request;
+            let version = self.working_tree.tree.version(request.path.as_ref());
+            matches!(request.source, Source::Side(_))
+                && (version.is_none() || version != request.version)
+        });
+        let outdated = outdated.map(|shown| BridgeEvent::DiffOutdated { id: shown.id });
+        Answer::new([event].into_iter().chain(outdated), order)
     }
 
     fn files_changed(&self) -> Option<BridgeEvent> {
@@ -1552,7 +1564,7 @@ impl Bridge {
 
     fn dispatch(&self, command: BridgeCommand) -> Result<(), String> {
         match command {
-            BridgeCommand::Refresh => self.session.send(Command::Refresh),
+            BridgeCommand::Refresh => self.session.send(Command::RefreshAll),
             BridgeCommand::LoadAllCommits => self.session.send(Command::LoadAllCommits),
             BridgeCommand::ToggleStaged { path } => self.toggle_staged(path)?,
             BridgeCommand::StageAll => self.session.send(Command::Change(Change::StageAll)),
@@ -1887,6 +1899,9 @@ impl Bridge {
         view: DiffView,
     ) {
         let rows = view.rows.max(10);
+        let version = matches!(source, Source::Side(_))
+            .then(|| lock(&self.state).working_tree.tree.version(path.as_ref()))
+            .flatten();
         let request = DiffRequest {
             path,
             paths,
@@ -1901,6 +1916,7 @@ impl Bridge {
                 .map_or(poorgit_core::GeneratedFiles::Show, |hint| {
                     poorgit_core::GeneratedFiles::Hide { hint }
                 }),
+            version,
         };
         let answer = {
             let mut guard = lock(&self.state);
@@ -2277,6 +2293,8 @@ fn convert_event(event: Event, state: &Mutex<BridgeState>) -> Option<BridgeEvent
             let update = match update {
                 Ok(update) => update,
                 Err(message) => {
+                    // For the next refresh to have it tried again.
+                    shown.diff.request.version = None;
                     return Some(BridgeEvent::Failed {
                         of: Some(FailureOf::Diff { id }),
                         message,
@@ -3140,6 +3158,63 @@ mod tests {
     }
 
     #[test]
+    fn says_which_diffs_a_refresh_may_have_changed() -> Result<()> {
+        let dir = repository()?;
+        for name in ["a", "b"] {
+            std::fs::write(dir.path().join(name), "one\n")?;
+        }
+        let (session, events) = open(dir.path())?;
+        let state = &session.state;
+        let refresh = |stamps: [u64; 2]| -> Vec<u32> {
+            let files = ["a", "b"]
+                .into_iter()
+                .zip(stamps)
+                .map(|(path, stamp)| File {
+                    stamp: Some(stamp),
+                    ..file(b"??", path)
+                });
+            let answer = answer_event(refreshed("main", files.collect()), state);
+            let outdated = answer.events.iter().filter_map(|event| match event {
+                BridgeEvent::DiffOutdated { id } => Some(*id),
+                _ => None,
+            });
+            outdated.collect()
+        };
+        assert_eq!(refresh([1, 1]), [0; 0]);
+        for (slot, path) in [(0, "a"), (1, "b")] {
+            session.send(BridgeCommand::DiffFile {
+                path: path.into(),
+                staged: false,
+                view: DiffView {
+                    slot,
+                    id: slot + 10,
+                    renderer: None,
+                    columns: 80,
+                    rows: 40,
+                    rows_wanted: 400,
+                    hides_generated: None,
+                },
+            });
+        }
+        assert_eq!(refresh([1, 1]), [0; 0]);
+        assert_eq!(refresh([1, 2]), [11]);
+        assert_eq!(refresh([1, 2]), [11], "until it is asked for again");
+
+        let failed = Event::Rendered {
+            slot: 0,
+            id: 10,
+            request: lock(state).diffs[&0].diff.request.clone(),
+            update: Err("no renderer".into()),
+        };
+        answer_event(failed, state);
+        let mut outdated = refresh([1, 2]);
+        outdated.sort_unstable();
+        assert_eq!(outdated, [10, 11], "one that failed is tried again");
+        drop(events);
+        Ok(())
+    }
+
+    #[test]
     fn says_which_changes_a_directory_has() {
         let sides = |files| {
             let rows = project_files(&tree(files)).rows;
@@ -3159,6 +3234,7 @@ mod tests {
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
             is_generated: false,
+            stamp: None,
         }
     }
 

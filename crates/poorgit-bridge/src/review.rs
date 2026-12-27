@@ -430,6 +430,7 @@ mod tests {
             short_status: *b" M",
             conflict_marker_size: poorgit_git::MARKER_SIZE,
             is_generated: false,
+            stamp: None,
         }
     }
 
@@ -444,6 +445,7 @@ mod tests {
             settings: DiffSettings::default(),
             in_order: false,
             generated: poorgit_core::GeneratedFiles::Show,
+            version: None,
         };
         let mut diff = ShownDiff::new(request, range_name.map(str::to_owned));
         // As a renderer gives them, a part at a time.

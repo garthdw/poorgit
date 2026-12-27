@@ -250,6 +250,9 @@ pub struct DiffRequest {
     pub in_order: bool,
     /// Whether generated files are left out of a diff between commits.
     pub generated: GeneratedFiles,
+    /// That of the working tree's files it shows, as `FileTree::version` has it, for the diff to
+    /// render again once they may have changed.
+    pub version: Option<u64>,
 }
 
 impl DiffRequest {
@@ -258,6 +261,20 @@ impl DiffRequest {
     /// still lands nearer that line than the top does.
     pub fn same_content(&self, other: &DiffRequest) -> bool {
         self.path == other.path && self.source == other.source && self.in_order == other.in_order
+    }
+
+    /// Whether the two would render alike but for changes to the working tree's files.
+    pub fn same_but_version(&self, other: &DiffRequest) -> bool {
+        let unversioned = |request: &Self| Self {
+            version: None,
+            ..request.clone()
+        };
+        unversioned(self) == unversioned(other)
+    }
+
+    /// Whether rendering it again would give the same, as far as can be told.
+    pub fn is_settled(&self) -> bool {
+        self.source.is_of_commits() || self.version.is_some()
     }
 
     /// Whether it opens with a diffstat: what `git show` and `git stash show` give, and the whole
@@ -881,6 +898,7 @@ mod tests {
                 settings: DiffSettings::default(),
                 in_order: false,
                 generated: GeneratedFiles::Show,
+                version: None,
             };
             request.line_counts(&counts)
         };

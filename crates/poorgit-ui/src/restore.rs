@@ -68,7 +68,8 @@ impl Shown<'_> {
     /// Whether `request` can only differ from what is shown by its files having changed. A log is
     /// left out, as times such as "2 minutes ago" change with no commit moving.
     fn is_of_changed_files(&self, request: &DiffRequest) -> bool {
-        matches!(request.source, Source::Side(_)) && self.rendering.diff.request == *request
+        matches!(request.source, Source::Side(_))
+            && (self.rendering.diff.request).same_but_version(request)
     }
 
     fn looked_at(&self) -> Option<usize> {

@@ -1747,6 +1747,8 @@ impl App {
         if let Some(carry_on) = &mut self.carry_on {
             carry_on.swaps.get_or_insert(swaps);
         }
+        // A diff that staging left as it was isn't rendered again.
+        effects.extend(self.carry_on_after_staging(self.focused_pane));
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.tree.rows().len(), height);

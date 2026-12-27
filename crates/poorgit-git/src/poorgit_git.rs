@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -306,7 +307,7 @@ pub struct Repo {
 }
 
 /// A path that `git status` reports, as lazygit's `models.File` has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct File {
     pub path: BString,
     /// The path before a rename or copy.
@@ -319,6 +320,8 @@ pub struct File {
     pub conflict_marker_size: usize,
     /// Whether it is generated, once `Repo::mark_generated` has said so.
     pub is_generated: bool,
+    /// Differs once what is in it may have, if `Repo::stamp_files` could tell.
+    pub stamp: Option<u64>,
 }
 
 /// Which changes a stash takes.
@@ -706,7 +709,17 @@ impl File {
             short_status,
             conflict_marker_size: MARKER_SIZE,
             is_generated: false,
+            stamp: None,
         }
+    }
+
+    /// Whether git lists it as it does `other`, whatever is in them.
+    pub fn is_listed_as(&self, other: &Self) -> bool {
+        let unstamped = |file: &Self| Self {
+            stamp: None,
+            ..file.clone()
+        };
+        unstamped(self) == unstamped(other)
     }
 
     /// Its path, and the one it was renamed or copied from.
@@ -825,6 +838,41 @@ impl Repo {
             }
         }
         Ok(files)
+    }
+
+    /// Stamps the working tree's `files` with what their diffs are made from: the commit they are
+    /// against, their entries in the index, and when each was written. A new `reading` changes every
+    /// stamp. A directory gets none, as what is in it can change without it showing.
+    pub fn stamp_files(&self, files: &mut [File], reading: u64) -> Result<()> {
+        let head = self.head_id()?;
+        let index = self.repo.index_or_empty()?;
+        for file in files {
+            let on_disk = self
+                .workdir
+                .join(gix::path::from_bstr(file.path.as_bstr())?);
+            let stat = match gix::index::fs::Metadata::from_path_no_follow(&on_disk) {
+                Ok(metadata) if metadata.is_dir() => continue,
+                Ok(metadata) => match gix::index::entry::Stat::from_fs(&metadata) {
+                    Ok(stat) => Some(stat),
+                    // It was written before 1970, or so the file system says.
+                    Err(_) => continue,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                // Its diff says what is wrong with it.
+                Err(_) => continue,
+            };
+            let mut hasher = DefaultHasher::new();
+            (reading, head, stat).hash(&mut hasher);
+            for entry in index
+                .entry_range(file.path.as_bstr())
+                .and_then(|range| index.entries().get(range))
+                .unwrap_or_default()
+            {
+                (entry.id, entry.mode.bits(), entry.flags.bits()).hash(&mut hasher);
+            }
+            file.stamp = Some(hasher.finish());
+        }
+        Ok(())
     }
 
     /// Whether git signs commits, as `commit.gpgSign` says.
@@ -2531,6 +2579,7 @@ mod tests {
             short_status: *status,
             conflict_marker_size: MARKER_SIZE,
             is_generated: false,
+            stamp: None,
         }
     }
 
@@ -2973,6 +3022,52 @@ mod tests {
             "gix has learned reftable; drop the fallback"
         );
         assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b" M", "a")]);
+        Ok(())
+    }
+
+    #[test]
+    fn stamps_a_file_anew_once_its_diff_may_have_changed() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        for name in ["a", "b", "gone"] {
+            scratch.write(name, "one\n")?;
+        }
+        scratch.commit_all("one")?;
+        scratch.write("a", "two\n")?;
+        std::fs::remove_file(scratch.path().join("gone"))?;
+        let stamps = |reading| -> Result<Vec<Option<u64>>> {
+            let repo = Repo::open(scratch.path())?;
+            let mut files = [file(b" M", "a"), file(b" D", "gone")];
+            repo.stamp_files(&mut files, reading)?;
+            Ok(files.iter().map(|file| file.stamp).collect())
+        };
+        let mut before = stamps(0)?;
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        assert_eq!(stamps(0)?, before);
+        assert!(stamps(1)?.iter().zip(&before).all(|(a, b)| a != b));
+
+        scratch.write("a", "six\n")?;
+        let written = stamps(0)?;
+        assert_ne!(written[0], before[0], "as long as it was");
+        assert_eq!(written[1], before[1]);
+        before = written;
+
+        git(scratch.path(), &["add", "a"])?;
+        let staged = stamps(0)?;
+        assert_ne!(staged[0], before[0]);
+        assert_eq!(staged[1], before[1]);
+
+        git(scratch.path(), &["commit", "-q", "-m", "two"])?;
+        assert_ne!(stamps(0)?[0], staged[0], "HEAD has it now");
+        Ok(())
+    }
+
+    #[test]
+    fn stamps_no_directory() -> Result<()> {
+        let scratch = Scratch::new(&[])?;
+        scratch.write("nested/a", "a\n")?;
+        let mut files = [file(b"??", "nested")];
+        Repo::open(scratch.path())?.stamp_files(&mut files, 0)?;
+        assert_eq!(files[0].stamp, None);
         Ok(())
     }
 

@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::RangeInclusive;
 
 use poorgit_git::bstr::{BStr, BString, ByteSlice};
@@ -527,6 +528,19 @@ impl FileTree {
             .collect()
     }
 
+    /// Differs once the diff of what is at `path`, a file or a directory, may have changed. `None`
+    /// if that can't be told.
+    pub fn version(&self, path: &BStr) -> Option<u64> {
+        let mut hasher = DefaultHasher::new();
+        for file in &self.files {
+            if file.paths().any(|own| own == path || is_in(own, path)) {
+                file.stamp?;
+                file.hash(&mut hasher);
+            }
+        }
+        Some(hasher.finish())
+    }
+
     pub fn is_collapsed(&self, node: &Node) -> bool {
         self.collapsed.contains(&node.internal_path)
     }
@@ -859,6 +873,37 @@ mod tests {
         assert_eq!(render(&tree), ["./a/", "  ./a/xy", "  ./a/y"]);
     }
 
+    #[test]
+    fn has_another_version_once_what_is_at_a_path_changes() {
+        let stamped = |path: &str, stamp| File {
+            stamp,
+            ..file(b" M", path)
+        };
+        let version = |files: &[File], path: &str| {
+            let mut tree = FileTree::new(Options::default());
+            tree.set_files(files.to_vec());
+            tree.version(path.into())
+        };
+        let before = [stamped("dir/a", Some(1)), stamped("b", Some(1))];
+        let after = [stamped("dir/a", Some(2)), stamped("b", Some(1))];
+        for path in ["dir/a", "dir", "."] {
+            assert!(version(&before, path).is_some());
+            assert_ne!(version(&before, path), version(&after, path), "{path}");
+        }
+        assert_eq!(version(&before, "b"), version(&after, "b"));
+        assert_ne!(version(&before, "dir"), version(&before[1..], "dir"));
+
+        let moved_out = File {
+            previous_path: Some("dir/a".into()),
+            ..stamped("a", Some(1))
+        };
+        assert_ne!(version(&[moved_out], "dir"), version(&[], "dir"));
+
+        let unknown = [stamped("dir/a", None), stamped("b", Some(1))];
+        assert_eq!(version(&unknown, "dir"), None);
+        assert_eq!(version(&unknown, "b"), version(&before, "b"));
+    }
+
     /// lazygit's `TestDiffPathsForNode`.
     #[test]
     fn limits_a_diff_to_whole_renames() {
@@ -988,6 +1033,7 @@ mod tests {
             short_status: *status,
             conflict_marker_size: poorgit_git::MARKER_SIZE,
             is_generated: false,
+            stamp: None,
         }
     }
 

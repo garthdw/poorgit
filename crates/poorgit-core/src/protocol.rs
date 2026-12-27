@@ -57,7 +57,9 @@ pub enum Command {
     /// Reads the repository's state again, answered by `Event::Refreshed`.
     Refresh,
     /// As `Refresh`, and fetches the branches' pull requests again, which is otherwise done only
-    /// when something may have changed them.
+    /// when something may have changed them. Every diff of the working tree then has another
+    /// `DiffRequest::version`, as one can also depend on what isn't looked at for that, such as
+    /// git's config.
     RefreshAll,
     /// Refreshes, reading every commit from now on rather than the first `COMMIT_LIMIT`.
     LoadAllCommits,
