@@ -183,7 +183,7 @@ pub struct Gui {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CommitGraphStyle {
-    /// Detailed in a terminal known to draw its symbols, and classic in any other.
+    /// Detailed in a terminal that draws its symbols, and classic in any other.
     #[default]
     Auto,
     /// Box drawing characters, which every font has.

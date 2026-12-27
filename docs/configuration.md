@@ -98,7 +98,7 @@ The first line, a comment, gives editors that use the YAML language server [poor
 | `git.log.order` | `default` | The order of commits: `default` for the newest first, `topo-order`, `date-order` or `author-date-order`. All but `default` read the whole history, which is slow in a large repository. |
 | `git.log.showWholeGraph` | `false` | Lists the commits of every branch, not only the one you are on. |
 | `git.log.showGraph` | `always` | When to draw the graph beside the commits: `always`, `never`, or `when-maximised` for the half and full screen modes. |
-| `gui.commitGraphStyle` | `auto` | What the graph is drawn with: `classic` for box drawing characters, or `detailed` for symbols that show where each line goes where lines meet. `auto` is `detailed` in Ghostty, kitty 0.36.2 or later and Rex, and `classic` in other terminals and inside tmux. `detailed` needs a terminal or font with the characters U+F5D0 to U+F60D. The desktop app always uses `classic`. |
+| `gui.commitGraphStyle` | `auto` | What the graph is drawn with: `classic` for box drawing characters, or `detailed` for symbols that show where each line goes where lines meet. `auto` is `detailed` in Ghostty, kitty 0.36.2 or later, Rex and any terminal that says it can draw them, such as Benches. It is `classic` in other terminals and inside tmux. `detailed` needs a terminal or font with the characters U+F5D0 to U+F60D. The desktop app always uses `classic`. |
 | `git.parseEmoji` | `false` | Shows codes such as `:rocket:` in commit subjects as emoji. |
 | `git.merging.args` | empty | More arguments for `git merge`, such as `--no-ff`. |
 | `git.merging.squashMergeMessage` | `Squash merge {{selectedRef}} into {{currentBranch}}` | The message of a squash merge that commits. |
