@@ -1680,12 +1680,6 @@ impl App {
         self.conflicts_refreshed(&snapshot);
         self.say_what_stayed_stashed(&snapshot);
         self.head = Some(snapshot.head);
-        // This refresh shows what staging did: the renders it starts are the ones the
-        // selection carries on in.
-        let swaps = [self.main.swaps, self.secondary.swaps];
-        if let Some(carry_on) = &mut self.carry_on {
-            carry_on.swaps.get_or_insert(swaps);
-        }
         let [files_height, branches_height, commits_height, stash_height] =
             [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
                 .map(|panel| self.panel_height(panel));
@@ -1729,7 +1723,15 @@ impl App {
             files.refresh(snapshot.files)
         });
         self.bisect_refreshed(snapshot.bisect);
+        self.main.refreshed();
+        self.secondary.refreshed();
         let mut effects = self.show_selected_diff();
+        // This refresh shows what staging did: the renders it starts are the ones the
+        // selection carries on in.
+        let swaps = [&self.main, &self.secondary].map(DiffPane::swaps_before_latest);
+        if let Some(carry_on) = &mut self.carry_on {
+            carry_on.swaps.get_or_insert(swaps);
+        }
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.tree.rows().len(), height);

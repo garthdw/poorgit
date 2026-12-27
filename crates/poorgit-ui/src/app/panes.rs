@@ -3724,6 +3724,202 @@ diff --git a/file1 b/file1
         diff
     }
 
+    /// `file1`'s diff with every tenth of its lines from the fifth capitalised, and `inserted`
+    /// lines more after its first.
+    fn diff_with_lines_above(inserted: usize) -> Vec<Row> {
+        let mut diff = String::from("diff --git a/file1 b/file1\n--- a/file1\n+++ b/file1\n");
+        if inserted > 0 {
+            diff.push_str(&format!("@@ -1,1 +1,{} @@\n line001\n", 1 + inserted));
+            for at in 0..inserted {
+                diff.push_str(&format!("+inserted{at}\n"));
+            }
+        }
+        for changed in (15..400).step_by(10) {
+            let first = changed - 3;
+            diff.push_str(&format!("@@ -{first},7 +{},7 @@\n", first + inserted));
+            for at in first..changed + 4 {
+                if at == changed {
+                    diff.push_str(&format!("-line{at:03}\n+LINE{at:03}\n"));
+                } else {
+                    diff.push_str(&format!(" line{at:03}\n"));
+                }
+            }
+        }
+        text_rows(&diff)
+    }
+
+    /// The diff of a new `file1` of 200 lines, with `inserted` lines more after its first.
+    fn new_file_with_lines_above(inserted: usize) -> Vec<Row> {
+        let mut diff = format!(
+            "diff --git a/file1 b/file1\n--- /dev/null\n+++ b/file1\n@@ -0,0 +1,{} @@\n+line001\n",
+            200 + inserted
+        );
+        for at in 0..inserted {
+            diff.push_str(&format!("+inserted{at}\n"));
+        }
+        for at in 2..=200 {
+            diff.push_str(&format!("+line{at:03}\n"));
+        }
+        text_rows(&diff)
+    }
+
+    fn top_row(app: &App) -> Option<String> {
+        row_text(app, app.main.offset)
+    }
+
+    #[test]
+    fn keeps_scrolling_done_while_a_refresh_renders() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        rendered(
+            &mut app,
+            &render_request(&effects),
+            0,
+            diff_with_lines_above(0),
+            true,
+        );
+        app.main.offset = 100;
+        let again = refresh(&mut app);
+        key(&mut app, "J");
+        let scrolled = top_row(&app);
+        rendered(&mut app, &again, 0, diff_with_lines_above(0), true);
+        assert_eq!(top_row(&app), scrolled);
+    }
+
+    #[test]
+    fn stays_on_the_line_when_lines_are_inserted_above_it() {
+        for diff in [diff_with_lines_above, new_file_with_lines_above] {
+            let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+            rendered(&mut app, &render_request(&effects), 0, diff(0), true);
+            app.main.offset = 100;
+            let top = top_row(&app);
+            let again = refresh(&mut app);
+            rendered(&mut app, &again, 0, diff(7), true);
+            assert_eq!(top_row(&app), top);
+        }
+    }
+
+    #[test]
+    fn shows_what_is_added_at_the_top_to_whoever_is_there() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let request = render_request(&effects);
+        rendered(&mut app, &request, 0, diff_with_lines_above(0), true);
+        let again = refresh(&mut app);
+        rendered(&mut app, &again, 0, diff_with_lines_above(7), true);
+        assert_eq!(app.main.offset, 0);
+    }
+
+    #[test]
+    fn shows_a_long_diff_before_all_is_read_when_the_line_looked_at_goes() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let request = render_request(&effects);
+        let mut rows = new_file_with_lines_above(0);
+        rendered(&mut app, &request, 0, rows.clone(), true);
+        app.main.offset = 50;
+        let page = app.page(PaneId::Main);
+        rows[50 + page / 2] = text_row("+edited", Vec::new());
+        let again = refresh(&mut app);
+        read(&mut app, &again, &rows, 0, 50 + 2 * page);
+        assert!(app.main.pending_request().is_none());
+        assert_eq!(app.main.offset, 50);
+    }
+
+    #[test]
+    fn keeps_a_range_whose_end_is_not_read_yet() {
+        let rows = new_file_with_lines_above(0);
+        let mut app = focused_on(rows.clone(), true);
+        let selection = Selection {
+            cursor: 10,
+            anchor: 150,
+            mode: selection::Mode::Range {
+                sticky: true,
+                blocks: None,
+            },
+        };
+        app.main.selection = Some(selection);
+        app.main.offset = 5;
+        let again = refresh(&mut app);
+        let wanted = 5 + 2 * app.page(PaneId::Main);
+        assert!(wanted < 150);
+        read(&mut app, &again, &rows, 0, wanted);
+        rendered(&mut app, &again, wanted, rows[wanted..].to_vec(), true);
+        assert_eq!(app.main.selection, Some(selection));
+    }
+
+    #[test]
+    fn carries_on_after_staging_only_in_a_render_started_since() {
+        let changes = [5, 15, 25, 35];
+        let before = text_rows(&changed_lines(3, &changes));
+        let mut app = focused_on(before.clone(), true);
+        let outdated = render_into(
+            &snapshot(&mut app, vec![file(b"MM", "file1")]),
+            PaneId::Main,
+        );
+        key(&mut app, "<space>");
+        app.update(Message::Core(Event::Staged(Ok(Vec::new()))));
+        snapshot(&mut app, vec![file(b"MM", "file1")]);
+        rendered(&mut app, &outdated, 0, before, true);
+        assert!(app.carry_on.is_some(), "what was staged still shows");
+        let again = pending_request(&app);
+        let after = text_rows(&changed_lines(3, &changes[1..]));
+        rendered(&mut app, &again, 0, after, true);
+        assert!(app.carry_on.is_none());
+        let cursor = app.main.selection.map(|selection| selection.cursor);
+        assert_eq!(
+            cursor.and_then(|row| row_text(&app, row)).as_deref(),
+            Some("-line15")
+        );
+    }
+
+    #[test]
+    fn scrolls_past_what_is_read_while_a_refresh_renders() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        let rows = diff_with_lines_above(0);
+        let page = app.page(PaneId::Main);
+        read(&mut app, &render_request(&effects), &rows, 0, 2 * page);
+        let again = refresh(&mut app);
+        let mut effects = Vec::new();
+        for _ in 0..page {
+            effects.extend(key(&mut app, "J"));
+        }
+        let scrolled = app.main.offset;
+        effects.extend(read(&mut app, &again, &rows, 0, 2 * page));
+        assert_eq!(app.main.offset, scrolled);
+        assert!(
+            effects.iter().any(
+                |effect| matches!(effect, Effect::ReadRender { rows, .. } if *rows > 2 * page)
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn renders_again_for_a_refresh_that_comes_while_it_renders() {
+        let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
+        rendered(
+            &mut app,
+            &render_request(&effects),
+            0,
+            diff_with_lines_above(0),
+            true,
+        );
+        let again = refresh(&mut app);
+        let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(vec![file(b" M", "file1")]),
+        )))));
+        assert!(renders(&effects).is_empty(), "one at a time");
+        let effects = app.update(Message::Rendered {
+            pane: PaneId::Main,
+            request: again,
+            update: Ok(Update {
+                from: 0,
+                rows: diff_with_lines_above(0),
+                images: Vec::new(),
+                done: true,
+            }),
+        });
+        assert_eq!(renders(&effects).len(), 1);
+    }
+
     #[test]
     fn keeps_the_selected_line_where_it_is_as_the_context_changes() {
         let changes = [5, 15, 25, 35];
