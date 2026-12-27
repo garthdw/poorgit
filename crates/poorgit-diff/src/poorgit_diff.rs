@@ -1,5 +1,6 @@
 //! What each row of a rendered diff stands for: which file, and which of its lines.
 
+mod alignment;
 mod custom_patch;
 mod patch;
 pub mod selection;
@@ -143,6 +144,7 @@ impl DiffLine {
     }
 }
 
+pub use alignment::{AlignedRow, Alignment};
 pub use custom_patch::{CustomPatch, FileInPatch, ToggledFile};
 pub use patch::ChangeLine;
 
@@ -192,6 +194,16 @@ impl DiffLine {
             Kind::FileHeader | Kind::NoNewline => None,
         }
     }
+
+    /// The numbers a renderer may print beside the line.
+    fn numbers(&self) -> impl Iterator<Item = u32> {
+        let old_line = match self.kind {
+            Kind::Deleted { old_line, .. } => Some(old_line),
+            _ => None,
+        };
+        old_line.into_iter().chain(self.new_line())
+    }
+
     /// The change lines of the file the row stands for: its own, or every one a span covers.
     pub fn change_lines(&self) -> Vec<ChangeLine> {
         let lines = |range: &Option<RangeInclusive<u32>>, deleted| {

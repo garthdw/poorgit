@@ -39,6 +39,7 @@ futures = "0.3.34"
 gix = { git = "https://github.com/GitoxideLabs/gitoxide", rev = "ff7613fe7af85a2a311e29c888f626cb9114fdee", default-features = false, features = ["status", "revision", "async-notify", "sha1", "sha256", "max-performance"] }
 hsluv = "0.3.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+imara-diff = "0.2.0"
 insta = "1.49.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 libc = "0.2.191"

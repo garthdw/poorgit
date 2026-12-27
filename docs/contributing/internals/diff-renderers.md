@@ -27,6 +27,15 @@ A render stops once it has the rows asked for, and `DiffPane::read_more` asks fo
 
 The working tree's diff isn't read ahead. Each refresh renders it again, so the thumb would start over every few seconds.
 
+## Keeping the place
+
+A diff that renders again keeps the line looked at on its screen row, and the selection on its lines (`restore`). That line is the end of the selection on screen, or else the middle row. If it is gone, the nearest one that isn't stands in for it. The place is taken as the new rendering replaces the old one, so scrolling meanwhile counts.
+
+- **After a refresh**, rows are matched by their text (`Alignment`, in `poorgit-diff`), as lines added above change every number below them. Line numbers printed beside the text are left out of it. Until the whole diff is read, only a row among several unchanged ones counts, as a lone `}` may be another. A view at the very top with no selection stays there, to show what is added.
+- **With another renderer, width or context**, the files are the same but the text may not be, so lines are matched by their numbers (`Place`).
+
+A refresh that comes while a diff renders doesn't start it over, or a slow renderer would never show files that keep changing. What it renders is shown, and then rendered again (`Pending::is_outdated`).
+
 The desktop app does the same up to as many rows (`PoorgitModel.readAheadRows`).
 
 A renderer's output comes a line or so at a time, and both apps go through every row read so far with each update. The render therefore gathers what it reads into an update every `UPDATE_INTERVAL`. It doesn't wait that long once it has the rows asked for or the renderer has finished, so that the first screen shows at once.

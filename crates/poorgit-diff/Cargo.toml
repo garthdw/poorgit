@@ -10,6 +10,7 @@ description = "What each row of a diff stands for, and the patches that stage it
 path = "src/poorgit_diff.rs"
 
 [dependencies]
+imara-diff.workspace = true
 osc1717e.workspace = true
 regex.workspace = true
 

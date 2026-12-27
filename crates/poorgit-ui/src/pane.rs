@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{DiffRequest, Effect, Move};
 use crate::diffstat;
-use crate::restore::Restore;
+use crate::restore::{Restored, Shown};
 use crate::scrolling;
 use crate::search::{Match, Search};
 
@@ -173,10 +173,11 @@ pub struct Place {
 #[derive(Debug)]
 struct Pending {
     rendering: Rendering,
-    /// Where to put the view, for a re-render of the diff on screen whose rows can be told apart.
-    restore: Option<Restore>,
     /// Whether it is shown from the top without the selection, though it is of the same content.
     starts_over: bool,
+    /// Whether the files may have changed since it started. It is shown all the same, and then
+    /// rendered again: starting over each time would never show files that keep changing.
+    is_outdated: bool,
 }
 
 /// What a pending rendering is ready for.
@@ -231,13 +232,17 @@ impl DiffPane {
                 .into_iter()
                 .collect();
         }
-        let shown = self
-            .shown
-            .as_ref()
-            .filter(|shown| shown.diff.request.same_content(&request));
-        let offset = if shown.is_some() { self.offset } else { 0 };
-        let restore = shown.and_then(|shown| Restore::new(shown, offset, page, self.selection));
-        self.start(request, restore, offset + 2 * page)
+        let is_shown =
+            (self.shown.as_ref()).is_some_and(|shown| shown.diff.request.same_content(&request));
+        let offset = if is_shown { self.offset } else { 0 };
+        self.start(request, offset + 2 * page)
+    }
+
+    /// The repository may have changed, and with it what the render under way is of.
+    pub fn refreshed(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.is_outdated = !pending.rendering.diff.request.source.is_of_commits();
+        }
     }
 
     /// Renders the diff again now that the order of its files is known, unless it is being read:
@@ -253,7 +258,7 @@ impl DiffPane {
             .filter(|request| is_untouched && request.in_order)
         {
             Some(request) => {
-                let effects = self.start(request.clone(), None, 2 * page);
+                let effects = self.start(request.clone(), 2 * page);
                 if let Some(pending) = &mut self.pending {
                     pending.starts_over = true;
                 }
@@ -263,12 +268,7 @@ impl DiffPane {
         }
     }
 
-    fn start(
-        &mut self,
-        request: DiffRequest,
-        restore: Option<Restore>,
-        rows_wanted: usize,
-    ) -> Vec<Effect> {
+    fn start(&mut self, request: DiffRequest, rows_wanted: usize) -> Vec<Effect> {
         self.pending = Some(Pending {
             rendering: Rendering {
                 diff: ShownDiff::new(request.clone(), None),
@@ -279,8 +279,8 @@ impl DiffPane {
                 select_rows: OnceCell::new(),
                 has_entities: OnceCell::new(),
             },
-            restore,
             starts_over: false,
+            is_outdated: false,
         });
         vec![Effect::Render {
             pane: self.id,
@@ -312,6 +312,13 @@ impl DiffPane {
     pub fn latest_request(&self) -> Option<&DiffRequest> {
         let shown = self.shown.as_ref().map(|shown| &shown.diff.request);
         self.pending_request().or(shown)
+    }
+
+    /// `swaps` as it is until the diff last asked for is shown: one more than now if a render
+    /// that is outdated is shown first.
+    pub fn swaps_before_latest(&self) -> u64 {
+        let outdated = self.pending.as_ref().is_some_and(|it| it.is_outdated);
+        self.swaps + u64::from(outdated)
     }
 
     /// Whether the whole of the diff to show is read, with no other about to replace it.
@@ -358,14 +365,25 @@ impl DiffPane {
             .and_then(|shown| shown.line_at(self.offset))
             .unwrap_or_default();
         let mut changed_from = update.from;
+        let mut is_outdated = false;
         if let Some(pending) = self
             .pending
             .as_mut()
             .filter(|pending| &pending.rendering.diff.request == request)
         {
             apply(&mut pending.rendering, update);
-            match pending.progress(page, top) {
+            let shown = (self.shown.as_ref())
+                .filter(|_| same_content)
+                .map(|rendering| Shown {
+                    rendering,
+                    offset: self.offset,
+                    page,
+                    selection: self.selection,
+                })
+                .filter(|shown| shown.has_place_in(&pending.rendering.diff.request));
+            match pending.progress(page, shown, top) {
                 Progress::Show { offset, selection } => {
+                    is_outdated = pending.is_outdated;
                     self.shown = self.pending.take().map(|pending| pending.rendering);
                     changed_from = 0;
                     self.swaps += 1;
@@ -410,6 +428,9 @@ impl DiffPane {
         self.take_in_rest();
         self.clamp_left();
         self.find_matches(changed_from);
+        if is_outdated && let Some(shown) = &self.shown {
+            return self.start(shown.diff.request.clone(), self.offset + 2 * page);
+        }
         // All of its matches are counted.
         let unread = self.shown.as_ref().is_some_and(|shown| !shown.done);
         if self.search.is_some() && unread {
@@ -550,8 +571,16 @@ impl DiffPane {
         // The diff of the working tree is rendered again on each refresh, which would have the
         // scrollbar start over.
         let reads_ahead = shown.diff.request.source.is_of_commits() && height < READ_AHEAD;
-        if self.pending.is_some() {
-            vec![]
+        if let Some(pending) = self.pending_request() {
+            // What is shown is read no further once another render has taken its place.
+            let runs_out =
+                pending.same_content(&shown.diff.request) && self.offset + 2 * page > height;
+            let wanted = self.offset + 3 * page;
+            if runs_out && !self.is_asked_for(wanted) {
+                vec![self.read_until(wanted)]
+            } else {
+                vec![]
+            }
         } else if (reads_ahead || self.selects_unread()) && height >= shown.rows_wanted {
             vec![self.read_until((2 * height).max(self.offset + 3 * page))]
         } else if self.offset + 2 * page > height {
@@ -559,6 +588,11 @@ impl DiffPane {
         } else {
             vec![]
         }
+    }
+
+    /// Whether the render under way is to read `rows` rows already.
+    fn is_asked_for(&self, rows: usize) -> bool {
+        (self.pending.as_ref()).is_some_and(|pending| pending.rendering.rows_wanted >= rows)
     }
 
     /// What each row of the rendering shown stands for, as far as selecting goes.
@@ -742,9 +776,9 @@ impl DiffPane {
 }
 
 impl Pending {
-    /// `top` is the row and its line to show at the top without a restore, or when the restore
-    /// finds none of its lines in the rendering.
-    fn progress(&mut self, page: usize, top: (usize, usize)) -> Progress {
+    /// `shown` is the rendering of the same diff on screen, if there is one to keep the place of,
+    /// and `top` the row and its line to show at the top when none of its lines are found.
+    fn progress(&mut self, page: usize, shown: Option<Shown>, top: (usize, usize)) -> Progress {
         let rendering = &self.rendering;
         let (row, line) = top;
         let offset = rendering.top(row)
@@ -756,24 +790,26 @@ impl Pending {
                     .map_or(0, |row| row.height() - 1),
             );
         if rendering.done {
-            let found = self
-                .restore
-                .as_ref()
-                .and_then(|restore| restore.find_complete(rendering));
-            let (offset, selection) = found.unwrap_or((offset, None));
-            return Progress::Show { offset, selection };
+            return match shown.and_then(|shown| shown.find_in(rendering)) {
+                Some(Restored {
+                    offset, selection, ..
+                }) => Progress::Show { offset, selection },
+                None => Progress::Show {
+                    offset,
+                    selection: None,
+                },
+            };
         }
         let height = rendering.height();
-        let found = match &mut self.restore {
+        let found = match shown {
             None => (row < rendering.diff.rows().len()).then_some((offset, offset, None)),
             // Looked for only as each batch asked for arrives, so that a long diff isn't searched
             // once per update.
             Some(_) if height < self.rendering.rows_wanted => None,
-            Some(restore) => restore
-                .find_early(rendering)
-                .map(|(row, offset, selection)| {
-                    (offset, offset.max(rendering.top(row)), selection)
-                }),
+            Some(shown) => shown.find_in(rendering).map(|found| {
+                let lowest = found.offset.max(rendering.top(found.row));
+                (found.offset, lowest, found.selection)
+            }),
         };
         match found {
             // Wait for a screenful below the line as well, rather than show it stranded at
