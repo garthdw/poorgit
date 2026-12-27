@@ -754,8 +754,8 @@ esac"#,
         let fetch = |remotes: &[&HostedRemote], marked: Option<&str>| {
             forges.fetch_from_base(
                 remotes.iter().map(|&remote| remote.clone()).collect(),
-                |setting| {
-                    assert_eq!(setting.key, "gh-resolved");
+                |key| {
+                    assert_eq!(key, "gh-resolved");
                     Ok(marked.map(str::to_owned))
                 },
                 |_, base| Ok(base.name.clone()),

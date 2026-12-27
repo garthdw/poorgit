@@ -20,7 +20,7 @@ use poorgit_hosting::pull_request::{
 use serde::{Deserialize, Serialize};
 
 use crate::lock;
-use crate::pull_requests::{log_cache_error, pull_request_line};
+use crate::pull_requests::{hosted_remotes, log_cache_error, pull_request_line};
 
 /// The open pull requests, and the remote they go into.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,10 +136,10 @@ impl Reviews {
         workdir: &Path,
         show: impl FnOnce(Loaded),
     ) -> Result<Fetched<Loaded>> {
-        let remotes = self.remotes(&mut lock(head_repo))?;
+        let remotes = hosted_remotes(&mut lock(head_repo), &self.forges, &self.services)?;
         self.forges.fetch_from_base(
             remotes,
-            |setting| lock(repo).remote_with_setting(setting.key),
+            |key| lock(repo).remote_with_setting(key),
             |forge, base| {
                 if !self.has_loaded.swap(true, Ordering::Relaxed)
                     && let Some(cached) = self.cached(workdir, base)
@@ -165,14 +165,6 @@ impl Reviews {
         let mut pull_requests = cached.pull_requests.iter();
         let is_of_base = cached.remote == base.name && pull_requests.all(|it| it.repo == base.repo);
         is_of_base.then_some(cached)
-    }
-
-    /// The remotes on an enabled forge.
-    fn remotes(&self, repo: &mut Repo) -> Result<Vec<HostedRemote>> {
-        repo.reopen()?;
-        let remotes = repo.remote_urls();
-        let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
-        Ok(self.forges.remotes(remotes, &self.services))
     }
 
     /// Reads the threads and remarks on `pull_request`.

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use poorgit_diff::Kind;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{Branch, Commit, CommitStatus, Remote, Repo};
@@ -49,6 +49,18 @@ impl Follower {
 
     pub(crate) fn want(&self) {
         self.wanted.store(true, Ordering::Relaxed);
+    }
+
+    /// Makes `remote`'s repository the one pull requests go into, marking it as its forge has it,
+    /// and has them fetched again.
+    pub(crate) fn set_base_remote(&self, repo: &mut Repo, remote: &str) -> Result<()> {
+        self.want();
+        let remotes = hosted_remotes(repo, &self.forges, &self.services)?;
+        let hosted = (remotes.iter().find(|it| it.name == remote)).with_context(|| {
+            format!("No remote {remote} is on a service enabled for pull requests")
+        })?;
+        let setting = self.forges.for_repo(&hosted.repo)?.base_setting();
+        repo.add_remote_setting(remote, setting.key, setting.value)
     }
 
     /// Reads the cache the first time, tells the frontend of any news, and returns the fetch to
@@ -96,6 +108,19 @@ impl Follower {
     }
 }
 
+/// The remotes of `repo` on an enabled forge, as its config has them now. `services` is as
+/// `HostedRepo::of_remote` has it.
+pub(crate) fn hosted_remotes(
+    repo: &mut Repo,
+    forges: &Forges,
+    services: &BTreeMap<String, String>,
+) -> Result<Vec<HostedRemote>> {
+    repo.reopen()?;
+    let remotes = repo.remote_urls();
+    let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
+    Ok(forges.remotes(remotes, services))
+}
+
 /// What a fetch asks for: the newest pull requests from each of `branches`, by their names on
 /// their remotes, into one of `remotes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +149,7 @@ pub(crate) fn fetch(
 ) -> Result<Fetched<Vec<PullRequest>>> {
     let fetched = forges.fetch_from_base(
         fetch.remotes,
-        |setting| lock(repo).remote_with_setting(setting.key),
+        |key| lock(repo).remote_with_setting(key),
         |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
     )?;
     if let Fetched::Found(pull_requests) = &fetched

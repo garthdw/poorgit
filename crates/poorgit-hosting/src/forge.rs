@@ -176,37 +176,23 @@ impl Forges {
             .collect()
     }
 
-    /// How to mark the remote at `url` as the one pull requests go into. `services` is as
-    /// `HostedRepo::of_remote` has it.
-    pub fn base_setting(
-        &self,
-        url: &str,
-        services: &BTreeMap<String, String>,
-    ) -> Result<BaseSetting> {
-        let repo = HostedRepo::of_remote(url, services)?;
-        Ok(self.for_repo(&repo)?.base_setting())
-    }
-
     /// lazygit's `refreshGithubPullRequests`: what `fetch` gets from the one of `remotes` that
     /// pull requests go into, of those whose hosts the user is signed in to. `marked` finds the
-    /// remote that has a setting.
+    /// remote that has the setting of a key.
     pub fn fetch_from_base<T>(
         &self,
         remotes: Vec<HostedRemote>,
-        marked: impl Fn(BaseSetting) -> Result<Option<String>>,
+        marked: impl Fn(&str) -> Result<Option<String>>,
         fetch: impl FnOnce(&dyn Forge, &HostedRemote) -> Result<T>,
     ) -> Result<Fetched<T>> {
         let remotes = self.signed_in(remotes)?;
         if remotes.is_empty() {
             return Ok(Fetched::NoRemotes);
         }
-        let mut chosen = None;
-        for forge in &self.0 {
-            let has_remotes = (remotes.iter()).any(|it| it.repo.provider == forge.provider());
-            if chosen.is_none() && has_remotes {
-                chosen = marked(forge.base_setting())?;
-            }
-        }
+        let chosen = (self.0.iter())
+            .filter(|forge| (remotes.iter()).any(|it| it.repo.provider == forge.provider()))
+            .find_map(|forge| marked(forge.base_setting().key).transpose())
+            .transpose()?;
         let Some(base) = base_remote(&remotes, chosen.as_deref()) else {
             return Ok(Fetched::AskBase(remotes));
         };
