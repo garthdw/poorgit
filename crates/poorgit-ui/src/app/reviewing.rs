@@ -13,7 +13,7 @@ use poorgit_diff::selection::{self, Selection};
 use poorgit_filetree::Node;
 use poorgit_git::bstr::BString;
 use poorgit_git::{File, short_hash};
-use poorgit_hosting::forge::Fetched;
+use poorgit_hosting::forge::{Fetched, HostedRemote};
 use poorgit_hosting::pull_request::{
     AutoMerge, Comment, Merge, MergeMethod, MergeOffer, ReviewChange, ReviewRequest, Reviewable,
     StackLink, Thread, Threads, Verdict, ViewedState,
@@ -21,8 +21,8 @@ use poorgit_hosting::pull_request::{
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, DELETING, Effect, LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move,
-    NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING, View,
+    Action, App, DELETING, Effect, FINDING_BASE_REMOTES, LOADING_MERGES, LOADING_REVIEWS,
+    LOADING_STACK_LINK, Move, NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -776,6 +776,21 @@ impl App {
         vec![Effect::Core(Command::Review(load))]
     }
 
+    pub(super) fn find_base_remotes(&mut self) -> Vec<Effect> {
+        self.statuses.start(FINDING_BASE_REMOTES);
+        vec![Effect::Core(Command::Review(
+            ReviewCommand::FindBaseRemotes,
+        ))]
+    }
+
+    pub(super) fn base_remotes_found(&mut self, found: Result<Vec<HostedRemote>, String>) {
+        self.statuses.stop(FINDING_BASE_REMOTES);
+        match found {
+            Ok(remotes) => self.ask_for_base_remote(remotes),
+            Err(why) => self.notice = Some(why),
+        }
+    }
+
     /// Asks whether to put `pull_request` in a stack as `link` says.
     pub(super) fn stack_link_loaded(
         &mut self,
@@ -1051,6 +1066,11 @@ impl App {
             &keys.branches.stack_pull_request,
             Action::StackPullRequest,
             can_stack.then_some("Stack"),
+        ));
+        view_keys.push((
+            &keys.branches.select_base_repository,
+            Action::SelectBaseRepository,
+            (self.remotes.items.len() > 1).then_some("Base repository"),
         ));
         view_keys
     }
@@ -1413,6 +1433,43 @@ mod tests {
     }
 
     #[test]
+    fn changes_which_remote_pull_requests_go_into() {
+        let mut app = app_reviewing(&[7]);
+        let find = [Effect::Core(Command::Review(
+            ReviewCommand::FindBaseRemotes,
+        ))];
+        assert_eq!(key(&mut app, "b"), find);
+        assert_eq!(shown_status(&app).as_deref(), Some("Checking the remotes"));
+        let found = Ok(hosted_remotes(&app));
+        let effects = app.update(Message::Core(Event::Review(ReviewEvent::BaseRemotesFound(
+            found,
+        ))));
+        assert_eq!(effects, [], "the menu takes keys at once");
+        assert_eq!(shown_status(&app), None);
+        assert_eq!(
+            menu_labels(&app),
+            [
+                (None, "origin  fork/repo".into()),
+                (None, "upstream  parent/repo".into()),
+            ]
+        );
+        assert_eq!(
+            key(&mut app, "<enter>"),
+            [Effect::Core(Command::Change(
+                poorgit_core::Change::SetBaseRemote("origin".into())
+            ))]
+        );
+        reviews_loaded(&mut app, vec![]);
+        assert_eq!(hint_names(&app), ["Base repository"]);
+        key(&mut app, "b");
+        app.update(Message::Core(Event::Review(ReviewEvent::BaseRemotesFound(
+            Err("no remotes".into()),
+        ))));
+        assert_eq!(app.popups.shown(), None);
+        assert_eq!(app.notice.as_deref(), Some("no remotes"));
+    }
+
+    #[test]
     fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
         let mut app = app_reviewing(&[7, 6]);
         assert_eq!(
@@ -1422,7 +1479,8 @@ mod tests {
                 "Submit review",
                 "Merge",
                 "Open in browser",
-                "Changes since"
+                "Changes since",
+                "Base repository"
             ]
         );
         assert_eq!(app.pane_title(PaneId::Main), "#7 · PR 7");

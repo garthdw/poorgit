@@ -588,6 +588,7 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
     use crate::{ReviewCommand as Rc, ReviewEvent as Re};
     let commands = [
         Rc::LoadReviews,
+        Rc::FindBaseRemotes,
         Rc::FetchReviewCommits {
             commits: commits.clone(),
             base_tip: None,
@@ -634,6 +635,7 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
         let refusal = match next(&mut events).await? {
             Event::Review(
                 Re::ReviewsLoaded(Err(error))
+                | Re::BaseRemotesFound(Err(error))
                 | Re::CommentDeleted {
                     result: Err(error), ..
                 }

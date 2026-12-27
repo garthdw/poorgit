@@ -73,6 +73,10 @@ Review either from its first row down. The list shows neither mark while you fil
 
 When you start poorgit again, the tab shows the list as you last saw it until GitHub answers. While you are in the list, it loads again after each [background fetch](../configuration.md#refreshing-and-fetching), once a minute by default. Press `R` to load it at once, or `/` to filter it by title, author or number.
 
+### Choose the repository
+
+If you have several remotes, such as your fork and the original, the list shows the pull requests into one of them. That is the one you chose here or with `gh repo set-default`, or else the remote called `upstream`. poorgit asks if it can't tell. To change it, press `b` in the list and select the remote. The marks beside your branches change with it.
+
 ### Go through its files
 
 The files show in place of the list, each with its diff in the main panel. Select a directory for the diff of all its files, or `/` for the whole diff.

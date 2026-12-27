@@ -30,8 +30,8 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         "no remotes"
     }
 
-    fn is_signed_in(&self, _host: &str) -> anyhow::Result<bool> {
-        Ok(true)
+    fn is_signed_in(&self, host: &str) -> anyhow::Result<bool> {
+        Ok(host != "signed-out.dev")
     }
 
     fn base_setting(&self) -> poorgit_hosting::forge::BaseSetting {
@@ -158,6 +158,38 @@ pub(super) fn hosted_remote(name: &str, url: &str) -> Result<poorgit_hosting::fo
         name: name.into(),
         repo: poorgit_hosting::HostedRepo::of_remote(url, &std::collections::BTreeMap::new())?,
     })
+}
+
+#[cfg(feature = "reviews")]
+#[tokio::test]
+async fn finds_the_remotes_signed_in_to_for_pull_requests_to_go_into() -> Result<()> {
+    let dir = repo_with_commits(1)?;
+    let work = "git@signed-out.dev:me/repo.git";
+    git(dir.path(), &["remote", "add", "work", work])?;
+    let settings = Settings {
+        forges: Forges::new(vec![Arc::new(FakeForge::default())]),
+        services: [("signed-out.dev".into(), "github:signed-out.dev".into())].into(),
+        ..quiet()
+    };
+    let (session, mut events) = open(dir.path(), settings, FetchTimes::default())?;
+    let find = Command::Review(crate::ReviewCommand::FindBaseRemotes);
+
+    session.send(find.clone());
+    let Event::Review(crate::ReviewEvent::BaseRemotesFound(found)) = next(&mut events).await?
+    else {
+        anyhow::bail!("something else happened");
+    };
+    assert_eq!(found, Err("no remotes".into()));
+
+    let url = "git@github.com:me/repo.git";
+    git(dir.path(), &["remote", "add", "origin", url])?;
+    session.send(find);
+    let Event::Review(crate::ReviewEvent::BaseRemotesFound(found)) = next(&mut events).await?
+    else {
+        anyhow::bail!("something else happened");
+    };
+    assert_eq!(found, Ok(vec![hosted_remote("origin", url)?]));
+    Ok(())
 }
 
 #[cfg(feature = "pull-requests")]

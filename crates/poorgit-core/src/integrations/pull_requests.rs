@@ -60,7 +60,7 @@ impl Follower {
             format!("No remote {remote} is on a service enabled for pull requests")
         })?;
         let setting = self.forges.for_repo(&hosted.repo)?.base_setting();
-        repo.add_remote_setting(remote, setting.key, setting.value)
+        repo.move_remote_setting(remote, setting.key, setting.value)
     }
 
     /// Reads the cache the first time, tells the frontend of any news, and returns the fetch to
