@@ -692,13 +692,16 @@ impl App {
 
     /// Asks whether to put the selected pull request in a stack with those that it builds on.
     pub(super) fn load_stack_link(&mut self) -> Vec<Effect> {
-        let Some(selected) = self.reviews.list.selected().cloned() else {
+        let list = &self.reviews.list;
+        let Some(selected) = list.selected() else {
             return vec![];
         };
+        let load = ReviewCommand::LoadStackLink {
+            likely_below: reviews::likely_below(&list.items, selected),
+            pull_request: Box::new(selected.clone()),
+        };
         self.statuses.start(LOADING_STACK_LINK);
-        vec![Effect::Core(Command::Review(ReviewCommand::LoadStackLink(
-            Box::new(selected),
-        )))]
+        vec![Effect::Core(Command::Review(load))]
     }
 
     /// Asks whether to put `pull_request` in a stack as `link` says.
@@ -3012,13 +3015,16 @@ mod tests {
     #[test]
     fn stacks_a_pull_request_as_its_hosting_service_has_it_now() {
         let mut app = app_reviewing(&[5, 6, 7]);
+        app.reviews.list.items[0].based_on = Some(6);
         let member = |number| StackMember {
             number,
             title: String::new(),
         };
         let loaded = |app: &mut App, link| {
-            let selected = Box::new(reviewable(app, 5));
-            let load = Command::Review(ReviewCommand::LoadStackLink(selected));
+            let load = Command::Review(ReviewCommand::LoadStackLink {
+                pull_request: Box::new(app.reviews.list.items[0].clone()),
+                likely_below: vec![reviewable(app, 6).id],
+            });
             assert_eq!(key(app, "s"), [Effect::Core(load)]);
             app.update(Message::Core(Event::Review(ReviewEvent::StackLinkLoaded {
                 pull_request: Box::new(reviewable(app, 5)),
