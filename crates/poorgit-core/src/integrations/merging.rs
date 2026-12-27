@@ -208,7 +208,7 @@ pub fn turning_off(auto_merge: &AutoMerge) -> (String, String) {
     };
     (
         format!("Turn off auto-merge of {numbers}"),
-        format!("GitHub will no longer merge {numbers} once {once} ready."),
+        format!("{numbers} will no longer be merged once {once} ready."),
     )
 }
 

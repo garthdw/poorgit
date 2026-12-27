@@ -2865,7 +2865,7 @@ mod tests {
         assert_eq!(app.notice, None);
         assert_eq!(
             logged_commands(&app),
-            ["Error fetching pull requests from GitHub: API rate limit exceeded"]
+            ["Error fetching pull requests: API rate limit exceeded"]
         );
         assert!(app.pull_requests.of("feature").is_some(), "the last found");
     }
