@@ -52,7 +52,7 @@ poorgit doesn't have these features of lazygit:
 | Files | Separate sections for staged and unstaged files, and discarding only the staged changes of a file |
 | Commits | Choosing which branches the whole graph shows, and the detailed graph style |
 | Large repositories | Loading all commits in the background, and cutting the long lines of the graph |
-| Branches | Logs of a branch other than git's own, such as one with the graph of the commits panel |
+| Branches | Choosing what a branch's log looks like, such as one with the columns of the commits panel |
 | Stacked branches | An offer to push or pull the branches below in the stack too |
 | Screen modes | The extra columns that commits and branches show in the half and full screen modes |
 | The mouse | Resizing the side panels, and scrolling sideways with the wheel |

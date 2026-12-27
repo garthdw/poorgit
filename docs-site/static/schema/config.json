@@ -502,10 +502,8 @@
       "additionalProperties": false,
       "properties": {
         "allBranchesLogCmds": {
-          "default": [
-            "git log --graph --all --color=always --abbrev-commit --decorate --date=relative --pretty=medium"
-          ],
-          "description": "The git commands that show the log of all branches, which `a` in the status panel goes\nthrough.",
+          "default": [],
+          "description": "The git commands that show the log of all branches, which `a` in the status panel goes\nthrough. Without any, it shows one with the graph of the commits.",
           "items": {
             "type": "string"
           },

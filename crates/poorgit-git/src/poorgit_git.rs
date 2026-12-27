@@ -2148,19 +2148,22 @@ impl Commands {
         GitCommand::reading(&self.workdir, args)
     }
 
-    /// The log of `branch` that lazygit's default `git.branchLogCmd` shows.
-    pub fn branch_log_command(&self, branch: &str) -> GitCommand {
+    /// The log of `branch`, or of every ref without one. It is in the format of lazygit's default
+    /// log, but with each commit's parents after its hash and in the order of `--graph`, for
+    /// `poorgit-renderer`'s `LogGraph` to draw one.
+    pub fn log_command(&self, branch: Option<&str>) -> GitCommand {
         GitCommand::reading(
             &self.workdir,
             [
                 "log",
-                "--graph",
+                "--topo-order",
+                "--parents",
                 "--color=always",
                 "--abbrev-commit",
                 "--decorate",
                 "--date=relative",
                 "--pretty=medium",
-                branch,
+                branch.unwrap_or("--all"),
                 "--",
             ],
         )

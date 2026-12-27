@@ -12,7 +12,7 @@ use poorgit_git::{
     Commands, DiffOptions, DiffSide, File, GitCommand, IndexCopy, LineCounts, OrderFile, Repo,
     ToolDiff,
 };
-use poorgit_renderer::{Render, Update, Values, diff_options, file_order};
+use poorgit_renderer::{LogGraph, Render, Update, Values, diff_options, file_order};
 use tokio::runtime::Handle;
 
 use crate::protocol::{Command, Event, OnEvent};
@@ -25,14 +25,15 @@ pub enum Source {
     Side(DiffSide),
     /// A commit, by its hash.
     Commit(String),
-    /// The log of a branch, as lazygit shows it, under the header of its pull request, if it
-    /// has one, as terminal output.
+    /// The log of a branch, beside a graph like that of the commits, under the header of its pull
+    /// request, if it has one, as terminal output.
     Log {
         branch: String,
         header: Option<String>,
     },
-    /// The log that this command shows, one of `git.allBranchesLogCmds`.
-    AllBranchesLog(String),
+    /// The log that this command shows, one of `git.allBranchesLogCmds`, or without one, that of
+    /// all branches in the look of a branch's.
+    AllBranchesLog(Option<String>),
     /// A stash entry, by index.
     Stash(usize),
     /// A path of a commit, against its first parent or nothing for a root commit.
@@ -490,8 +491,9 @@ fn start_render(
                 }
             }
             Source::Commit(hash) => commands.show_command(hash, &paths, &options)?,
-            Source::Log { branch, .. } => commands.branch_log_command(branch),
-            Source::AllBranchesLog(command) => commands.configured_log_command(command)?,
+            Source::Log { branch, .. } => commands.log_command(Some(branch)),
+            Source::AllBranchesLog(Some(command)) => commands.configured_log_command(command)?,
+            Source::AllBranchesLog(None) => commands.log_command(None),
             Source::Stash(index) => commands.stash_show_command(*index, &options),
             Source::CommitFile { hash, parent } => {
                 commands.commit_diff_command(hash, parent.as_deref(), &paths, &options)?
@@ -517,11 +519,16 @@ fn start_render(
         } => format!("{header}\r\n{}\r\n", "─".repeat(values.width.into())).into_bytes(),
         _ => hidden.map_or_else(Vec::new, |hidden| hidden.notice.clone().into_bytes()),
     };
+    let has_log_graph = matches!(
+        request.source,
+        Source::Log { .. } | Source::AllBranchesLog(None)
+    );
     let start = |(command, index), renderer| {
         let on_update = on_update.clone();
         let render = Render::start(
             command,
             prefix.clone(),
+            has_log_graph.then(|| LogGraph::new(values.background)),
             renderer,
             values,
             wanted.rows,

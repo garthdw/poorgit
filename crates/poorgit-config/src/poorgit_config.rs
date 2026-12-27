@@ -418,7 +418,7 @@ pub struct Git {
     /// The branches a commit on which counts as merged, by local name.
     pub main_branches: Vec<String>,
     /// The git commands that show the log of all branches, which `a` in the status panel goes
-    /// through.
+    /// through. Without any, it shows one with the graph of the commits.
     pub all_branches_log_cmds: Vec<String>,
     /// Whether to fetch as a repository opens, then every `refresher.fetchInterval` seconds.
     pub auto_fetch: bool,
@@ -524,11 +524,7 @@ impl Default for Git {
             skip_hook_prefix: "WIP".into(),
             parse_emoji: false,
             main_branches: vec!["master".into(), "main".into()],
-            all_branches_log_cmds: vec![
-                "git log --graph --all --color=always --abbrev-commit --decorate --date=relative \
-                 --pretty=medium"
-                    .into(),
-            ],
+            all_branches_log_cmds: Vec::new(),
             auto_fetch: true,
             auto_stage_resolved_conflicts: true,
             fetch_all: true,

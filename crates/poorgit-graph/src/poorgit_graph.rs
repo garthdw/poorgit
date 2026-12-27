@@ -4,6 +4,9 @@
 
 use std::ops::Range;
 
+use md5::{Digest as _, Md5};
+use poorgit_config::Background;
+
 const COMMIT_SYMBOL: &str = "○";
 const MERGE_SYMBOL: &str = "◎";
 
@@ -78,6 +81,43 @@ impl Pipe {
     }
 }
 
+/// Works out the pipes of commits given one at a time, children before parents, as when they are
+/// drawn while git still lists them.
+#[derive(Debug)]
+pub struct Layout<Hash> {
+    /// The last row's pipes, each with the commit it leads to, or `None` for the empty tree.
+    pipes: Vec<(Pipe, Option<Hash>)>,
+    next_row: u32,
+}
+
+impl<Hash> Default for Layout<Hash> {
+    fn default() -> Self {
+        Self {
+            pipes: Vec::new(),
+            next_row: 0,
+        }
+    }
+}
+
+impl<Hash: Clone + PartialEq> Layout<Hash> {
+    /// The pipes of the row of the next commit.
+    pub fn push(&mut self, hash: Hash, parents: impl IntoIterator<Item = Hash>) -> Vec<Pipe> {
+        if self.next_row == 0 {
+            let start = Pipe {
+                from: None,
+                to_empty_tree: false,
+                from_pos: 0,
+                to_pos: 0,
+                kind: PipeKind::Starts,
+            };
+            self.pipes.push((start, Some(hash.clone())));
+        }
+        self.pipes = next_pipes(&self.pipes, self.next_row, hash, parents);
+        self.next_row += 1;
+        self.pipes.iter().map(|(pipe, _)| *pipe).collect()
+    }
+}
+
 /// The pipes of each commit's row. They depend only on the commits' hashes and parents, not on
 /// how they are drawn.
 #[derive(Debug, Default)]
@@ -89,23 +129,10 @@ impl Graph {
     /// The graph of commits given by hash and parents, in the order they are listed, children
     /// before parents.
     pub fn new<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) -> Self {
-        let mut pipes = Vec::new();
-        let rows = (0..)
-            .zip(commits)
-            .map(|(row, (hash, parents))| {
-                if row == 0 {
-                    let start = Pipe {
-                        from: None,
-                        to_empty_tree: false,
-                        from_pos: 0,
-                        to_pos: 0,
-                        kind: PipeKind::Starts,
-                    };
-                    pipes.push((start, Some(hash)));
-                }
-                pipes = next_pipes(&pipes, row, hash, parents);
-                pipes.iter().map(|(pipe, _)| *pipe).collect()
-            })
+        let mut layout = Layout::default();
+        let rows = commits
+            .into_iter()
+            .map(|(hash, parents)| layout.push(hash, parents.iter().map(String::as_str)))
             .collect();
         Self { rows }
     }
@@ -148,19 +175,21 @@ impl Graph {
 }
 
 /// The pipes of `row`, each with the commit it leads to, or `None` for the empty tree.
-fn next_pipes<'a>(
-    previous: &[(Pipe, Option<&'a str>)],
+fn next_pipes<Hash: Clone + PartialEq>(
+    previous: &[(Pipe, Option<Hash>)],
     row: u32,
-    hash: &'a str,
-    parents: &'a [String],
-) -> Vec<(Pipe, Option<&'a str>)> {
+    hash: Hash,
+    parents: impl IntoIterator<Item = Hash>,
+) -> Vec<(Pipe, Option<Hash>)> {
     let this = Some(hash);
+    let mut parents = parents.into_iter();
+    let first_parent = parents.next();
     // A pipe that ended on the previous row has no bearing on this one, and nor does the pipe
     // from a root commit to the empty tree, since no commit comes after a root commit.
-    let current: Vec<(Pipe, Option<&str>)> = previous
+    let current: Vec<(Pipe, Option<Hash>)> = previous
         .iter()
         .filter(|(pipe, to)| pipe.kind != PipeKind::Terminates && to.is_some())
-        .copied()
+        .cloned()
         .collect();
     // A commit no pipe leads to, as in `git log --all`, goes at the far end.
     let pos = current.iter().find(|(_, to)| *to == this).map_or_else(
@@ -174,8 +203,8 @@ fn next_pipes<'a>(
         |(pipe, _)| pipe.to_pos,
     );
 
-    // Where a pipe ends.
-    let mut taken = Vec::<u32>::new();
+    // Where a pipe ends, the one to the first parent included.
+    let mut taken = vec![pos];
     // Where a pipe starts, ends or passes through.
     let mut traversed = Vec::<u32>::new();
     let traversed_by_continuing: Vec<u32> = current
@@ -184,15 +213,15 @@ fn next_pipes<'a>(
         .map(|(pipe, _)| pipe.to_pos)
         .collect();
 
-    let mut pipes = Vec::with_capacity(current.len() + parents.len());
+    let mut pipes = Vec::with_capacity(current.len() + 2);
     let starts = Pipe {
         from: Some(row),
-        to_empty_tree: parents.is_empty(),
+        to_empty_tree: first_parent.is_none(),
         from_pos: pos,
         to_pos: pos,
         kind: PipeKind::Starts,
     };
-    pipes.push((starts, parents.first().map(String::as_str)));
+    pipes.push((starts, first_parent));
 
     for (pipe, to) in &current {
         let (to_pos, kind) = if *to == this {
@@ -203,12 +232,12 @@ fn next_pipes<'a>(
         } else {
             continue;
         };
-        pipes.push((pipe.moved(to_pos, kind), *to));
+        pipes.push((pipe.moved(to_pos, kind), to.clone()));
         traversed.extend(pipe.to_pos.min(to_pos)..=pipe.to_pos.max(to_pos));
         taken.push(to_pos);
     }
 
-    for parent in parents.iter().skip(1) {
+    for parent in parents {
         // A new pipe can't end where another ends, nor where a continuing pipe passes.
         let available = (0..)
             .find(|spot| !taken.contains(spot) && !traversed_by_continuing.contains(spot))
@@ -232,7 +261,7 @@ fn next_pipes<'a>(
                 }
                 last = spot;
             }
-            pipes.push((pipe.moved(last, PipeKind::Continues), *to));
+            pipes.push((pipe.moved(last, PipeKind::Continues), to.clone()));
             traversed.extend(last..=pipe.to_pos);
         }
     }
@@ -260,6 +289,19 @@ struct Cell<S> {
 }
 
 impl<S: Copy> Cell<S> {
+    /// One without lines.
+    fn empty(style: S) -> Self {
+        Self {
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            cell_type: CellType::Connection,
+            style,
+            right_style: None,
+        }
+    }
+
     fn set_up(&mut self, style: S) {
         self.up = true;
         self.style = style;
@@ -325,6 +367,52 @@ pub fn commit_cell(pipes: &[Pipe]) -> (usize, bool) {
     (cell, starts > 1)
 }
 
+/// The last cell that a row with `pipes` draws in.
+fn last_cell(pipes: &[Pipe]) -> usize {
+    pipes.iter().map(Pipe::right).max().unwrap_or(0)
+}
+
+/// The line of a commit with `pipes`, where `style` gives the style of the lines that start at a
+/// row.
+pub fn render_commit<S: Copy + PartialEq>(
+    pipes: &[Pipe],
+    style: impl Fn(usize) -> S,
+    default: S,
+) -> Vec<Span<S>> {
+    render_pipes(pipes, 0, |row| ("", style(row)), None, default, default)
+}
+
+/// The lines that go on down from a commit with `pipes`, as wide as its own line, for the rest of
+/// what is shown of it.
+pub fn render_below<S: Copy + PartialEq>(
+    pipes: &[Pipe],
+    style: impl Fn(usize) -> S,
+    default: S,
+) -> Vec<Span<S>> {
+    let mut cells = vec![Cell::empty(default); last_cell(pipes) + 1];
+    for pipe in pipes {
+        if pipe.kind != PipeKind::Terminates && !pipe.to_empty_tree {
+            let style = pipe.start_row().map_or(default, &style);
+            let cell = &mut cells[pipe.end_cell()];
+            cell.set_up(style);
+            cell.set_down(style);
+        }
+    }
+    joined(&cells)
+}
+
+/// The text of `cells`, in as few spans as their styles allow.
+fn joined<S: Copy + PartialEq>(cells: &[Cell<S>]) -> Vec<Span<S>> {
+    let mut spans: Vec<Span<S>> = Vec::with_capacity(cells.len() * 2);
+    for span in cells.iter().flat_map(Cell::spans) {
+        match spans.last_mut() {
+            Some((text, style)) if *style == span.1 => text.push_str(&span.0),
+            _ => spans.push(span),
+        }
+    }
+    spans
+}
+
 fn render_pipes<'a, S: Copy + PartialEq>(
     pipes: &[Pipe],
     row: usize,
@@ -334,19 +422,8 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     highlight: S,
 ) -> Vec<Span<S>> {
     let (commit_pos, is_merge) = commit_cell(pipes);
-    let max_pos = pipes.iter().map(Pipe::right).max().unwrap_or(0);
-    let mut cells = vec![
-        Cell {
-            up: false,
-            down: false,
-            left: false,
-            right: false,
-            cell_type: CellType::Connection,
-            style: default,
-            right_style: None,
-        };
-        max_pos + 1
-    ];
+    let max_pos = last_cell(pipes);
+    let mut cells = vec![Cell::empty(default); max_pos + 1];
 
     let render_pipe = |cells: &mut [Cell<S>], pipe: &Pipe, style: S, override_right: bool| {
         let (left, right) = (pipe.left(), pipe.right());
@@ -422,15 +499,7 @@ fn render_pipes<'a, S: Copy + PartialEq>(
     } else {
         CellType::Commit
     };
-
-    let mut spans: Vec<Span<S>> = Vec::with_capacity(cells.len() * 2);
-    for span in cells.iter().flat_map(Cell::spans) {
-        match spans.last_mut() {
-            Some((text, style)) if *style == span.1 => text.push_str(&span.0),
-            _ => spans.push(span),
-        }
-    }
-    spans
+    joined(&cells)
 }
 
 fn box_drawing_chars(
@@ -455,6 +524,37 @@ fn box_drawing_chars(
         (false, false, false, true) => ("╶", "─"),
         (false, false, false, false) => (" ", " "),
     }
+}
+
+/// lazygit's colour for an author, as red, green and blue: a hue, saturation and lightness picked
+/// by a hash of the name, in HSLuv so that every author reads about as well against the background.
+pub fn author_color(name: &str, background: Background) -> [u8; 3] {
+    let hash = Md5::digest(name.as_bytes());
+    // lazygit's `randFloat`: the bytes summed modulo 100, as a fraction.
+    let fraction = |bytes: &[u8]| {
+        f64::from(
+            bytes
+                .iter()
+                .fold(0u32, |sum, &byte| (sum + u32::from(byte)) % 100),
+        ) / 100.0
+    };
+    let (hue, saturation, lightness) = (
+        fraction(&hash[0..4]),
+        fraction(&hash[4..8]),
+        fraction(&hash[8..12]),
+    );
+    let min_lightness = match background {
+        Background::Dark => 0.57,
+        Background::Light => 0.31,
+    };
+    let (red, green, blue) = hsluv::hsluv_to_rgb(
+        hue * 360.0,
+        (0.8 + 0.2 * saturation) * 100.0,
+        (min_lightness + 0.15 * lightness) * 100.0,
+    );
+    // Clamped to 0–1 first, each fits a byte.
+    let byte = |channel: f64| (channel.clamp(0.0, 1.0) * 255.0) as u8;
+    [red, green, blue].map(byte)
 }
 
 #[cfg(test)]
@@ -854,5 +954,61 @@ mod tests {
             graph.pipes(3).is_empty(),
             "a row past the graph has no lines"
         );
+    }
+
+    #[test]
+    fn carries_lines_on_below_a_commit() {
+        let commits: [(&str, &[&str]); 5] = [
+            ("1", &["2", "3"]),
+            ("3", &["4"]),
+            ("2", &["4"]),
+            ("4", &["5"]),
+            ("5", &[]),
+        ];
+        let mut layout = Layout::default();
+        let mut lines = Vec::new();
+        for (hash, parents) in commits {
+            let pipes = layout.push(hash, parents.iter().copied());
+            for spans in [
+                render_commit(&pipes, |_| 'd', 'd'),
+                render_below(&pipes, |_| 'd', 'd'),
+            ] {
+                lines.push(spans.into_iter().map(|(text, _)| text).collect::<String>());
+            }
+        }
+        assert_eq!(
+            lines,
+            [
+                "◎─╮ ",
+                "│ │ ",
+                "│ ○ ",
+                "│ │ ",
+                "○ │ ",
+                "│ │ ",
+                "○─╯ ",
+                "│   ",
+                "○ ",
+                "  "
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merge_no_line_leads_to_starts_a_line_to_each_parent() {
+        assert_eq!(
+            drawn(&[("1", &["2"]), ("3", &["2", "4"])], None),
+            expected(
+                "1 ○
+                 3 │ ◎─╮"
+            )
+        );
+    }
+
+    #[test]
+    fn gives_each_author_a_lasting_colour_of_their_own() {
+        let colour = author_color("Jesse Duffield", Background::Dark);
+        assert_eq!(colour, author_color("Jesse Duffield", Background::Dark));
+        assert_ne!(colour, author_color("Stefan Haller", Background::Dark));
+        assert_ne!(colour, author_color("Jesse Duffield", Background::Light));
     }
 }
