@@ -42,7 +42,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 imara-diff = "0.2.0"
 insta = "1.49.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
-libc = "0.2.191"
+libc = "0.2.192"
 # A fork whose `ghostty-main` branch builds a Ghostty commit newer than the release upstream pins.
 libghostty-vt = { git = "https://github.com/garthdw/libghostty-rs", rev = "f51b264b8751cd76f0cbd50f036bab9c695c6ac2", default-features = false, features = ["vendored"] }
 md-5 = "0.11.0"
@@ -80,7 +80,7 @@ shell-words = "1.1.1"
 tempfile = "3.27.0"
 terminal-colorsaurus = "1.0.3"
 ts-rs = "12.0.1"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 unicode-width = "0.2.3"
 uniffi = "0.33.0"
 uuid = { version = "1.30.0", features = ["v4", "serde"] }
