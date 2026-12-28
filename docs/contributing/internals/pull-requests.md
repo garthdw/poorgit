@@ -79,6 +79,8 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 `universal.select` marks the files selected in the list, or the one that the diff has at the selection, and then goes to the next in the same way. If they are all viewed it takes the marks off, and stays. In the diff, it does nothing while another file's diff is rendering: pressing the key again before that shows neither marks a file unseen nor takes the last mark off.
 
+While the key is held it only marks, or only takes marks off, whichever it did first (`App::held_mark`), so it doesn't take the last file's mark off again. Few terminals say when a key is released, so the event loop goes by the time between presses (`LastKey`), and sends `Message::KeyRepeat` for one that is held: the same key within 550 ms, then within 250 ms of each repeat. A second long wait means that it was released. The kitty keyboard protocol does say, but it also changes how other keys arrive, such as `<ctrl+[>` for escape.
+
 ### Changes since
 
 `branches.showChangesSince` (`W`) narrows a pull request's diff and files to the changes since an earlier head: that of the user's last submitted review, which GitHub gives even while another is pending, or one of the last commits. `Review::show_since` holds the choice, and the diff's `Source::CommitRange` then starts from that commit instead of the merge base.

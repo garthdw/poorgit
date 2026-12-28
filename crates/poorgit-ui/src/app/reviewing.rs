@@ -189,21 +189,14 @@ impl App {
     /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
     /// marks them as not. That shows at once, and is taken back if it can't be sent.
     pub(super) fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let Some((files, review)) = self.reviews.files_in_review() else {
-            return vec![];
-        };
-        let nodes = files.tree.nodes(files.list.selected_range());
-        let selected: Vec<_> = nodes.into_iter().flat_map(Node::files).collect();
-        let (mark, is_viewed) = match review.toggle_viewed(selected) {
-            Ok(marked) => marked,
-            Err(refused) => return self.refuse(refused),
-        };
-        self.statuses.start(SAVING_VIEWED);
-        let mut effects = vec![Effect::Core(mark)];
-        if is_viewed {
-            effects.extend(self.select_next_unviewed());
-        }
-        effects
+        let height = self.panel_height(self.focused);
+        self.toggle_viewed_of(
+            |files| {
+                let nodes = files.tree.nodes(files.list.selected_range());
+                nodes.into_iter().flat_map(Node::files).collect()
+            },
+            |files, review| files.select_next_unviewed(review, height),
+        )
     }
 
     /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
@@ -227,15 +220,37 @@ impl App {
                 Some(path.to_owned())
             })
             .unwrap_or_else(|| shown.diff.request.path.to_string());
+        self.toggle_viewed_of(
+            |files| {
+                let files = files.tree.files().iter();
+                files.filter(|file| file.path == path).collect()
+            },
+            |files, review| files.select_unviewed_after(review, &path, height),
+        )
+    }
+
+    /// Marks the files that `pick` gives as viewed, and shows the one that `select_next` selects,
+    /// or marks them as not. While the key is held it goes on doing the one, or it would take the
+    /// mark off the last file as soon as it is made.
+    fn toggle_viewed_of(
+        &mut self,
+        pick: impl FnOnce(&reviews::Files) -> Vec<&File>,
+        select_next: impl FnOnce(&mut reviews::Files, &Review) -> Result<(), &'static str>,
+    ) -> Vec<Effect> {
         let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
-        let read = files.tree.files().iter().filter(|file| file.path == path);
-        let (mark, is_viewed) = match review.toggle_viewed(read.collect()) {
-            Ok(marked) => marked,
+        let picked = pick(files);
+        let is_viewed = review.toggles_to_viewed(&picked);
+        if self.held_mark.is_some_and(|held| held != is_viewed) {
+            return vec![];
+        }
+        let mark = match review.mark(picked, is_viewed) {
+            Ok(mark) => mark,
             Err(refused) => return self.refuse(refused),
         };
-        let next = is_viewed.then(|| files.select_unviewed_after(review, &path, height));
+        self.held_mark = Some(is_viewed);
+        let next = is_viewed.then(|| select_next(files, review));
         self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
@@ -1194,8 +1209,8 @@ mod tests {
         UNVIEWED, alert_message, app_loading_reviews, app_reviewing, app_with, app_with_commits,
         app_with_pull_requests, app_with_review_files, changes, comment, confirm_title,
         empty_snapshot, fetch_review_commits, file, files_read, forty_hunks, from_start,
-        hint_names, hosted_remotes, key, listed_paths, load_reviews, marks, menu_labels,
-        menu_title, order_files, pending_request, plain_rows, render_into, rendered,
+        hint_names, hosted_remotes, key, key_repeat, listed_paths, load_reviews, marks,
+        menu_labels, menu_title, order_files, pending_request, plain_rows, render_into, rendered,
         review_commits, review_commits_fetched, review_diff, review_files_loaded, review_source,
         reviewable, reviews_loaded, selected, selected_review_path, sent, shown_status, text_box,
         text_rows, type_text, viewed_loaded,
@@ -1776,6 +1791,39 @@ mod tests {
         assert_eq!(viewed_count(&app), Some((3, 4)));
         assert_eq!(selected_review_path(&app), "test.rs");
         assert!(app.main_focused);
+    }
+
+    #[test]
+    fn only_marks_or_only_takes_marks_off_while_the_key_is_held() {
+        let mut app = app_with_review_files(&UNVIEWED);
+        key(&mut app, "<space>");
+        for _ in 0..4 {
+            key_repeat(&mut app, "<space>");
+        }
+        assert_eq!(viewed_count(&app), Some((4, 4)));
+        assert_all_viewed(&app);
+
+        let last = marks(&["test.rs"], false)(&app);
+        assert_eq!(key(&mut app, "<space>"), [last], "pressed again");
+        assert_eq!(key_repeat(&mut app, "<space>"), []);
+        assert_eq!(viewed_count(&app), Some((3, 4)));
+
+        key(&mut app, "<space>");
+        assert_eq!(viewed_count(&app), Some((4, 4)));
+    }
+
+    #[test]
+    fn keeps_the_mark_on_the_last_file_read_while_the_key_is_held() {
+        let mut app = app_with_review_files(&[("src/a.rs", ViewedState::Unviewed)]);
+        review_diff_rendered(&mut app, &["src/a.rs"]);
+        key(&mut app, "<enter>");
+        key(&mut app, "<space>");
+        assert_eq!(viewed_count(&app), Some((1, 1)));
+        assert_eq!(key_repeat(&mut app, "<space>"), []);
+        assert_eq!(viewed_count(&app), Some((1, 1)));
+
+        key(&mut app, "<space>");
+        assert_eq!(viewed_count(&app), Some((0, 1)));
     }
 
     #[test]

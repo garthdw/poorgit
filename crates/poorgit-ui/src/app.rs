@@ -630,6 +630,8 @@ pub enum Message {
     /// What the repository's session says.
     Core(Event),
     Key(Key),
+    /// A key sent again while it is held.
+    KeyRepeat(Key),
     Mouse {
         kind: Mouse,
         column: u16,
@@ -1045,6 +1047,8 @@ pub struct App {
     popup_arrived: bool,
     /// Whether the last key pressed started what answers with a popup, which is then expected.
     asked_for_popup: bool,
+    /// Whether the key being held marks files as viewed, or as not, once it has marked any.
+    held_mark: Option<bool>,
     pub copied: Copied,
     pub pull_requests: PullRequests,
     /// The commit that the next rebase onto a branch leaves behind, with those below it.
@@ -1199,6 +1203,7 @@ impl App {
             updates_refs: false,
             popup_arrived: false,
             asked_for_popup: false,
+            held_mark: None,
             copied: Copied::default(),
             pull_requests: PullRequests::default(),
             marked_base: None,
@@ -1289,16 +1294,23 @@ impl App {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.main_focused.then_some(self.focused_pane);
         let side_view = (self.focused, self.view(self.focused));
-        let typed = matches!(message, Message::Key(_) | Message::Mouse { .. });
+        let typed = matches!(
+            message,
+            Message::Key(_) | Message::KeyRepeat(_) | Message::Mouse { .. }
+        );
         if matches!(
             message,
             Message::Key(_)
+                | Message::KeyRepeat(_)
                 | Message::Mouse {
                     kind: Mouse::Click | Mouse::Drag,
                     ..
                 }
         ) {
             self.hovered = None;
+        }
+        if typed && !matches!(message, Message::KeyRepeat(_)) {
+            self.held_mark = None;
         }
         let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
@@ -1375,7 +1387,7 @@ impl App {
                 self.popups.ask(question);
                 return self.handle(Message::Core(*event));
             }
-            Message::Key(key) => return self.key(&key),
+            Message::Key(key) | Message::KeyRepeat(key) => return self.key(&key),
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
