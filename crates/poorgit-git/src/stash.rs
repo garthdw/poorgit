@@ -338,7 +338,7 @@ impl RepoStash<'_> {
         Ok(paths)
     }
 
-    /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
+    /// What applying stash entry `index` would lose for good, as `RepoMerge::losses`. git refuses to
     /// put back untracked files over others.
     pub fn losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
         let entry = stash_ref(index);

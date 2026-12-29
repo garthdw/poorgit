@@ -159,12 +159,12 @@ impl RepoMerge<'_> {
         }
     }
 
-    /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
+    /// What cherry-picking `hashes` would lose for good, as `losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
         self.repo.losses().replaying(hashes, false)
     }
 
-    /// What reverting `hashes` would lose for good, as `merge_losses`.
+    /// What reverting `hashes` would lose for good, as `losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
         self.repo.losses().replaying(hashes, true)
     }

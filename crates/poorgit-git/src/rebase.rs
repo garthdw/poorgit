@@ -217,7 +217,7 @@ impl RepoRebase<'_> {
         Ok(command)
     }
 
-    /// The command that does `rebase`, as `rebase_command`.
+    /// The command that does `rebase`, as `command`.
     pub fn onto_command(&self, editor: &Path, rebase: &RebaseOnto) -> Result<GitCommand> {
         let edit = if rebase.interactive {
             TodoEdit::Break(Vec::new())
@@ -261,7 +261,7 @@ impl RepoRebase<'_> {
         }
     }
 
-    /// `git rebase --interactive` as `rebase_command`, but with git's editor open on the
+    /// `git rebase --interactive` as `command`, but with git's editor open on the
     /// messages it asks for, as rewording in the editor does.
     pub fn in_editor_command(
         &self,
@@ -274,7 +274,7 @@ impl RepoRebase<'_> {
         Ok(command)
     }
 
-    /// `git rebase --interactive` as `rebase_command`, keeping the commits that become empty,
+    /// `git rebase --interactive` as `command`, keeping the commits that become empty,
     /// as one does that a patch moved below it already has.
     pub fn keeping_emptied_command(
         &self,
