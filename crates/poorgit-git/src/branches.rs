@@ -118,7 +118,7 @@ impl Repo {
     /// Checks out local branch `name`, discarding every change to tracked files and what else is in
     /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
     pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
-        let plan = self.plan_reset(&Reset::To {
+        let plan = self.reset().plan(&Reset::To {
             to: format!("refs/heads/{name}"),
             mode: ResetMode::Hard,
             head: None,

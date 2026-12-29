@@ -491,12 +491,12 @@ pub fn discard(
             repo.checkout_files(hash, path)?;
         }
         DiscardOp::Reset(reset) => {
-            let plan = repo.plan_reset(reset)?;
+            let plan = repo.reset().plan(reset)?;
             if asks(plan.losses()) {
                 return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
-            repo.carry_out_reset(&plan)?;
+            repo.reset().carry_out(&plan)?;
         }
     }
     Ok(())

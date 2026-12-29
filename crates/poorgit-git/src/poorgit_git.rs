@@ -65,7 +65,7 @@ pub use rebase::{
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use repo::{Head, Repo, short_hash};
-pub use reset::{Reset, ResetMode, ResetPlan};
+pub use reset::{RepoReset, Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};

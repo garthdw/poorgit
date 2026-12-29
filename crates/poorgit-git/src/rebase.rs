@@ -569,9 +569,9 @@ impl Repo {
         }
         let mut losses = match (operation, step) {
             (_, OperationStep::Continue) => Vec::new(),
-            (Operation::Rebase, OperationStep::Skip) => self.hard_reset_losses("HEAD")?,
+            (Operation::Rebase, OperationStep::Skip) => self.reset().hard_losses("HEAD")?,
             (Operation::Rebase, OperationStep::Abort) => match self.rebase_orig_head() {
-                Some(from) => self.hard_reset_losses(&from)?,
+                Some(from) => self.reset().hard_losses(&from)?,
                 None => Vec::new(),
             },
             (Operation::ApplyPatches, OperationStep::Abort) => {

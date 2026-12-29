@@ -61,11 +61,24 @@ impl ResetPlan {
     }
 }
 
+/// Resetting `HEAD`, the index and the working tree.
+#[derive(Clone, Copy)]
+pub struct RepoReset<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Resetting `HEAD`, the index and the working tree.
+    pub fn reset(&self) -> RepoReset<'_> {
+        RepoReset { repo: self }
+    }
+}
+
+impl RepoReset<'_> {
     /// How to do `reset`. It never deletes a repository in this one, nor a linked worktree.
-    pub fn plan_reset(&self, reset: &Reset) -> Result<ResetPlan> {
-        let status = self.reading(STATUS).stdout()?;
-        let index = self.gix.index_or_empty()?;
+    pub fn plan(&self, reset: &Reset) -> Result<ResetPlan> {
+        let status = self.repo.reading(STATUS).stdout()?;
+        let index = self.repo.gix.index_or_empty()?;
         let (submodules, files): (Vec<File>, Vec<File>) =
             parse_porcelain(&status)?.into_iter().partition(|file| {
                 index
@@ -79,7 +92,7 @@ impl Repo {
         let mut losses = Vec::new();
         match reset {
             Reset::To { to, mode, head } => {
-                self.check_head_is_still(head.as_deref())?;
+                self.repo.check_head_is_still(head.as_deref())?;
                 losses.extend(self.operation_ended_by(*mode));
                 match mode {
                     ResetMode::Soft => {}
@@ -91,7 +104,7 @@ impl Repo {
                         losses.extend(loss(DiscardLoss::Uncommitted, paths(&only_staged)));
                     }
                     ResetMode::Hard => {
-                        let overwritten = self.overwritten_by_reset(to)?;
+                        let overwritten = self.overwritten(to)?;
                         losses.extend(loss(DiscardLoss::Uncommitted, paths(&tracked)));
                         losses.extend(loss(DiscardLoss::Overwritten, &overwritten));
                     }
@@ -99,7 +112,7 @@ impl Repo {
             }
             Reset::Everything => {
                 let untracked = self.without_repositories(untracked)?;
-                let mut in_the_way = self.overwritten_by_reset("HEAD")?;
+                let mut in_the_way = self.overwritten("HEAD")?;
                 in_the_way.retain(|path| !untracked.iter().any(|file| file.path == *path));
                 discards = self.plan_deletion(&untracked)?;
                 losses.extend(self.operation_ended_by(ResetMode::Hard));
@@ -111,7 +124,10 @@ impl Repo {
                 let mut unstaged = tracked;
                 // All there is of a file that is only intended to be added is unstaged.
                 unstaged.retain(|file| file.has_unstaged_changes() && file.short_status != *b" A");
-                discards = self.discard().plan(Discards::Unstaged, &unstaged, &[])?;
+                discards = self
+                    .repo
+                    .discard()
+                    .plan(Discards::Unstaged, &unstaged, &[])?;
                 losses.extend(loss(DiscardLoss::Uncommitted, paths(&unstaged)));
             }
             Reset::Untracked => {
@@ -120,7 +136,7 @@ impl Repo {
                 losses.extend(loss(DiscardLoss::Untracked, paths(&untracked)));
             }
             Reset::Staged => {
-                if !self.has_commits()? {
+                if !self.repo.has_commits()? {
                     bail!("There is no commit to take the staged files back to");
                 }
                 if let Some(file) = tracked.iter().find(|file| file.has_merge_conflicts()) {
@@ -148,15 +164,15 @@ impl Repo {
     }
 
     /// Does what `plan` says.
-    pub fn carry_out_reset(&self, plan: &ResetPlan) -> Result<()> {
+    pub fn carry_out(&self, plan: &ResetPlan) -> Result<()> {
         // Before a reset, which can put a file where an untracked one was.
-        self.discard().carry_out(&plan.discards)?;
+        self.repo.discard().carry_out(&plan.discards)?;
         match &plan.reset {
-            Reset::To { to, mode, .. } => self.reset(to, *mode, None),
+            Reset::To { to, mode, .. } => self.run(to, *mode, None),
             Reset::Everything => {
-                self.reset("HEAD", ResetMode::Hard, None)?;
-                for path in self.modes_in_head(&plan.submodules)?.keys() {
-                    self.reset_submodule(path.as_bstr())?;
+                self.run("HEAD", ResetMode::Hard, None)?;
+                for path in self.repo.modes_in_head(&plan.submodules)?.keys() {
+                    self.repo.reset_submodule(path.as_bstr())?;
                 }
                 Ok(())
             }
@@ -168,7 +184,7 @@ impl Repo {
     /// What is under way that a reset ends, as git has it do for all but a rebase, which goes on
     /// from where it is reset to. git refuses a soft reset in a merge.
     pub(crate) fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
-        let operation = self.operation()?;
+        let operation = self.repo.operation()?;
         let goes_on = matches!(operation, Operation::Rebase | Operation::ApplyPatches)
             || (operation, mode) == (Operation::Merge, ResetMode::Soft);
         (!goes_on).then_some(DiscardLoss::Operation(operation))
@@ -178,7 +194,7 @@ impl Repo {
     fn without_repositories(&self, untracked: Vec<File>) -> Result<Vec<File>> {
         let mut files = Vec::new();
         for file in untracked {
-            let full = self.full_path(file.path.as_bstr())?;
+            let full = self.repo.full_path(file.path.as_bstr())?;
             if self.repository_at(&full)?.is_none() {
                 files.push(file);
             }
@@ -188,7 +204,8 @@ impl Repo {
 
     /// Plans deleting `untracked`, and the directories that leaves empty.
     fn plan_deletion(&self, untracked: &[File]) -> Result<DiscardPlan> {
-        self.discard()
+        self.repo
+            .discard()
             .plan(Discards::Unstaged, untracked, &[".".into()])
     }
 
@@ -208,26 +225,32 @@ impl Repo {
         let mut patch = tempfile::NamedTempFile::new().context("couldn't make a file")?;
         let patch_path = patch.path().display().to_string();
         let output = format!("--output={patch_path}");
-        self.reading([&STAGED[..], &PATCH, &["--diff-filter=d", &output, "--"]].concat())
+        self.repo
+            .reading([&STAGED[..], &PATCH, &["--diff-filter=d", &output, "--"]].concat())
             .stdout()?;
         let deleted = ["--name-only", "-z", "--diff-filter=D", "--"];
-        let deleted = self.reading([&STAGED[..], &deleted].concat()).stdout()?;
+        let deleted = self
+            .repo
+            .reading([&STAGED[..], &deleted].concat())
+            .stdout()?;
         // git refuses to put back a file that is still there, as `git rm --cached` leaves it. Its
         // deletion is only staged, so there is nothing to put back.
         let mut gone = Vec::new();
         for path in nul_separated(&deleted).map(BStr::new) {
-            if !self.is_file_named(path)? {
+            if !self.repo.is_file_named(path)? {
                 gone.push(path);
             }
         }
-        let gone =
-            self.git_on_paths(self.reading([&STAGED[..], &PATCH, &["--"]].concat()), &gone)?;
+        let gone = self.repo.git_on_paths(
+            self.repo.reading([&STAGED[..], &PATCH, &["--"]].concat()),
+            &gone,
+        )?;
         patch.as_file_mut().seek(SeekFrom::End(0))?;
         patch.write_all(&gone)?;
         patch.flush()?;
         // git takes an empty patch for an error.
         if patch.as_file().metadata()?.len() > 0 {
-            self.run_git(&[
+            self.repo.run_git(&[
                 "apply",
                 "--reverse",
                 "--whitespace=nowarn",
@@ -235,16 +258,11 @@ impl Repo {
                 &patch_path,
             ])?;
         }
-        self.reset("HEAD", ResetMode::Mixed, None)
+        self.run("HEAD", ResetMode::Mixed, None)
     }
 
     /// Moves `HEAD` to `to`, with `reflog_action`, if any, naming why in the reflog.
-    pub(crate) fn reset(
-        &self,
-        to: &str,
-        mode: ResetMode,
-        reflog_action: Option<&str>,
-    ) -> Result<()> {
+    pub(crate) fn run(&self, to: &str, mode: ResetMode, reflog_action: Option<&str>) -> Result<()> {
         let mode = match mode {
             ResetMode::Soft => "--soft",
             ResetMode::Mixed => "--mixed",
@@ -253,30 +271,37 @@ impl Repo {
         // `submodule.recurse` would have it lose the changes in submodules.
         let reset = ["reset", "--no-recurse-submodules", mode, to, "--"];
         let action = reflog_action.map(|action| ("GIT_REFLOG_ACTION", action));
-        self.writing(reset).with_env(action.as_slice()).stdout()?;
+        self.repo
+            .writing(reset)
+            .with_env(action.as_slice())
+            .stdout()?;
         Ok(())
     }
 
     /// The files a hard reset to `to` would overwrite that git has no copy of, besides the changes
     /// that it shows. Fails where the reset would delete a repository, or write in one, which git
     /// does without asking.
-    pub(crate) fn overwritten_by_reset(&self, to: &str) -> Result<Vec<BString>> {
-        if to == "HEAD" && !self.has_commits()? {
+    pub(crate) fn overwritten(&self, to: &str) -> Result<Vec<BString>> {
+        if to == "HEAD" && !self.repo.has_commits()? {
             return Ok(Vec::new());
         }
-        let written = self.deleted(&[&["diff"], &DELETED[..], &[to, "--"]].concat())?;
-        let places = self.in_the_way(&written)?;
+        let written = self
+            .repo
+            .deleted(&[&["diff"], &DELETED[..], &[to, "--"]].concat())?;
+        let places = self.repo.in_the_way(&written)?;
         for place in &places {
-            if let Some(repository) = self.repository_at(&self.full_path(place.as_bstr())?)? {
+            if let Some(repository) = self.repository_at(&self.repo.full_path(place.as_bstr())?)? {
                 bail!(
                     "a hard reset would overwrite the repository at {}. You need to move or \
                      delete it first.",
-                    self.shown_path(&repository)
+                    self.repo.shown_path(&repository)
                 );
             }
         }
-        let untracked =
-            self.git_on_paths(self.reading(["ls-files", "-z", "--others", "--"]), &places)?;
+        let untracked = self.repo.git_on_paths(
+            self.repo.reading(["ls-files", "-z", "--others", "--"]),
+            &places,
+        )?;
         let untracked: Vec<BString> = nul_separated(&untracked).map(BString::from).collect();
         let mut overwritten = self.changed_from(to, &untracked)?;
         overwritten.extend(self.hidden_edits()?);
@@ -285,11 +310,11 @@ impl Repo {
 
     /// The assume-unchanged files that are edited, which git overwrites without showing it.
     pub(crate) fn hidden_edits(&self) -> Result<BTreeSet<BString>> {
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let mut hidden = Vec::new();
         for entry in index.entries() {
             let path = entry.path(&index);
-            if entry.flags.contains(Flags::ASSUME_VALID) && self.file_at(path)?.is_some() {
+            if entry.flags.contains(Flags::ASSUME_VALID) && self.repo.file_at(path)?.is_some() {
                 hidden.push(path.to_owned());
             }
         }
@@ -298,14 +323,14 @@ impl Repo {
 
     /// What a hard reset to `to` would lose for good besides the changes that git shows, as
     /// `overwritten_by_reset`.
-    pub(crate) fn hard_reset_losses(&self, to: &str) -> Result<Vec<DiscardLoss>> {
-        let overwritten = self.overwritten_by_reset(to)?;
+    pub(crate) fn hard_losses(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+        let overwritten = self.overwritten(to)?;
         Ok(Vec::from_iter(loss(DiscardLoss::Overwritten, &overwritten)))
     }
 
     /// Fails where a hard reset to `to` would lose what stashing the changes doesn't save.
     pub(crate) fn check_overwrites_nothing(&self, to: &str) -> Result<()> {
-        if let Some(path) = self.overwritten_by_reset(to)?.first() {
+        if let Some(path) = self.overwritten(to)?.first() {
             bail!(
                 "a hard reset would overwrite {path}, which git has no copy of. You need to move, \
                  commit or delete it first."
@@ -337,18 +362,25 @@ impl Repo {
             "--",
         ];
         let (committed, differing) = with_temporary_index(|env| {
-            self.reading(["read-tree", commit]).with_env(env).stdout()?;
+            self.repo
+                .reading(["read-tree", commit])
+                .with_env(env)
+                .stdout()?;
             Ok((
-                self.git_on_paths(self.reading(["ls-files", "-z", "--"]).with_env(env), paths)?,
-                self.git_on_paths(self.reading(diff).with_env(env), paths)?,
+                self.repo.git_on_paths(
+                    self.repo.reading(["ls-files", "-z", "--"]).with_env(env),
+                    paths,
+                )?,
+                self.repo
+                    .git_on_paths(self.repo.reading(diff).with_env(env), paths)?,
             ))
         })?;
         let committed: BTreeSet<&[u8]> = nul_separated(&committed).collect();
         let differing: BTreeSet<&[u8]> = nul_separated(&differing).collect();
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let mut changed = BTreeSet::new();
         for path in paths {
-            let is_there = self.file_at(path.as_bstr())?.is_some();
+            let is_there = self.repo.file_at(path.as_bstr())?.is_some();
             let left_out = !is_there
                 && index
                     .entry_by_path(path.as_bstr())
@@ -367,7 +399,7 @@ impl Repo {
 
     /// The repository that `path` is in, or the first that is in it, other than this one.
     fn repository_at(&self, path: &Path) -> Result<Option<PathBuf>> {
-        match self.parents(path).find(|parent| is_repository(parent)) {
+        match self.repo.parents(path).find(|parent| is_repository(parent)) {
             Some(above) => Ok(Some(above.to_owned())),
             None => repository_within(path),
         }
@@ -455,8 +487,8 @@ mod tests {
 
     /// What `reset` would lose, and the status once it is done.
     fn outcome(repo: &Repo, reset: &Reset) -> Result<(Vec<DiscardLoss>, Vec<String>)> {
-        let plan = repo.plan_reset(reset)?;
-        repo.carry_out_reset(&plan)?;
+        let plan = repo.reset().plan(reset)?;
+        repo.reset().carry_out(&plan)?;
         let status = repo.reading(["status", "--porcelain"]).stdout()?;
         let status = status.lines().map(|line| line.to_str_lossy().into_owned());
         Ok((plan.losses, status.collect()))
@@ -542,7 +574,7 @@ mod tests {
             git add .; git commit -qm other; git checkout -q main; echo main > both
             git add .; git commit -qm main; git merge other || true; echo changed > kept";
         let (_dir, repo) = repo_after(script)?;
-        assert!(repo.plan_reset(&Reset::Unstaged).is_err());
+        assert!(repo.reset().plan(&Reset::Unstaged).is_err());
         Ok(())
     }
 
@@ -729,7 +761,7 @@ mod tests {
         ];
         for (script, expected) in cases {
             let (_dir, repo) = repo_after(script)?;
-            assert_eq!(repo.overwritten_by_reset("old")?, expected, "{script}");
+            assert_eq!(repo.reset().overwritten("old")?, expected, "{script}");
         }
         Ok(())
     }
@@ -745,7 +777,7 @@ mod tests {
             "git -c protocol.file.allow=always submodule --quiet add ./ file",
         ] {
             let (_dir, repo) = repo_after(script)?;
-            assert!(repo.overwritten_by_reset("old").is_err(), "{script}");
+            assert!(repo.reset().overwritten("old").is_err(), "{script}");
         }
         Ok(())
     }

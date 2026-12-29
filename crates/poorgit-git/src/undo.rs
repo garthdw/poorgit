@@ -59,16 +59,16 @@ impl Repo {
         self.check_nothing_under_way()?;
         let action = if redo { REDO_ACTION } else { UNDO_ACTION };
         match step {
-            Step::SoftReset(to) => self.reset(to, ResetMode::Soft, Some(action)),
+            Step::SoftReset(to) => self.reset().run(to, ResetMode::Soft, Some(action)),
             Step::HardReset(to) => {
-                self.check_overwrites_nothing(to)?;
+                self.reset().check_overwrites_nothing(to)?;
                 self.stash().with_auto_stash(&stash_message(to), || {
-                    self.reset(to, ResetMode::Hard, Some(action))
+                    self.reset().run(to, ResetMode::Hard, Some(action))
                 })
             }
             Step::ResetBack(to) => {
                 if self.keeps_files_resetting_back(to)? {
-                    self.reset(to, ResetMode::Soft, Some(action))
+                    self.reset().run(to, ResetMode::Soft, Some(action))
                 } else {
                     self.take_undo_step(&Step::HardReset(to.clone()), redo)
                 }
@@ -87,8 +87,8 @@ impl Repo {
             .stdout()?;
         let paths: Vec<BString> = nul_separated(&between).map(BString::from).collect();
         let on_disk = [
-            self.changed_from("HEAD", &paths)?,
-            self.changed_from(to, &paths)?,
+            self.reset().changed_from("HEAD", &paths)?,
+            self.reset().changed_from(to, &paths)?,
         ];
         let in_index = [self.staged_against("HEAD")?, self.staged_against(to)?];
         let mut kept = false;

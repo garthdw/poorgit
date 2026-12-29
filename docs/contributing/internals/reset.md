@@ -21,7 +21,7 @@ Commits that a reset drops from the branch stay in the reflog, and `z` brings th
 
 ## What would be lost for good
 
-`Repo::plan_reset` reads the repository again, as the panel's list may be out of date, and lists what a reset would lose (`DiscardLoss`), which is asked about before it changes anything, as for [discarding](files.md#what-would-be-lost-for-good):
+`RepoReset::plan` reads the repository again, as the panel's list may be out of date, and lists what a reset would lose (`DiscardLoss`), which is asked about before it changes anything, as for [discarding](files.md#what-would-be-lost-for-good):
 
 - uncommitted changes, and untracked files. A mixed reset loses only those of a file that is staged and no longer on disk.
 - untracked and ignored files that are in the way of files of the commit reset to, unless they are the same, and changes to assume-unchanged files. `git reset --hard` overwrites them, and lazygit doesn't ask.
