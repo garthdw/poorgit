@@ -39,7 +39,7 @@ A `DiffRequest` between commits with `hides_generated` leaves those files out. T
 
 ## Checking out
 
-`c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
+`c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `RepoCommitFiles::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
 
 ## Discarding
 

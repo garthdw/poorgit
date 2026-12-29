@@ -411,7 +411,7 @@ impl Repo {
                     _ => self.run_to_conflicts(self.operation_command(Operation::Rebase, go_on)),
                 };
             }
-            PatchStep::TakeBack { hash, paths } => self.take_back(hash, paths)?,
+            PatchStep::TakeBack { hash, paths } => self.commit_files().take_back(hash, paths)?,
             PatchStep::ChangeCommit { hash, onto } => {
                 if !self.rebase_reached(hash) {
                     bail!("the rebase isn't at the commit the patch is being moved into");

@@ -483,12 +483,14 @@ pub fn discard(
         }
         DiscardOp::Checkout { hash, path } => {
             let path = path.as_bstr();
-            let losses = repo.checkout_losses(hash, path, git.rename_similarity_threshold)?;
+            let losses =
+                repo.commit_files()
+                    .checkout_losses(hash, path, git.rename_similarity_threshold)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.checkout_files(hash, path)?;
+            repo.commit_files().checkout(hash, path)?;
         }
         DiscardOp::Reset(reset) => {
             let plan = repo.reset().plan(reset)?;

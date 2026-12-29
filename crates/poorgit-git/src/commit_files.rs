@@ -12,7 +12,20 @@ use crate::discard::loss;
 use crate::paths::{composed, in_worktree, is_directory, is_within, nul_separated};
 use crate::{DiscardLoss, File, Repo};
 
+/// Putting the files of a commit in the working tree.
+#[derive(Clone, Copy)]
+pub struct RepoCommitFiles<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The files of commits, to check out.
+    pub fn commit_files(&self) -> RepoCommitFiles<'_> {
+        RepoCommitFiles { repo: self }
+    }
+}
+
+impl RepoCommitFiles<'_> {
     /// What checking out the file or directory `path` of commit `hash` would lose for good. Fails
     /// where there are changes to it, as lazygit does, or where it would delete what isn't at the
     /// path of one of its files.
@@ -22,9 +35,9 @@ impl Repo {
         path: &BStr,
         rename_threshold: u32,
     ) -> Result<Vec<DiscardLoss>> {
-        let index = self.gix.index_or_empty()?;
-        let ignores_case = self.gix.config_snapshot().boolean("core.ignoreCase") == Some(true);
-        let composes_accents = self.composes_accents();
+        let index = self.repo.gix.index_or_empty()?;
+        let ignores_case = self.repo.gix.config_snapshot().boolean("core.ignoreCase") == Some(true);
+        let composes_accents = self.repo.composes_accents();
         let entries = index.prepare_icase_backing(gix::index::accelerate::Mode::Lazy);
         // git finds a file whose name is spelled otherwise on disk.
         let tracked = |path: &BStr| {
@@ -38,6 +51,7 @@ impl Repo {
                 .filter(|entry| entry.stage() == Stage::Unconflicted)
         };
         let changed: Vec<File> = self
+            .repo
             .working_tree()
             .status(rename_threshold)?
             .into_iter()
@@ -58,12 +72,12 @@ impl Repo {
         }
         let changed = changed
             .iter()
-            .map(|file| self.full_path(file.path.as_bstr()))
+            .map(|file| self.repo.full_path(file.path.as_bstr()))
             .collect::<Result<BTreeSet<PathBuf>>>()?;
         // git doesn't look for changes to a file that is assume-unchanged or skip-worktree.
         let in_git = |full: &Path| {
             !changed.contains(full)
-                && in_worktree(full, &self.workdir)
+                && in_worktree(full, &self.repo.workdir)
                     .and_then(tracked)
                     .is_some_and(|entry| {
                         entry.mode != Mode::COMMIT
@@ -73,7 +87,7 @@ impl Repo {
                     })
         };
 
-        let entries = self.losses().tree_entries_at(hash, path)?;
+        let entries = self.repo.losses().tree_entries_at(hash, path)?;
         if entries.is_empty() {
             let short = crate::short_hash(hash);
             bail!("{path} isn't in {short}, so there is nothing to check out");
@@ -81,15 +95,15 @@ impl Repo {
         let mut overwritten = Vec::new();
         for (path, is_submodule) in entries {
             let path = path.as_bstr();
-            let full = self.full_path(path)?;
+            let full = self.repo.full_path(path)?;
             // git leaves the directory of a submodule alone.
             if is_submodule && is_directory(&full) {
                 continue;
             }
-            match self.occupant(&full, &in_git)? {
+            match self.repo.occupant(&full, &in_git)? {
                 None => {}
                 Some(in_the_way) if in_the_way == full => {
-                    overwritten.push(self.shown_path(&full));
+                    overwritten.push(self.repo.shown_path(&full));
                 }
                 Some(in_the_way) => bail!(
                     "checking out {path} would delete {}, which has taken its place",
@@ -102,10 +116,11 @@ impl Repo {
 
     /// Has the file or directory `path` be as it is in commit `hash`, in the index too. Other
     /// files of the directory stay.
-    pub fn checkout_files(&self, hash: &str, path: &BStr) -> Result<()> {
+    pub fn checkout(&self, hash: &str, path: &BStr) -> Result<()> {
         // `submodule.recurse` would have it lose the changes in submodules.
         let checkout = ["checkout", "--no-recurse-submodules", hash, "--"];
-        self.git_on_paths(self.writing(checkout), &[path])?;
+        self.repo
+            .git_on_paths(self.repo.writing(checkout), &[path])?;
         Ok(())
     }
 
@@ -113,11 +128,11 @@ impl Repo {
     /// first parent of `HEAD`, which commit `hash` is or was rebased as. Fails if that would change
     /// others, or overwrite an untracked file.
     pub(crate) fn take_back(&self, hash: &str, paths: &[BString]) -> Result<()> {
-        let head = self.head_hash()?;
-        if head != hash && !self.rebase_reached(hash) {
+        let head = self.repo.head_hash()?;
+        if head != hash && !self.repo.rebase_reached(hash) {
             bail!("the rebase isn't at {}", crate::short_hash(hash));
         }
-        let parent = self.history().first_parent(&head)?;
+        let parent = self.repo.history().first_parent(&head)?;
         let mut entries = String::new();
         for path in paths {
             let path = path
@@ -127,6 +142,7 @@ impl Repo {
         }
         if let Some(parent) = &parent {
             let tree = self
+                .repo
                 .gix
                 .find_commit(gix::ObjectId::from_hex(parent.as_bytes())?)?
                 .tree()?;
@@ -148,7 +164,7 @@ impl Repo {
             }
         }
         let update = ["update-index", "-z", "--index-info"];
-        let tree = self.changed_tree("HEAD", &update, &entries)?;
+        let tree = self.repo.changed_tree("HEAD", &update, &entries)?;
 
         let diff = [
             "diff-tree",
@@ -159,7 +175,7 @@ impl Repo {
             "HEAD",
             &tree,
         ];
-        let changed = self.reading(diff).stdout()?;
+        let changed = self.repo.reading(diff).stdout()?;
         let chosen: BTreeSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
         if let Some(other) = nul_separated(&changed).find(|path| !chosen.contains(path)) {
             bail!("that would also discard the changes to {}", other.as_bstr());
@@ -172,7 +188,7 @@ impl Repo {
             "HEAD",
             &tree,
         ];
-        self.run_git(&read_tree)
+        self.repo.run_git(&read_tree)
     }
 }
 
@@ -225,13 +241,14 @@ mod tests {
 
         fn losses(&self, path: &str) -> Result<Vec<DiscardLoss>, String> {
             self.repo
+                .commit_files()
                 .checkout_losses(&self.old, path.into(), 50)
                 .map_err(|error| format!("{error:#}"))
         }
 
         fn check_out(&self, path: &str) -> Result<()> {
             assert_eq!(self.losses(path), Ok(Vec::new()), "{path}");
-            self.repo.checkout_files(&self.old, path.into())
+            self.repo.commit_files().checkout(&self.old, path.into())
         }
 
         fn refuses(&self, path: &str, why: &str) {
@@ -336,7 +353,12 @@ mod tests {
         changed.git(&["commit", "-q", "-m", "accent"])?;
         std::fs::rename(changed.dir.path().join("i"), changed.dir.path().join("I"))?;
         let hash = changed.repo.head_hash()?;
-        let losses = |path: &str| changed.repo.checkout_losses(&hash, path.into(), 50);
+        let losses = |path: &str| {
+            changed
+                .repo
+                .commit_files()
+                .checkout_losses(&hash, path.into(), 50)
+        };
         assert_eq!(losses("caf\u{e9}")?, []);
         assert_eq!(losses("i")?, []);
         changed.git(&["update-index", "--assume-unchanged", "i"])?;
@@ -401,9 +423,15 @@ mod tests {
         changed.git(&["commit", "-q", "-am", "older submodule"])?;
         changed.git(&["config", "submodule.recurse", "true"])?;
         changed.write("lib/i", "changed")?;
-        let losses = changed.repo.checkout_losses(&with_old, "lib".into(), 50)?;
+        let losses = changed
+            .repo
+            .commit_files()
+            .checkout_losses(&with_old, "lib".into(), 50)?;
         assert_eq!(losses, []);
-        changed.repo.checkout_files(&with_old, "lib".into())?;
+        changed
+            .repo
+            .commit_files()
+            .checkout(&with_old, "lib".into())?;
         assert_eq!(changed.read("lib/i")?, "changed");
         assert_eq!(changed.git(&["status", "--porcelain"])?, "MM lib\n");
         Ok(())
