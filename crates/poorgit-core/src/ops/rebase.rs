@@ -397,7 +397,10 @@ impl<'run> Runner<'run> {
     }
 
     fn run_patch_steps(self, mut steps: Vec<PatchStep>) -> Result<(), RebaseFailure> {
-        match (self.repo).run_patch_steps(|| self.sequence_editor(), &mut steps) {
+        match (self.repo)
+            .patches()
+            .run_steps(|| self.sequence_editor(), &mut steps)
+        {
             Ok(Ran::Done) => Ok(()),
             Ok(Ran::Conflicts) => Err(stopped_for_conflicts(self.repo, steps)),
             Err(error) => Err(RebaseFailure::StepFailed {
@@ -582,7 +585,7 @@ impl<'run> Runner<'run> {
                 for path in stage {
                     repo.working_tree().stage_file(path.as_bytes().as_bstr())?;
                 }
-                Ok(repo.apply_patch(&text, reverse)?)
+                Ok(repo.patches().apply(&text, reverse)?)
             }),
             RebaseOp::Patch { patch, op } => {
                 let op = commits.patch(op, &patch.commit)?;

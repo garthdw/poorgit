@@ -164,7 +164,10 @@ impl RepoCommitFiles<'_> {
             }
         }
         let update = ["update-index", "-z", "--index-info"];
-        let tree = self.repo.changed_tree("HEAD", &update, &entries)?;
+        let tree = self
+            .repo
+            .patches()
+            .changed_tree("HEAD", &update, &entries)?;
 
         let diff = [
             "diff-tree",

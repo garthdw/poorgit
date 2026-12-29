@@ -68,7 +68,7 @@ pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;
 pub use merge::{FastForwardPreference, MergeVariant, RepoMerge};
 pub use operation::{Operation, OperationStep, Ran, RepoOperation, Stop, stopped_for_conflicts};
-pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
+pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop, RepoPatches};
 pub use rebase::{
     EDIT_TODO_ARG, RebaseOnto, RepoRebase, TodoChange, TodoCommand, TodoEdit, TodoTarget,
     edit_todo_file,

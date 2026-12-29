@@ -234,17 +234,33 @@ pub enum PatchText {
     Taken,
 }
 
+/// Applying patches, and moving them between commits.
+#[derive(Clone, Copy)]
+pub struct RepoPatches<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Applying patches, and moving them between commits.
+    pub fn patches(&self) -> RepoPatches<'_> {
+        RepoPatches { repo: self }
+    }
+}
+
+impl RepoPatches<'_> {
     /// Applies `patch` to the index and the working tree, three-way so that what doesn't apply
     /// cleanly leaves conflicts, or with `reverse` takes it out of them. In English, to tell
     /// conflicts from a patch that can't be applied.
-    pub fn apply_patch(&self, patch: &str, reverse: bool) -> Result<()> {
+    pub fn apply(&self, patch: &str, reverse: bool) -> Result<()> {
         let mut args = vec!["apply", "--index", "--3way"];
         if reverse {
             args.push("--reverse");
         }
         args.push("-");
-        self.writing(&args).with_env(&ENGLISH).stdout_given(patch)?;
+        self.repo
+            .writing(&args)
+            .with_env(&ENGLISH)
+            .stdout_given(patch)?;
         Ok(())
     }
 
@@ -254,11 +270,12 @@ impl Repo {
     /// doesn't have to tell that the patch, applied before it, is in it already.
     pub fn copy_commit_with_patch_in_parent(&self, hash: &str, patch: &str) -> Result<String> {
         let parent = self
+            .repo
             .history()
             .first_parent(hash)?
             .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
-        let object = self.reading(["cat-file", "commit", hash]).stdout()?;
+        let object = self.repo.reading(["cat-file", "commit", hash]).stdout()?;
         let object = object.to_str_lossy();
         let parent = self.write_commit(&with_header(&object, "tree", &tree))?;
         self.write_commit(&with_header(&object, "parent", &parent))
@@ -268,9 +285,12 @@ impl Repo {
     /// index, made without touching the repository's own.
     pub(crate) fn changed_tree(&self, from: &str, args: &[&str], input: &str) -> Result<String> {
         with_temporary_index(|env| {
-            self.reading(["read-tree", from]).with_env(env).stdout()?;
-            self.writing(args).with_env(env).stdout_given(input)?;
-            let tree = self.writing(["write-tree"]).with_env(env).stdout()?;
+            self.repo
+                .reading(["read-tree", from])
+                .with_env(env)
+                .stdout()?;
+            self.repo.writing(args).with_env(env).stdout_given(input)?;
+            let tree = self.repo.writing(["write-tree"]).with_env(env).stdout()?;
             Ok(tree.to_str_lossy().trim().to_owned())
         })
     }
@@ -280,7 +300,7 @@ impl Repo {
     /// they are resolved, which begin by continuing the rebase where git stopped it. A step that
     /// fails is left to run again, unless the steps start the rebase themselves: that is aborted,
     /// as lazygit does, leaving the commits as they were, and no steps are left.
-    pub fn run_patch_steps<'editor>(
+    pub fn run_steps<'editor>(
         &self,
         editor: impl Fn() -> Result<&'editor Path>,
         steps: &mut Vec<PatchStep>,
@@ -291,7 +311,7 @@ impl Repo {
         let mut started = false;
         while let Some((step, later)) = steps.split_first_mut() {
             let rebases = matches!(step, PatchStep::Rebase { .. });
-            match self.run_patch_step(&editor, step, later) {
+            match self.run_step(&editor, step, later) {
                 Ok(Ran::Done) => {
                     steps.remove(0);
                 }
@@ -300,9 +320,9 @@ impl Repo {
                     // resolved, unless in the commit to change; a patch applied with conflicts,
                     // with the steps after it.
                     if let Some(PatchStep::ChangeCommit { hash, onto }) = later.first_mut()
-                        && self.rebase().reached(hash)
+                        && self.repo.rebase().reached(hash)
                     {
-                        *onto = Some(self.head_hash()?);
+                        *onto = Some(self.repo.head_hash()?);
                         steps.remove(0);
                     } else if rebases || matches!(step, PatchStep::Continue | PatchStep::Skip) {
                         *step = PatchStep::Continue;
@@ -318,8 +338,9 @@ impl Repo {
                     if starts {
                         steps.clear();
                     }
-                    if started && self.operation().current() == Some(Operation::Rebase) {
-                        self.operation()
+                    if started && self.repo.operation().current() == Some(Operation::Rebase) {
+                        self.repo
+                            .operation()
                             .command(Operation::Rebase, OperationStep::Abort)
                             .run()
                             .context("couldn't abort the rebase after a step failed")?;
@@ -333,7 +354,7 @@ impl Repo {
     }
 
     /// Runs `step`, filling in what it takes for the steps `later`.
-    fn run_patch_step<'editor>(
+    fn run_step<'editor>(
         &self,
         editor: impl Fn() -> Result<&'editor Path>,
         step: &PatchStep,
@@ -341,9 +362,9 @@ impl Repo {
     ) -> Result<Ran> {
         match step {
             PatchStep::Stash(message) => {
-                if self.working_tree().has_changes_to_tracked_files()? {
-                    self.stash().push_tracked(message)?;
-                    let stashed = self.ref_id("refs/stash")?;
+                if self.repo.working_tree().has_changes_to_tracked_files()? {
+                    self.repo.stash().push_tracked(message)?;
+                    let stashed = self.repo.ref_id("refs/stash")?;
                     for step in later {
                         if let PatchStep::StashPop(entry) = step {
                             *entry = Some(stashed.clone());
@@ -352,46 +373,50 @@ impl Repo {
                 }
             }
             PatchStep::StashPop(None) => {}
-            PatchStep::StashPop(Some(entry)) => self.stash().pop(self.stash().index_of(entry)?)?,
+            PatchStep::StashPop(Some(entry)) => {
+                self.repo.stash().pop(self.repo.stash().index_of(entry)?)?
+            }
             PatchStep::Rebase {
                 stop: RebaseStop { base, edit },
                 keep_emptied,
             } => {
                 let editor = editor()?;
                 let command = if *keep_emptied {
-                    self.rebase()
+                    self.repo
+                        .rebase()
                         .keeping_emptied_command(editor, base.as_deref(), edit)?
                 } else {
-                    self.rebase().command(editor, base.as_deref(), edit)?
+                    self.repo.rebase().command(editor, base.as_deref(), edit)?
                 };
-                return self.operation().run_to_conflicts(command);
+                return self.repo.operation().run_to_conflicts(command);
             }
             PatchStep::PickCopyWithPatch { hash, patch } => {
                 let copy = self.copy_commit_with_patch_in_parent(hash, patch)?;
-                self.rebase().replace_todo_commit(hash, &copy)?;
+                self.repo.rebase().replace_todo_commit(hash, &copy)?;
             }
             PatchStep::Apply { patch, reverse } => {
                 let patch = match patch {
                     PatchText::Text(patch) => patch.as_str(),
                     PatchText::Taken => bail!("no diff was taken to apply"),
                 };
-                if let Err(error) = self.apply_patch(patch, *reverse) {
+                if let Err(error) = self.apply(patch, *reverse) {
                     if format!("{error:#}").contains("with conflicts") {
                         return Ok(Ran::Conflicts);
                     }
                     return Err(error);
                 }
             }
-            PatchStep::AmendHead => self.commits().amend_command().run()?,
+            PatchStep::AmendHead => self.repo.commits().amend_command().run()?,
             PatchStep::Commit {
                 summary,
                 description,
             } => self
+                .repo
                 .commits()
                 .create_command(summary, description, false)
                 .run()?,
             PatchStep::TakeDiffTo(hash) => {
-                let diff = self.diffs().head_to(hash)?;
+                let diff = self.repo.diffs().head_to(hash)?;
                 for step in later {
                     if let PatchStep::Apply { patch, .. } = step
                         && *patch == PatchText::Taken
@@ -406,23 +431,26 @@ impl Repo {
                     _ => OperationStep::Continue,
                 };
                 if let Some(PatchStep::ChangeCommit { hash, .. }) = later.first() {
-                    return self.rebase().go_on_to_edit(go_on, hash);
+                    return self.repo.rebase().go_on_to_edit(go_on, hash);
                 }
                 return match go_on {
-                    OperationStep::Continue => self.rebase().go_on(),
+                    OperationStep::Continue => self.repo.rebase().go_on(),
                     _ => self
+                        .repo
                         .operation()
-                        .run_to_conflicts(self.operation().command(Operation::Rebase, go_on)),
+                        .run_to_conflicts(self.repo.operation().command(Operation::Rebase, go_on)),
                 };
             }
-            PatchStep::TakeBack { hash, paths } => self.commit_files().take_back(hash, paths)?,
+            PatchStep::TakeBack { hash, paths } => {
+                self.repo.commit_files().take_back(hash, paths)?
+            }
             PatchStep::ChangeCommit { hash, onto } => {
-                if !self.rebase().reached(hash) {
+                if !self.repo.rebase().reached(hash) {
                     bail!("the rebase isn't at the commit the patch is being moved into");
                 }
-                if *onto == Some(self.head_hash()?) {
+                if *onto == Some(self.repo.head_hash()?) {
                     // As a rebase commits, without the hooks that could refuse it.
-                    self.run_git(&[
+                    self.repo.run_git(&[
                         "commit",
                         "--no-verify",
                         "--allow-empty",
@@ -439,6 +467,7 @@ impl Repo {
     /// Writes `object`, a commit as `git cat-file` prints it, giving its hash.
     fn write_commit(&self, object: &str) -> Result<String> {
         let hash = self
+            .repo
             .writing(["hash-object", "-t", "commit", "-w", "--stdin"])
             .stdout_given(object)?;
         Ok(hash.to_str_lossy().trim().to_owned())
@@ -511,7 +540,7 @@ mod tests {
             .plain_of_commit(&head, &[b"a".as_bstr()], &options)?
             .concat();
         assert!(diff.ends_with("@@ -1 +1,2 @@\n one\n+two\n"), "{diff}");
-        repo.apply_patch(&diff, true)?;
+        repo.patches().apply(&diff, true)?;
         assert_eq!(std::fs::read_to_string(dir.path().join("a"))?, "one\n");
         let staged = repo
             .diffs()
@@ -523,7 +552,9 @@ mod tests {
                 .head_to(&head)?
                 .ends_with("@@ -1 +1,2 @@\n one\n+two\n")
         );
-        let copy = repo.copy_commit_with_patch_in_parent(&head, &diff)?;
+        let copy = repo
+            .patches()
+            .copy_commit_with_patch_in_parent(&head, &diff)?;
         assert_eq!(git(&["show", &format!("{copy}^:a")])?, "one\ntwo\n");
         Ok(())
     }
