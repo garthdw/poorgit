@@ -1568,8 +1568,8 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
         "shown again, taking the room of the diff panes"
     );
     for index in 0..40 {
-        app.update(Message::CommandLogged(Logged::Command(format!(
-            "git commit -m {index}"
+        app.update(Message::Core(Event::CommandLogged(Logged::Command(
+            format!("git commit -m {index}"),
         ))));
     }
     let height = usize::from(app.command_log_height());

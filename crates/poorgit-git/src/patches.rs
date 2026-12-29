@@ -300,7 +300,7 @@ impl Repo {
     pub fn diff_head_to(&self, hash: &str) -> Result<String> {
         let range = format!("HEAD..{hash}");
         let output = self
-            .reading(&[
+            .reading([
                 "-c",
                 "diff.noprefix=false",
                 "diff",
@@ -321,7 +321,7 @@ impl Repo {
             .first_parent(hash)?
             .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
-        let object = self.reading(&["cat-file", "commit", hash]).stdout()?;
+        let object = self.reading(["cat-file", "commit", hash]).stdout()?;
         let object = object.to_str_lossy();
         let parent = self.write_commit(&with_header(&object, "tree", &tree))?;
         self.write_commit(&with_header(&object, "parent", &parent))
@@ -331,9 +331,9 @@ impl Repo {
     /// index, made without touching the repository's own.
     pub(crate) fn changed_tree(&self, from: &str, args: &[&str], input: &str) -> Result<String> {
         with_temporary_index(|env| {
-            self.reading(&["read-tree", from]).with_env(env).stdout()?;
+            self.reading(["read-tree", from]).with_env(env).stdout()?;
             self.writing(args).with_env(env).stdout_given(input)?;
-            let tree = self.writing(&["write-tree"]).with_env(env).stdout()?;
+            let tree = self.writing(["write-tree"]).with_env(env).stdout()?;
             Ok(tree.to_str_lossy().trim().to_owned())
         })
     }
@@ -495,7 +495,7 @@ impl Repo {
     /// Writes `object`, a commit as `git cat-file` prints it, giving its hash.
     fn write_commit(&self, object: &str) -> Result<String> {
         let hash = self
-            .writing(&["hash-object", "-t", "commit", "-w", "--stdin"])
+            .writing(["hash-object", "-t", "commit", "-w", "--stdin"])
             .stdout_given(object)?;
         Ok(hash.to_str_lossy().trim().to_owned())
     }
@@ -528,6 +528,7 @@ fn with_header(object: &str, name: &str, value: &str) -> String {
 mod tests {
     use super::*;
     use crate::DiffSide;
+    use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -549,7 +550,7 @@ mod tests {
         git(&["commit", "-q", "-m", "one"])?;
         std::fs::write(dir.path().join("a"), "one\ntwo\n")?;
         git(&["commit", "-q", "-am", "two"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let head = repo.head_hash()?;
         let options = DiffOptions {
             color: false,
@@ -589,7 +590,7 @@ mod tests {
         git(&["mv", "a", "b"])?;
         std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\n")?;
         git(&["commit", "-q", "-am", "two"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let options = DiffOptions {
             color: false,
             ext_diff: false,

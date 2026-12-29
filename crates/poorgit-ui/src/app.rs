@@ -666,8 +666,6 @@ pub enum Message {
     RecentRepositoriesFound(Result<Vec<RecentRepository>, String>),
     /// The command of an editor that needs the terminal.
     EditorFound(String),
-    /// A git command that changed something, or what it printed, for the command log.
-    CommandLogged(Logged),
     /// The popup of this number has been shown long enough to read.
     PopupRead(u64),
     /// The hosting service has had a moment to work out what the list of pull requests lacks.
@@ -1452,7 +1450,7 @@ impl App {
             }
             Message::RecentRepositoriesFound(Err(error)) => self.notice = Some(error),
             Message::EditorFound(command) => return vec![Effect::GiveTerminal(TerminalUser::Editor(command))],
-            Message::CommandLogged(logged) => self.command_log.log(logged),
+            Message::Core(Event::CommandLogged(logged)) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
             Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
             Message::RecheckReviews => return self.recheck_reviews(),

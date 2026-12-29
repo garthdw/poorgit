@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow};
 use minijinja::{Environment, UndefinedBehavior};
 use poorgit_config::{Background, ColorArg, DiffRenderer, DiffRendererKind, Git};
-use poorgit_git::{DiffOptions, GitCommand};
+use poorgit_git::{DiffOptions, GitCommand, GitProgram};
 use poorgit_platform::pty::{ProcessGroup, Pty};
 use poorgit_platform::shell::{quote, sh_command, shell_command};
 use poorgit_term::{DiffTerminal, Image, Row};
@@ -96,11 +96,11 @@ const PROBE_VALUES: Values = Values {
 /// Whether `renderer` says what each row shows, which is what lets a row be acted on. It is run
 /// on empty input with `OSC1717=V1` and asked for its handshake, which comes first whatever the
 /// diff, so the answer is the renderer's, known before it renders anything.
-pub fn speaks_osc1717(renderer: &DiffRenderer) -> bool {
-    probe(renderer).is_ok_and(|output| osc1717e::is_spoken_in(&output))
+pub fn speaks_osc1717(renderer: &DiffRenderer, git: &GitProgram) -> bool {
+    probe(renderer, git).is_ok_and(|output| osc1717e::is_spoken_in(&output))
 }
 
-fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
+fn probe(renderer: &DiffRenderer, git: &GitProgram) -> Result<Vec<u8>> {
     let files = tempfile::tempdir()?;
     let old = files.path().join("old");
     let new = files.path().join("new");
@@ -128,7 +128,7 @@ fn probe(renderer: &DiffRenderer) -> Result<Vec<u8>> {
         // its own diff with no arguments describes itself.
         DiffRendererKind::RawGit => {
             anyhow::ensure!(!renderer.args.is_empty(), "git's own diff needs no records");
-            let mut command = poorgit_platform::command(poorgit_git::git_program());
+            let mut command = git.command();
             command
                 .args(["diff", "--no-index"])
                 .args(&renderer.args)
@@ -617,7 +617,7 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, git_program, open_repo};
     use poorgit_git::{DiffSide, Repo, bstr::ByteSlice};
     use pretty_assertions::assert_eq;
     use std::path::Path;
@@ -633,7 +633,7 @@ mod tests {
         git(dir.path(), &["add", "a"])?;
         git(dir.path(), &["commit", "-q", "-m", "one"])?;
         std::fs::write(dir.path().join("a"), "two\n")?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 
@@ -828,11 +828,11 @@ mod tests {
             DiffRendererKind::StdinFilter,
             r#"[ "$OSC1717" = V1 ] && printf '\033]1717;V1\a'; cat"#,
         );
-        assert!(speaks_osc1717(&speaking));
-        assert!(!speaks_osc1717(&renderer(
-            DiffRendererKind::StdinFilter,
-            "cat"
-        )));
+        assert!(speaks_osc1717(&speaking, git_program()));
+        assert!(!speaks_osc1717(
+            &renderer(DiffRendererKind::StdinFilter, "cat"),
+            git_program()
+        ));
     }
 
     #[test]
@@ -841,9 +841,9 @@ mod tests {
             DiffRendererKind::ExtDiff,
             r#"f() { [ $# = 7 ] && [ -f "$2" ] && printf '\033]1717;V1\a'; }; f"#,
         );
-        assert!(speaks_osc1717(&speaking));
+        assert!(speaks_osc1717(&speaking, git_program()));
         assert!(
-            !speaks_osc1717(&renderer(DiffRendererKind::ExtDiff, "")),
+            !speaks_osc1717(&renderer(DiffRendererKind::ExtDiff, ""), git_program()),
             "no one renderer to ask"
         );
     }
@@ -856,10 +856,10 @@ mod tests {
             ..DiffRenderer::default()
         };
         assert!(
-            !speaks_osc1717(&raw(&[])),
+            !speaks_osc1717(&raw(&[]), git_program()),
             "git's own diff needs no records"
         );
-        assert!(!speaks_osc1717(&raw(&["--stat"])));
+        assert!(!speaks_osc1717(&raw(&["--stat"]), git_program()));
     }
 
     #[test]

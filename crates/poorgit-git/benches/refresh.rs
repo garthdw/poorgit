@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use poorgit_git::{LogOptions, Repo};
+use poorgit_git::{GitProgram, LogOptions, Repo};
 
 /// lazygit's defaults, as poorgit reads with them.
 const RENAME_THRESHOLD: u32 = 50;
@@ -20,7 +20,7 @@ fn refresh(c: &mut Criterion) {
         eprintln!("POORGIT_BENCH_REPO isn't set; run scripts/bench.sh");
         return;
     };
-    let mut repo = match Repo::open(&path) {
+    let mut repo = match Repo::open(&path, &GitProgram::find()) {
         Ok(repo) => repo,
         Err(error) => {
             eprintln!("{error:#}");
@@ -66,8 +66,9 @@ fn refresh(c: &mut Criterion) {
         b.iter(|| -> anyhow::Result<()> {
             repo.reopen()?;
             let workdir = repo.workdir().to_owned();
+            let git = repo.git().clone();
             std::thread::scope(|scope| -> anyhow::Result<()> {
-                let status = scope.spawn(|| Repo::open(&workdir)?.status(RENAME_THRESHOLD));
+                let status = scope.spawn(|| Repo::open(&workdir, &git)?.status(RENAME_THRESHOLD));
                 read_the_rest(&repo)?;
                 status
                     .join()

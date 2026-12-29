@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_support::{check_each, git, more_paths_than_one_command_takes, seed_repo};
+use crate::test_support::{
+    check_each, git, more_paths_than_one_command_takes, open_repo, seed_repo,
+};
 use pretty_assertions::assert_eq;
 
 /// A repository with `kept`, `changed` and `staged` committed, then `changed` changed,
@@ -23,7 +25,7 @@ fn changed() -> Result<(tempfile::TempDir, Repo)> {
     std::fs::create_dir(path.join("dir"))?;
     std::fs::write(path.join("dir/new"), "new\n")?;
     git(path, &["mv", "moved", "renamed"])?;
-    let repo = Repo::open(path)?;
+    let repo = open_repo(path)?;
     Ok((dir, repo))
 }
 
@@ -121,7 +123,7 @@ fn repo_stored_in(ref_format: &str, script: &str) -> Result<(tempfile::TempDir, 
     let dir = seed_repo(&key, |path| init_base(path, ref_format))?;
     let path = dir.path();
     run_script(path, script)?;
-    let repo = Repo::open(path)?;
+    let repo = open_repo(path)?;
     Ok((dir, repo))
 }
 
@@ -412,7 +414,7 @@ fn repo_with_each(
     git(path, &["add", "."])?;
     git(path, &["commit", "-q", "-m", "base"])?;
     in_each(&|index| scripts[index].to_owned())?;
-    let repo = Repo::open(path)?;
+    let repo = open_repo(path)?;
     Ok((dir, repo))
 }
 
@@ -524,7 +526,7 @@ fn discard_every_kind_of_conflict(ref_format: &str) -> Result<()> {
                 init_base(path, ref_format)?;
                 run_script(path, &script)
             })?;
-            let repo = Repo::open(dir.path())?;
+            let repo = open_repo(dir.path())?;
             Ok((dir, repo))
         };
         let (_dir, repo) = conflict_repo()?;
@@ -694,7 +696,7 @@ fn discards_outside_a_sparse_checkout() -> Result<()> {
             assert_eq!(statuses(&repo)?.concat(), left, "{script}");
             discard(&repo, Discards::All, &repo.status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
-            let skipped = repo.reading(&["ls-files", "-t", "out/b"]).stdout()?;
+            let skipped = repo.reading(["ls-files", "-t", "out/b"]).stdout()?;
             assert_eq!(skipped.as_bstr(), "S out/b\n", "{script}");
             assert!(!dir.path().join("out/b").exists(), "{script}");
         }

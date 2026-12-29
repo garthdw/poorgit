@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use poorgit_config::ScreenMode;
-use poorgit_git::Repo;
+use poorgit_git::{GitProgram, Repo};
 
 /// The release's version, or the commit that any other build is from, as `build.rs` finds it. Kept
 /// out of the libraries, which every commit would otherwise build again.
@@ -86,7 +86,8 @@ fn main() -> Result<()> {
     if let Some(screen_mode) = screen_mode {
         config.config.gui.screen_mode = screen_mode;
     }
-    run(Repo::open(&path)?, config, config_dir.as_deref())
+    let git = GitProgram::configured(&config.config.git.path)?;
+    run(Repo::open(&path, &git)?, config, config_dir.as_deref())
 }
 
 #[tokio::main]

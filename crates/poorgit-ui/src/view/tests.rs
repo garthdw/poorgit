@@ -2360,12 +2360,12 @@ fn names_what_a_message_is_for_in_the_options_bar() {
 #[test]
 fn shows_the_command_log_under_the_diff_panes() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b" M", 120, 40);
-    app.update(Message::CommandLogged(Logged::Command(
+    app.update(Message::Core(Event::CommandLogged(Logged::Command(
         "git commit -m fix".into(),
-    )));
-    app.update(Message::CommandLogged(Logged::Output(
+    ))));
+    app.update(Message::Core(Event::CommandLogged(Logged::Output(
         "lint: 1/2\rlint: 2/2\n".into(),
-    )));
+    ))));
     let extras = app.areas().extras.ok_or("the command log")?;
     assert_eq!(extras.height, 10, "gui.commandLogSize and its border");
     assert_eq!(extras.bottom(), app.areas().footer.y, "at the bottom");

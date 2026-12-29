@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use poorgit_git::{Commit, Repo};
+use poorgit_git::{Commit, GitProgram, Repo};
 use poorgit_graph::{Graph, Symbols};
 
 const ROWS_SHOWN: usize = 40;
@@ -16,7 +16,7 @@ fn graph(c: &mut Criterion) {
         return;
     };
     let read = || -> anyhow::Result<Vec<Commit>> {
-        let repo = Repo::open(&path)?;
+        let repo = Repo::open(&path, &GitProgram::find())?;
         repo.commits(&repo.refs()?, usize::MAX, &["main".into()])
     };
     let commits = match read() {

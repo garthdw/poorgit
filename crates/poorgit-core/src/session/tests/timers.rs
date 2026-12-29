@@ -43,7 +43,7 @@ async fn bisects_down_to_a_commit_past_those_read_otherwise() -> Result<()> {
     let started = take(start).await?;
     assert_eq!(started.commit_limit, Some(COMMIT_LIMIT));
 
-    let old = Repo::open(dir.path())?.commit_named("main~999")?;
+    let old = open_repo(dir.path())?.commit_named("main~999")?;
     let mark = BisectOp::Mark {
         revision: old,
         term: "good".into(),
@@ -298,7 +298,7 @@ async fn forwards_main_branches_after_a_fetch() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn waits_to_fetch_a_repository_fetched_within_the_interval() -> Result<()> {
     let dir = repo_with_commits(1)?;
-    let workdir = Repo::open(dir.path())?.workdir().to_owned();
+    let workdir = open_repo(dir.path())?.workdir().to_owned();
     let fetched = FetchTimes::default();
     fetched.fetching(&workdir);
     let last = Instant::now();

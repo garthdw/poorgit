@@ -38,7 +38,7 @@ impl Repo {
         if untrack {
             // Refused where the index has a version of a file that is nowhere else.
             let rm = ["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--"];
-            self.git_on_paths(self.writing(&rm), &[path])?;
+            self.git_on_paths(self.writing(rm), &[path])?;
         }
         append_line(&list, &pattern).with_context(|| format!("couldn't write {}", list.display()))
     }
@@ -118,7 +118,7 @@ impl Repo {
             "--ignore-submodules=dirty",
             "--",
         ];
-        let new_commits = self.git_on_paths(self.reading(&args), &submodules)?;
+        let new_commits = self.git_on_paths(self.reading(args), &submodules)?;
         let new_commits: Vec<&BStr> = nul_separated(&new_commits).map(BStr::new).collect();
         stageable.extend(
             files
@@ -154,7 +154,7 @@ impl Repo {
                 new.push(path);
             }
         }
-        self.git_on_paths(self.writing(&["add", "--"]), &new)?;
+        self.git_on_paths(self.writing(["add", "--"]), &new)?;
         Ok(())
     }
 
@@ -211,7 +211,7 @@ fn append_line(path: &PathBuf, line: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::commit_files::is_within;
-    use crate::test_support::{check_each, git, seed_repo};
+    use crate::test_support::{check_each, git, open_repo, seed_repo};
     use pretty_assertions::assert_eq;
     use std::path::Path;
 
@@ -236,7 +236,7 @@ mod tests {
             Ok(())
         })?;
         sh(dir.path(), script)?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 
@@ -703,7 +703,7 @@ mod tests {
                     sh(path, &format!("{}; {place}", conflict(theirs)))?;
                     Ok(())
                 })?;
-                let repo = Repo::open(dir.path())?;
+                let repo = open_repo(dir.path())?;
                 let before = surroundings(&repo)?;
                 let resolved = repo.resolve_whole("dir/y".into(), resolution);
                 let resolves = resolution == Delete || !is_taken;
@@ -734,7 +734,7 @@ mod tests {
                 sh(path, &script)?;
                 Ok(())
             })?;
-            let repo = Repo::open(dir.path())?;
+            let repo = open_repo(dir.path())?;
             assert!(status(&repo)?.contains("UU lib"));
             assert!(toggle(&repo, &["lib"]).is_err());
             repo.resolve_whole("lib".into(), resolution)?;

@@ -144,7 +144,7 @@ impl Repo {
         let mut merged = OsString::from("AUTO_MERGE:");
         merged.push(gix::path::from_bstr(path)?.as_os_str());
         let output = self
-            .reading(&["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
+            .reading(["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
             .output()?;
         Ok(output.status.success() && has_conflict_markers(&output.stdout.to_str_lossy(), size))
     }
@@ -187,13 +187,13 @@ impl Repo {
         ];
         let merged = self
             .repo
-            .write_blob(self.reading(&args).stdout()?)?
+            .write_blob(self.reading(args).stdout()?)?
             .to_string();
         let mut filter_path = OsString::from("--path=");
         filter_path.push(os_path.as_os_str());
         // Encoded as the working tree has it, for staging to decode again.
         let merged = self
-            .reading(&[
+            .reading([
                 "cat-file".as_ref(),
                 "--filters".as_ref(),
                 filter_path.as_os_str(),
@@ -209,7 +209,7 @@ impl Repo {
     pub fn resolve_whole(&self, path: &BStr, resolution: Resolution) -> Result<()> {
         if resolution == Resolution::Delete {
             if self.file_at(path)?.is_some() {
-                self.git_on_paths(self.writing(&["rm", "--"]), &[path])?;
+                self.git_on_paths(self.writing(["rm", "--"]), &[path])?;
             } else {
                 // `git rm` would delete what a link in the path leads to.
                 self.remove_from_index(&[path])?;
@@ -239,12 +239,12 @@ impl Repo {
             _ => bail!("Can't keep '{path}', as it isn't there"),
         };
         if let Some(side) = side {
-            self.git_on_paths(self.writing(&["checkout", side, "--"]), &[path])?;
+            self.git_on_paths(self.writing(["checkout", side, "--"]), &[path])?;
         }
         // Without `--ignore-removal` it would stage the deletion of a file that has gone since, and
         // without `--force` it fails in an ignored directory, though it stages the file.
         self.git_on_paths(
-            self.writing(&["add", "--force", "--ignore-removal", "--"]),
+            self.writing(["add", "--force", "--ignore-removal", "--"]),
             &[path],
         )?;
         Ok(())
@@ -327,7 +327,7 @@ impl Repo {
 
     /// `git mergetool`, for the terminal.
     pub fn mergetool_command(&self) -> GitCommand {
-        GitCommand::writing(&self.workdir, ["mergetool"])
+        self.writing(["mergetool"])
     }
 }
 
@@ -340,7 +340,7 @@ pub(crate) fn is_binary(content: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{git, git_command};
+    use crate::test_support::{git, git_command, open_repo};
     use pretty_assertions::assert_eq;
     use std::os::unix::fs::PermissionsExt;
 
@@ -404,7 +404,7 @@ mod tests {
         }
         // The merge fails, for its conflicts.
         git_command(path).args(["merge", "-q", "topic"]).output()?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -455,7 +455,7 @@ mod tests {
             git(path, &["commit", "-q", "-m", content.trim()])?;
         }
         git_command(path).args(["merge", "-q", "topic"]).output()?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         repo.merge_file(b"new".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(std::fs::read_to_string(path.join("new"))?, "ours\ntheirs\n");
         Ok(())
@@ -479,7 +479,7 @@ mod tests {
             git(path, &["commit", "-q", "-am", "two"])?;
             assert!(git(path, &["merge", "topic"]).is_err());
             assert_eq!(git(path, &["status", "--short"])?, "UD a\n");
-            Repo::open(path)?.resolve_whole(b"a".as_bstr(), resolution)?;
+            open_repo(path)?.resolve_whole(b"a".as_bstr(), resolution)?;
             assert_eq!(git(path, &["status", "--short"])?, status);
             assert_eq!(path.join("a").exists(), resolution == Resolution::Keep);
         }
@@ -518,7 +518,7 @@ mod tests {
         std::fs::write(path.join("mode"), "same\n")?;
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -588,7 +588,7 @@ mod tests {
         git(path, &["switch", "-q", "main"])?;
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
         repo.merge_file(b"a".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(git(path, &["show", ":a"])?, "ours\ntheirs\n");
@@ -635,7 +635,7 @@ mod tests {
         git(path, &["rm", "-q", "a"])?;
         git(path, &["commit", "-q", "-m", "deleted"])?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
 
         std::fs::remove_file(path.join("a"))?;
         std::fs::create_dir(path.join("a"))?;

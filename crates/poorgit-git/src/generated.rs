@@ -85,7 +85,7 @@ mod tests {
 
     use super::*;
     use crate::File;
-    use crate::test_support::git;
+    use crate::test_support::{git, open_repo};
 
     #[test]
     fn marks_generated_files_by_a_commit_that_isnt_checked_out() -> Result<()> {
@@ -113,7 +113,7 @@ mod tests {
         git(path, &["switch", "-q", "main"])?;
         let base = git(path, &["rev-parse", "HEAD"])?;
 
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let generated = |hash: &str| -> Result<Vec<String>> {
             let files = [
                 "a.made",

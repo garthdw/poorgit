@@ -83,7 +83,7 @@ impl Repo {
     fn keeps_files_resetting_back(&self, to: &str) -> Result<bool> {
         let between = ["diff-tree", "-r", "-z", "--no-renames", "--name-only"];
         let between = self
-            .reading(&[&between[..], &["HEAD", to, "--"]].concat())
+            .reading([&between[..], &["HEAD", to, "--"]].concat())
             .stdout()?;
         let paths: Vec<BString> = nul_separated(&between).map(BString::from).collect();
         let on_disk = [
@@ -112,7 +112,7 @@ impl Repo {
                 .iter()
                 .filter(|path| !in_index[0].contains(*path))
                 .collect();
-            self.git_on_paths(self.writing(&["reset", "--quiet", to, "--"]), &unstaged)?;
+            self.git_on_paths(self.writing(["reset", "--quiet", to, "--"]), &unstaged)?;
         } else if let Some(path) = changed {
             bail!(
                 "{path} has changed since, and resetting back could conflict with that. Stash it \
@@ -126,7 +126,7 @@ impl Repo {
     /// The files that the index has otherwise than `commit`.
     fn staged_against(&self, commit: &str) -> Result<BTreeSet<BString>> {
         let staged = self
-            .reading(&[
+            .reading([
                 "diff-index",
                 "--cached",
                 "-z",
@@ -257,7 +257,7 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git, isolate};
+    use crate::test_support::{ISOLATED, git, isolate, open_repo};
     use anyhow::Context as _;
     use pretty_assertions::assert_eq;
 
@@ -272,7 +272,7 @@ mod tests {
         git(path, &["commit", "-q", "-m", "one"])?;
         std::fs::write(path.join("file"), "stashed\n")?;
         git(path, &["stash", "push", "-q", "-m", "mine"])?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -528,7 +528,7 @@ mod tests {
             let script = format!("export GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true; {pull}");
             run(path, &script)?;
             let after = git(path, &["rev-parse", "HEAD"])?;
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
             repo.take_undo_step(&step, false)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, before, "{pull}");

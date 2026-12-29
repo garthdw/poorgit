@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use poorgit_agents::{Agent, Agents, Comment, Delivery};
 use poorgit_config as config;
 use poorgit_git::bstr::BString;
+use poorgit_git::command_log::Logged;
 use poorgit_git::{
     Bisect, CommitChanges, Credential, DiscardLoss, File, FixupBase, GitCommand, IgnoreIn,
     LineCounts, LogFilter, MergeStrategy, Resolution, Stop, undo,
@@ -541,6 +542,10 @@ pub enum Event {
     /// Changes that waited will not be made, nor answered by their own events. Follows the event
     /// of the change that failed, the answer that declined it, or `Command::Cancel`.
     Cancelled(Cancelled),
+    /// What goes in the session's command log: a git command that changes something, as it starts,
+    /// what it prints, or an error that stops nothing. Told while the repository is locked, and
+    /// from whichever thread runs the command.
+    CommandLogged(Logged),
     /// A change is being made, by `Change::action`, or a text copied, before the git commands
     /// that do so. One that would lose something says so only once it goes ahead.
     Started(&'static str),

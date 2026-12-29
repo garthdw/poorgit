@@ -44,7 +44,7 @@ impl Repo {
                 "--no-renames",
                 "--ignore-submodules=all",
             ];
-            self.reading(&[&args, staged, &["HEAD", "--"]].concat())
+            self.reading([&args, staged, &["HEAD", "--"]].concat())
                 .stdout()
         };
         let mut hunks = parse_hunks(&diff(&["--cached"])?)?;
@@ -260,7 +260,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::git;
+    use crate::test_support::{git, open_repo};
 
     #[test]
     fn reads_the_hunks_of_a_diff() -> Result<()> {
@@ -329,7 +329,7 @@ mod tests {
     /// The subject of the base found, with whether it is for what is staged and whether lines are
     /// added elsewhere, or why there is none.
     fn found(path: &Path) -> Result<Result<(String, bool, bool), String>> {
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok(match repo.fixup_base(&repo.refs()?, &["main".into()]) {
             Ok(base) => {
                 let subject = git(path, &["show", "-s", "--format=%s", &base.hash])?;

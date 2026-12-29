@@ -24,7 +24,7 @@ Pure domain logic with no `Session`/`Command`/`Event` dependency lives in the le
 
 ## Sessions
 
-A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache, render defaults and the program git runs as its [sequence editor](rebase.md#poorgit-as-the-sequence-editor)), the process's `FetchTimes` and a callback for its events. `load_config` reads `config.yml` and has its `git.path` run, and `Settings::from_config` takes from it what a session works by, for each frontend to add its own to. The frontend sends the session a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
+A `Session` is one repository open in a frontend. `Session::open` takes the repository, its `Settings` (the `git`, `refresher`, `features` and `agents` sections of `config.yml`, the enabled `Forges`, the pull request cache, render defaults and the program git runs as its [sequence editor](rebase.md#poorgit-as-the-sequence-editor)), the process's `FetchTimes` and a callback for its events. `load_config` reads `config.yml`, `GitProgram::configured` finds the git that its `git.path` names, for `Repo::open` to run, and `Settings::from_config` takes from it what a session works by, for each frontend to add its own to. The frontend sends the session a `Command`, and the session answers through the callback with an `Event`, from whichever thread did the work:
 
 | Command | Event |
 | --- | --- |

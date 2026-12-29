@@ -97,7 +97,7 @@ impl Repo {
         self.check_losses(path, accepted)?;
         let remove = ["worktree", "remove"].map(OsStr::new);
         if self
-            .writing(&[&remove[..], &[path.as_os_str()]].concat())
+            .writing([&remove[..], &[path.as_os_str()]].concat())
             .stdout()
             .is_err()
         {

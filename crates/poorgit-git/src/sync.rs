@@ -17,7 +17,7 @@ use crate::discard::nul_separated;
 use crate::history::RefMap;
 use crate::{
     Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, check_output, command_log,
-    git_program, short_ref_name,
+    short_ref_name,
 };
 
 /// What git, or ssh under it, asks for.
@@ -232,7 +232,7 @@ impl Repo {
             args.push("--all");
         }
         args.push("--no-write-fetch-head");
-        GitCommand::writing(&self.workdir, &args)
+        self.writing(&args)
     }
 
     /// `git pull` that doesn't stop for a merge message or a rebase's todo list, from `upstream`
@@ -251,7 +251,7 @@ impl Repo {
         if let Some(upstream) = upstream {
             args.extend(["--set-upstream", &upstream.remote, &upstream.branch]);
         }
-        GitCommand::writing(&self.workdir, args)
+        self.writing(args)
     }
 
     /// How a pull went, given what it printed: `Diverged` if it has to be told more. Fails too
@@ -282,13 +282,13 @@ impl Repo {
         };
         // Empty for a submodule's, which isn't in this repository.
         let find = ["rev-parse", "--verify", "--quiet", hash];
-        let stashed = self.reading(&find).output()?.stdout;
+        let stashed = self.reading(find).output()?.stdout;
         let stashed = stashed.to_str()?.trim();
         if stashed.is_empty() {
             return Ok(());
         }
         // git keeps it itself if it conflicted.
-        let entries = self.reading(&["stash", "list", "--format=%H"]).stdout()?;
+        let entries = self.reading(["stash", "list", "--format=%H"]).stdout()?;
         if entries.lines().any(|entry| entry == stashed.as_bytes())
             || self.only_staged_in(stashed)?.is_empty()
         {
@@ -351,10 +351,10 @@ impl Repo {
             ]);
         }
         Ok(Push {
-            command: GitCommand::writing(&self.workdir, args),
+            command: self.writing(args),
             find_tip: to.or_else(|| Some(lease?.of.clone())).map(|to| {
                 let args = ["ls-remote", &to.remote, &to.branch];
-                let command = GitCommand::reading(&self.workdir, args);
+                let command = self.reading(args);
                 (to, command)
             }),
         })
@@ -460,7 +460,7 @@ impl Repo {
     pub fn remote_with_setting(&self, key: &str) -> Result<Option<String>> {
         let pattern = format!(r"^remote\..*\.{key}$");
         let args = ["config", "--local", "--get-regexp", &pattern];
-        let output = self.reading(&args).output()?;
+        let output = self.reading(args).output()?;
         // git exits with 1 when no key matches.
         if output.status.code() == Some(1) {
             return Ok(None);
@@ -574,7 +574,7 @@ impl Repo {
                 && (worktree.current
                     || worktree.rebasing_or_bisecting
                     || worktree.missing
-                    || Repo::open(&worktree.path)?.has_changes_to_tracked_files()?)
+                    || Repo::open(&worktree.path, &self.git)?.has_changes_to_tracked_files()?)
             {
                 continue;
             }
@@ -603,7 +603,7 @@ impl Repo {
         };
         let upstream = format!("{branch}@{{upstream}}^{{commit}}");
         let upstream = self
-            .reading(&["rev-parse", "--verify", "--quiet", &upstream])
+            .reading(["rev-parse", "--verify", "--quiet", &upstream])
             .line();
         let (Ok(upstream), Some(head)) = (upstream, self.head_id()?) else {
             bail!("Cannot move commits from a branch that has no upstream branch");
@@ -686,7 +686,7 @@ impl Repo {
                         )
                     });
                 let args = ["fetch", "--no-write-fetch-head", remote].map(String::from);
-                GitCommand::writing(&self.workdir, args.into_iter().chain(refspecs))
+                self.writing(args.into_iter().chain(refspecs))
             })
             .collect()
     }
@@ -702,7 +702,7 @@ impl Repo {
                     .filter(|branch| branch.remote == *remote)
                     .map(|branch| format!("refs/heads/{}", branch.branch));
                 let args = ["push", remote, "--delete"].map(String::from);
-                GitCommand::writing(&self.workdir, args.into_iter().chain(refs))
+                self.writing(args.into_iter().chain(refs))
             })
             .collect()
     }
@@ -749,7 +749,7 @@ impl Repo {
                 );
             }
             if let Some(worktree) = worktree {
-                let worktree = Repo::open(worktree)?;
+                let worktree = Repo::open(worktree, &self.git)?;
                 if worktree.has_changes_to_tracked_files()? {
                     bail!(
                         "Cannot fast-forward '{branch}' because the worktree it is checked out in \
@@ -778,7 +778,7 @@ impl Repo {
             // A branch checked out nowhere is nothing but a ref to move.
             None => {
                 let old = self.ref_id(&branch_ref)?;
-                self.writing(&[
+                self.writing([
                     "update-ref",
                     "-m",
                     "poorgit: update to upstream branch",
@@ -793,12 +793,12 @@ impl Repo {
                 let mut args = Vec::new();
                 if behind {
                     args.extend(["merge", "--ff-only", "--no-overwrite-ignore"]);
-                    args.extend(Repo::open(worktree)?.without_losing_staged()?);
+                    args.extend(Repo::open(worktree, &self.git)?.without_losing_staged()?);
                 } else {
                     args.extend(["reset", "--keep"]);
                 }
                 args.push(&upstream);
-                GitCommand::writing(worktree, args).run()?;
+                self.git.writing(worktree, args).run()?;
             }
         }
         Ok(())
@@ -829,7 +829,7 @@ impl Repo {
     /// lazygit's `previousUpstreamValues`; none without a reflog.
     fn previous_values(&self, reference: &str) -> Vec<String> {
         let Ok(log) = self
-            .reading(&["reflog", "show", "--format=%H", reference])
+            .reading(["reflog", "show", "--format=%H", reference])
             .stdout()
         else {
             return Vec::new();
@@ -843,7 +843,7 @@ impl Repo {
         // The value before the oldest entry can only be named by counting back to it, and is
         // missing where that entry created the ref.
         if let Ok(before) = self
-            .reading(&[
+            .reading([
                 "rev-parse",
                 "-q",
                 "--verify",
@@ -860,7 +860,7 @@ impl Repo {
     /// submodules, as lazygit's `HasChangesToTrackedFiles`.
     pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
         let status = self
-            .reading(&[
+            .reading([
                 "status",
                 "--porcelain",
                 "--untracked-files=no",
@@ -901,7 +901,7 @@ impl FastForward {
 impl GitCommand {
     /// The command to run in a pty.
     pub fn pty_command(&self) -> CommandBuilder {
-        let mut command = pty::command(git_program());
+        let mut command = pty::command(self.git.path());
         command.args(&self.args);
         command.cwd(&self.workdir);
         for (name, value) in &self.env {
@@ -938,7 +938,7 @@ impl GitCommand {
         let mut writer = pty.take_writer()?;
         let mut watcher = PromptWatcher::default();
         let mut output = Vec::new();
-        let mut log = command_log::Output::new(self.logged);
+        let mut log = command_log::Output::new(self.output_log());
         // A program that asks without turning the terminal's echo off prints what is typed.
         let mut secrets = Vec::new();
         let mut buffer = [0; 4096];
@@ -1034,7 +1034,7 @@ impl Commands {
         ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<()> {
         let args = ["fetch", "--no-write-fetch-head", "--no-tags", remote];
-        GitCommand::writing(self.workdir(), args.into_iter().chain(commits))
+        self.writing(args.into_iter().chain(commits))
             .run_with_credentials(ask)?;
         Ok(())
     }
@@ -1052,7 +1052,7 @@ impl Commands {
             "--no-messages",
             "-z",
         ];
-        let command = GitCommand::reading(self.workdir(), options.iter().chain(args));
+        let command = self.reading(options.iter().chain(args));
         let output = command.output()?;
         // git exits with 1 for conflicts, but for a commit it lacks too, then without a tree.
         let has_merged = output.status.code() == Some(1) && !output.stdout.is_empty();
@@ -1070,7 +1070,7 @@ impl Commands {
     }
 
     pub(crate) fn merge_base(&self, base: &str, head: &str) -> Result<String> {
-        let found = GitCommand::reading(self.workdir(), ["merge-base", base, head]).stdout()?;
+        let found = self.reading(["merge-base", base, head]).stdout()?;
         Ok(found.to_str()?.trim().to_owned())
     }
 }
@@ -1104,6 +1104,7 @@ fn shown_output(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
 
     fn args(commands: &[GitCommand]) -> Vec<String> {
@@ -1129,7 +1130,7 @@ mod tests {
         };
         let dir = tempfile::tempdir()?;
         gix::init(dir.path())?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let plans = [
             fast_forward("a", "origin"),
             fast_forward("b", "fork"),
@@ -1154,7 +1155,7 @@ mod tests {
         };
         let dir = tempfile::tempdir()?;
         gix::init(dir.path())?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let branches = [
             upstream("origin", "a"),
             upstream("fork", "b"),
@@ -1190,7 +1191,7 @@ mod tests {
     fn finds_the_remote_with_a_setting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         crate::test_support::git(dir.path(), &["init", "-q"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
         repo.move_remote_setting("my.upstream", "gh-resolved", "base")?;
         assert_eq!(

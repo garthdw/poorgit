@@ -187,7 +187,7 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git, git_command};
+    use crate::test_support::{ISOLATED, git, git_command, open_repo};
     use crate::{Operation, OperationStep};
     use pretty_assertions::assert_eq;
 
@@ -211,7 +211,7 @@ mod tests {
             .output()?;
         assert!(!output.status.success(), "git stops before two");
         assert!(!path.join(".git/CHERRY_PICK_HEAD").exists());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -245,7 +245,7 @@ mod tests {
         git(path, &["commit", "-q", "-am", "main"])?;
         let picked = if only_one { "topic~1" } else { "main..topic" };
         git_command(path).args(["cherry-pick", picked]).output()?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -301,7 +301,7 @@ mod tests {
                 git(path, &["commit", "-q", "-m", content])?;
             }
             git_command(path).args([command, "HEAD~1"]).output()?;
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             assert_eq!(repo.operation(), Some(operation));
             assert_eq!(listed(&repo)?, [("two".into(), CommitStatus::Conflicted)]);
         }
@@ -332,7 +332,7 @@ mod tests {
         let done = std::fs::read_to_string(rebase.join("done"))?;
         std::fs::write(rebase.join("done"), format!("{done}pick {x} x\n"))?;
         std::fs::write(path.join(".git/CHERRY_PICK_HEAD"), format!("{x}\n"))?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 

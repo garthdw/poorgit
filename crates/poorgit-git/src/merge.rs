@@ -40,7 +40,7 @@ impl Repo {
         // message.
         let (full_name, _) = self.find_branch(branch)?;
         let name = self
-            .reading(&["rev-parse", "--abbrev-ref=strict", &full_name])
+            .reading(["rev-parse", "--abbrev-ref=strict", &full_name])
             .stdout()?;
         let name = String::from_utf8(name)?;
         let variant_args: &[&str] = match variant {
@@ -49,8 +49,7 @@ impl Repo {
             MergeVariant::NonFastForward => &["--no-ff"],
             MergeVariant::Squash => &["--squash", "--ff"],
         };
-        let mut command = GitCommand::writing(
-            &self.workdir,
+        let mut command = self.writing(
             ["merge", "--no-edit"]
                 .into_iter()
                 .chain(args.split_whitespace())
@@ -95,7 +94,7 @@ impl Repo {
     /// the messages git suggests kept.
     fn picking_command(&self, args: Vec<&str>, hashes: &[String]) -> GitCommand {
         let args = args.into_iter().chain(hashes.iter().map(String::as_str));
-        let mut command = GitCommand::writing(&self.workdir, args);
+        let mut command = self.writing(args);
         command.env.extend(crate::rebase::english_without_editor());
         // Git doesn't use `.git/sequencer` for one commit, and a lock stops it before it changes
         // anything, or after staging its changes, which a retry refuses over.
@@ -140,7 +139,7 @@ impl Repo {
     /// unrelated histories.
     fn written_elsewhere(&self, tip: &str) -> Result<Vec<Written>> {
         let args = ["merge-tree", "--write-tree", "--no-messages", "HEAD", tip];
-        let merged = self.reading(&args).output()?;
+        let merged = self.reading(args).output()?;
         // git exits with 1 for conflicts, having written the tree with them.
         if !matches!(merged.status.code(), Some(0 | 1)) {
             return Ok(Vec::new());
@@ -215,7 +214,7 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git};
+    use crate::test_support::{ISOLATED, git, open_repo};
     use crate::{Diverged, Operation, OperationStep, Ran, Reconcile};
     use pretty_assertions::assert_eq;
 
@@ -243,7 +242,7 @@ mod tests {
             std::fs::write(path.join("file"), "main\n")?;
             git(path, &["commit", "-q", "-am", "main"])?;
         }
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -264,13 +263,13 @@ mod tests {
             FastForwardPreference::NonFastForward
         );
         git(dir.path(), &["config", "merge.ff", "false"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         assert_eq!(
             repo.fast_forward_preference(""),
             FastForwardPreference::NonFastForward
         );
         git(dir.path(), &["checkout", "-q", "--orphan", "unborn"])?;
-        assert!(Repo::open(dir.path())?.can_fast_forward_to("topic")?);
+        assert!(open_repo(dir.path())?.can_fast_forward_to("topic")?);
         let (_dir, diverged) = with_topic(true)?;
         assert!(!diverged.can_fast_forward_to("topic")?);
         Ok(())
@@ -374,7 +373,7 @@ mod tests {
         git(path, &["config", "merge.directoryRenames", "true"])?;
         std::fs::write(path.join(".git/info/exclude"), "conf\n")?;
         std::fs::write(path.join("new/conf"), "mine\n")?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         assert_eq!(
             repo.merge_losses("topic")?,
             [DiscardLoss::Ignored(vec!["new/conf".into()])]
@@ -407,7 +406,7 @@ mod tests {
         git(path, &["commit", "-q", "-m", "drop"])?;
         std::fs::write(path.join(".git/info/exclude"), "/*\n")?;
         write(&["dropped", "edited", "new", "dir", "other"], "mine\n")?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -452,7 +451,7 @@ mod tests {
         let (_dir, repo) = with_ignored_files()?;
         git(repo.workdir(), &["checkout", "-q", "--orphan", "unrelated"])?;
         git(repo.workdir(), &["rm", "-q", "--cached", "kept"])?;
-        let repo = Repo::open(repo.workdir())?;
+        let repo = open_repo(repo.workdir())?;
         assert_eq!(
             repo.merge_losses("topic")?,
             ignored(&["dir", "dropped", "edited", "kept", "new"]),

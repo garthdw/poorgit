@@ -332,7 +332,7 @@ async fn renders_files_in_order_once_it_is_known() -> Result<()> {
     }
     git(dir.path(), &["add", "."])?;
     git(dir.path(), &["commit", "-qm", "files"])?;
-    let head = Repo::open(dir.path())?.head_hash()?;
+    let head = open_repo(dir.path())?.head_hash()?;
     let parent = git(dir.path(), &["rev-parse", "HEAD~"])?.trim().to_owned();
     for name in ["a", "b", "c"] {
         std::fs::write(dir.path().join(name), "changed\n")?;
@@ -424,7 +424,7 @@ async fn leaves_generated_files_out_of_a_diff_between_commits() -> Result<()> {
     git(dir.path(), &["add", "."])?;
     git(dir.path(), &["commit", "-qm", "files"])?;
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
-    let last = Repo::open(dir.path())?.head_hash()?;
+    let last = open_repo(dir.path())?.head_hash()?;
     let parent = git(dir.path(), &["rev-parse", "HEAD~"])?.trim().to_owned();
     let whole = |parent| Source::CommitRange {
         first: last.clone(),

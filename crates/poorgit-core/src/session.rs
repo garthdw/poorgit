@@ -17,7 +17,7 @@ use std::time::Duration;
 use poorgit_agents::Agents;
 use poorgit_config as config;
 use poorgit_git::bstr::ByteSlice;
-use poorgit_git::command_log::Logged;
+use poorgit_git::command_log::{CommandLog, Logged};
 use poorgit_git::{
     Commands, Credential, GitCommand, Head, Operation, OperationStep, Repo, Stopper,
 };
@@ -145,12 +145,17 @@ impl Session {
             .then(|| Duration::from_secs(refresher.refresh_interval));
         let fetch_every = (git.auto_fetch && refresher.fetch_interval > 0)
             .then(|| Duration::from_secs(refresher.fetch_interval));
+        let on_event: Arc<OnEvent> = Arc::new(on_event);
+        let log = CommandLog::new({
+            let on_event = on_event.clone();
+            move |logged| on_event(Event::CommandLogged(logged))
+        });
+        let repo = repo.logging_to(log.clone());
         let commands = repo.commands();
         let workdir = repo.workdir().to_owned();
         let credential_answer = Arc::default();
         let terminal_answer = Arc::default();
         let head_repo = Arc::new(Mutex::new(repo.clone()));
-        let on_event: Arc<OnEvent> = Arc::new(on_event);
         let diffs = Arc::new(Diffs::new(
             commands.clone(),
             head_repo.clone(),
@@ -164,9 +169,9 @@ impl Session {
         ));
         #[cfg(feature = "reviews")]
         let reviews = (capabilities.reviews)
-            .then(|| Reviews::new(forges.clone(), services.clone(), review_cache));
+            .then(|| Reviews::new(forges.clone(), services.clone(), review_cache, log.clone()));
         #[cfg(feature = "pull-requests")]
-        let pull_requests = pull_requests::Follower::new(forges, services, pull_request_cache);
+        let pull_requests = pull_requests::Follower::new(forges, services, pull_request_cache, log);
         let shared = Arc::new(Shared {
             head_repo,
             repo: Mutex::new(repo),
@@ -213,8 +218,7 @@ impl Session {
                 // Setting up the watch would compete with the first refresh, which the user awaits.
                 shared.refreshed.notified().await;
                 if let Err(error) = shared.refresh_on_changes().await {
-                    let error = format!("Error watching the repository: {error:#}");
-                    poorgit_git::command_log::log(Logged::Command(error));
+                    shared.log_error(format!("Error watching the repository: {error:#}"));
                 }
             }));
         }
@@ -236,6 +240,12 @@ impl Session {
             credential_answer,
             terminal_answer,
         }
+    }
+
+    /// The repository's commands, for a frontend to run some itself. What they change goes in the
+    /// session's command log.
+    pub fn commands(&self) -> &Commands {
+        &self.shared.commands
     }
 
     /// Which optional subsystems this session has enabled.
@@ -483,7 +493,7 @@ impl Session {
                     .git()
                     .diff_renderers
                     .get(renderer)
-                    .is_some_and(speaks_osc1717);
+                    .is_some_and(|renderer| speaks_osc1717(renderer, shared.commands.git()));
                 Event::RendererProbed { renderer, speaks }
             }),
             #[cfg(feature = "consumers")]
@@ -750,7 +760,7 @@ fn answer<T>(answers: &Answer<T>, value: T) {
 fn has_hook(repo: &Repo, event: &str) -> bool {
     repo.has_hook(event).unwrap_or_else(|error| {
         let error = format!("Error finding {event} hooks: {error:#}");
-        poorgit_git::command_log::log(Logged::Command(error));
+        repo.git().log().log(Logged::Command(error));
         false
     })
 }
@@ -776,6 +786,11 @@ impl Shared {
         self.commands.workdir()
     }
 
+    /// Tells the user of an error that stops nothing, in the command log.
+    fn log_error(&self, error: String) {
+        self.commands.git().log().log(Logged::Command(error));
+    }
+
     /// Runs `job` on the repository, off the runtime's threads, and tells the frontend what it
     /// gives.
     fn run(self: &Arc<Self>, job: impl FnOnce(&Self, &Repo) -> Event + Send + 'static) {
@@ -785,7 +800,7 @@ impl Shared {
     /// Does `read` on a repository of its own, not to hold up others: following a file through a
     /// long history can take seconds.
     fn read_apart<T>(&self, read: impl FnOnce(&Repo) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        read(&Repo::open(self.workdir())?)
+        read(&Repo::open(self.workdir(), self.commands.git())?)
     }
 
     /// Runs `job` off the runtime's threads, and tells the frontend what it gives.
@@ -1363,7 +1378,7 @@ impl Shared {
             // The sync that stopped it says how it went, and refreshes.
             if !stopper.is_stopped() {
                 if let Err(error) = shared.auto_forward() {
-                    poorgit_git::command_log::log(Logged::Command(format!("{error:#}")));
+                    shared.log_error(error_text(error));
                 }
                 shared.refresh_now();
             }

@@ -143,7 +143,7 @@ impl Repo {
     pub fn checkout_files(&self, hash: &str, path: &BStr) -> Result<()> {
         // `submodule.recurse` would have it lose the changes in submodules.
         let checkout = ["checkout", "--no-recurse-submodules", hash, "--"];
-        self.git_on_paths(self.writing(&checkout), &[path])?;
+        self.git_on_paths(self.writing(checkout), &[path])?;
         Ok(())
     }
 }
@@ -229,7 +229,7 @@ impl Repo {
                     .lookup_entry_by_path(gix::path::from_bstr(path)?)?
                     .is_some(),
                 Err(_) => !self
-                    .git_on_paths(self.reading(&["ls-tree", base, "--"]), &[path])?
+                    .git_on_paths(self.reading(["ls-tree", base, "--"]), &[path])?
                     .is_empty(),
             };
             if in_base {
@@ -321,7 +321,7 @@ impl Repo {
         let in_the_way = self.in_the_way(&written)?;
         let refused = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
         if let Some(path) =
-            nul_separated(&self.git_on_paths(self.reading(&refused), &in_the_way)?).next()
+            nul_separated(&self.git_on_paths(self.reading(refused), &in_the_way)?).next()
         {
             bail!(
                 "{} is untracked, and the rebase would overwrite it. You need to move, commit or \
@@ -394,7 +394,7 @@ impl Repo {
 
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
     fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
-        let lost = self.git_on_paths(self.reading(&LIST_IGNORED), in_the_way)?;
+        let lost = self.git_on_paths(self.reading(LIST_IGNORED), in_the_way)?;
         let lost: BTreeSet<&[u8]> = nul_separated(&lost).collect();
         let mut lost_paths = lost
             .iter()
@@ -428,7 +428,7 @@ impl Repo {
         }
         let staged = ["diff", "--cached", "--name-status", "-z", "--no-renames"];
         let diff = self
-            .reading(&[&staged[..], &["HEAD", "--"]].concat())
+            .reading([&staged[..], &["HEAD", "--"]].concat())
             .stdout()?;
         let mut fields = nul_separated(&diff);
         let mut staged = BTreeSet::new();
@@ -440,7 +440,7 @@ impl Repo {
         }
         let paths: Vec<&BStr> = staged.iter().copied().collect();
         // Those staged to be deleted but kept on disk, which git refuses to stash if not ignored.
-        let ignored = self.git_on_paths(self.reading(&LIST_IGNORED), &paths)?;
+        let ignored = self.git_on_paths(self.reading(LIST_IGNORED), &paths)?;
         let mut lost: BTreeSet<String> = nul_separated(&ignored)
             .filter(|path| staged.contains(path.as_bstr()))
             .map(|path| path.to_str_lossy().into_owned())
@@ -453,7 +453,7 @@ impl Repo {
     pub(crate) fn only_staged_in(&self, stash: &str) -> Result<Vec<String>> {
         let [head, index] = ["^1", "^2"].map(|parent| format!("{stash}{parent}"));
         let staged = ["diff", "--name-only", "-z", "--no-renames", &head, &index];
-        let staged = self.reading(&[&staged[..], &["--"]].concat()).stdout()?;
+        let staged = self.reading([&staged[..], &["--"]].concat()).stdout()?;
         let paths: Vec<&BStr> = nul_separated(&staged).map(BStr::new).collect();
         self.only_staged(
             [&[&head, &index], &[&index, stash], &[&head, stash]],
@@ -506,7 +506,7 @@ impl Repo {
         let diff = ["diff", "--raw", "--no-abbrev", "--numstat", "-z"];
         let options = ["--no-renames", "--ignore-submodules=dirty", MYERS];
         let diff = self.git_on_paths(
-            self.reading(&[&diff[..], &options, from_to, &["--"]].concat()),
+            self.reading([&diff[..], &options, from_to, &["--"]].concat()),
             paths,
         )?;
         let mut sizes = BTreeMap::new();
@@ -683,7 +683,7 @@ impl Repo {
             "HEAD",
             &tree,
         ];
-        let changed = self.reading(&diff).stdout()?;
+        let changed = self.reading(diff).stdout()?;
         let chosen: BTreeSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
         if let Some(other) = nul_separated(&changed).find(|path| !chosen.contains(path)) {
             bail!("that would also discard the changes to {}", other.as_bstr());
@@ -717,7 +717,7 @@ pub(crate) fn is_within(path: &BStr, directory: &BStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::git;
+    use crate::test_support::{git, open_repo};
     use pretty_assertions::assert_eq;
 
     /// A repository whose first commit has `dir/a`, `dir/b`, `[id]` and `gone` saying `old`, and
@@ -745,7 +745,7 @@ mod tests {
                 git(path, &["commit", "-q", "-m", content])?;
             }
             let old = git(path, &["rev-parse", "HEAD~1"])?.trim().to_owned();
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             Ok(Self { dir, repo, old })
         }
 

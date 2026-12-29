@@ -240,10 +240,6 @@ async fn event_loop(
         terminal: terminal_channel,
         repo: 0,
     };
-    poorgit_git::command_log::set({
-        let sender = sender.clone();
-        move |logged| send(&sender, Message::CommandLogged(logged))
-    });
     // As lazygit's `getRandomTip`, a different one each time.
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -295,11 +291,11 @@ async fn event_loop(
                             open_on,
                         },
                     drop_waiting,
-                } => match Repo::open(&path) {
+                } => match Repo::open(&path, runner.commands().git()) {
                     Ok(opened) => {
                         let mut parents = app.parent_repos.clone();
                         match going {
-                            Going::Into => parents.push(runner.commands.workdir().to_owned()),
+                            Going::Into => parents.push(runner.commands().workdir().to_owned()),
                             Going::Back => {
                                 parents.pop();
                             }
@@ -335,7 +331,7 @@ async fn event_loop(
         if let Some(end_in) = app.quit {
             images.free_others(&mut stdout(), [])?;
             let told = match end_in {
-                EndIn::OpenRepository => tell_shell(runner.commands.workdir()),
+                EndIn::OpenRepository => tell_shell(runner.commands().workdir()),
                 EndIn::StartingDirectory => tell_shell(&std::env::current_dir()?),
             };
             told?;
@@ -392,7 +388,7 @@ async fn event_loop(
                 continue;
             }
             Some((repo, message)) = receiver.recv() => {
-                if repo != runner.sender.repo && !matches!(message, Message::CommandLogged(_)) {
+                if repo != runner.sender.repo && !matches!(message, Message::Core(CoreEvent::CommandLogged(_))) {
                     continue;
                 }
                 message
@@ -412,7 +408,9 @@ async fn event_loop(
         // before the next frame is drawn, rather than drawing a frame for each.
         while let Ok((repo, message)) = receiver.try_recv() {
             // The command log is of the session, whichever repository ran the command.
-            if repo == runner.sender.repo || matches!(message, Message::CommandLogged(_)) {
+            if repo == runner.sender.repo
+                || matches!(message, Message::Core(CoreEvent::CommandLogged(_)))
+            {
                 effects.extend(app.update(message));
             }
         }
@@ -488,9 +486,6 @@ struct Runner {
     /// which `open` is given as the app has it then.
     settings: Settings,
     fetched: FetchTimes,
-    /// The repository's commands, to make without waiting for it while it is busy, as it is
-    /// through a refresh or a commit's hooks.
-    commands: Commands,
     sender: Sender,
     os: Arc<config::Os>,
     files: Files,
@@ -534,7 +529,6 @@ impl Runner {
         let fetched = FetchTimes::default();
         let os = Arc::new(config.os.clone());
         Ok(Self {
-            commands: repo.commands(),
             session: open_session(repo, settings.clone(), fetched.clone(), &sender, os.clone()),
             settings,
             fetched,
@@ -547,7 +541,6 @@ impl Runner {
     /// Puts `repo` in place of the repository open, whose late messages are dropped. Its session
     /// works by `git`, the config as it is now, with the diff options changed since startup.
     fn open(&mut self, repo: Repo, git: &config::Git) {
-        self.commands = repo.commands();
         self.sender = self.sender.next();
         self.session = open_session(
             repo,
@@ -559,6 +552,12 @@ impl Runner {
             &self.sender,
             self.os.clone(),
         );
+    }
+
+    /// The repository's commands, to make without waiting for it while it is busy, as it is
+    /// through a refresh or a commit's hooks.
+    fn commands(&self) -> &Commands {
+        self.session.commands()
     }
 
     fn copy(&self, text: String, what: Cow<'static, str>) {
@@ -603,7 +602,7 @@ impl Runner {
                 paths,
                 is_of_one_file,
             } => {
-                let commands = self.commands.clone();
+                let commands = self.commands().clone();
                 tokio::task::spawn_blocking(move || {
                     let command = diff_tool_command(&commands, &source, &paths, is_of_one_file)?;
                     command.log();
@@ -613,7 +612,7 @@ impl Runner {
             }
             TerminalUser::Shell(command) => {
                 let os = self.os.clone();
-                let workdir = self.commands.workdir().to_owned();
+                let workdir = self.commands().workdir().to_owned();
                 self.remember({
                     let command = command.clone();
                     move |state| add_shell_command(&mut state.shell_commands, &command)
@@ -634,7 +633,7 @@ impl Runner {
         &self,
         find: impl FnOnce(&Commands, &config::Os) -> Result<config::ShellCommand> + Send + 'static,
     ) {
-        let commands = self.commands.clone();
+        let commands = self.commands().clone();
         let os = self.os.clone();
         let sender = self.sender.clone();
         tokio::task::spawn_blocking(move || match find(&commands, &os) {
@@ -647,7 +646,7 @@ impl Runner {
     }
 
     fn remember_opened(&self) {
-        let workdir = self.commands.workdir().to_owned();
+        let workdir = self.commands().workdir().to_owned();
         self.remember(move |state| state.repository_opened(&workdir));
     }
 
@@ -698,7 +697,7 @@ impl Runner {
                 self.edit(move |commands, os| edit_config_command(commands, os, path));
             }
             Effect::OpenFile { path, diff } => {
-                match paths_to_open(self.commands.workdir(), &[path], diff.as_ref()) {
+                match paths_to_open(self.commands().workdir(), &[path], diff.as_ref()) {
                     Ok(paths) => {
                         for path in paths {
                             run_in_background(&self.sender, self.os.open(&path));
@@ -726,17 +725,18 @@ impl Runner {
                 });
             }
             Effect::CopyFullPath { path, worktree } => {
-                let workdir = self.commands.workdir();
+                let workdir = self.commands().workdir();
                 let path = full_path(workdir, worktree.as_deref().unwrap_or(workdir), &path);
                 self.copy(path.display().to_string(), "File path".into());
             }
             Effect::FindRecentRepositories => {
                 let files = self.files.clone();
-                let open = self.commands.workdir().to_owned();
+                let open = self.commands().workdir().to_owned();
+                let git = self.commands().git().clone();
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {
                     let found = (files.load_state())
-                        .map(|state| recent_repositories(&state.recent_repositories, &open))
+                        .map(|state| recent_repositories(&state.recent_repositories, &open, &git))
                         .map_err(error_text);
                     send(&sender, Message::RecentRepositoriesFound(found));
                 });
@@ -1131,7 +1131,6 @@ mod tests {
         settings.git.auto_fetch = false;
         let os = Arc::default();
         Runner {
-            commands: repo.commands(),
             session: open_session(
                 repo,
                 settings.clone(),

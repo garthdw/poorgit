@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail, ensure};
 use poorgit_diff::{DiffLine as Shown, Kind};
 use poorgit_git::Repo;
+use poorgit_git::command_log::CommandLog;
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
 use poorgit_hosting::pull_request::{
@@ -103,6 +104,7 @@ pub(crate) struct Reviews {
     /// The hosting service of each domain that its name doesn't tell.
     services: BTreeMap<String, String>,
     cache: Option<Cache<Loaded>>,
+    log: CommandLog,
     /// Whether the pull requests have been asked for, after which those cached are older than
     /// what the frontend has.
     has_loaded: AtomicBool,
@@ -116,11 +118,13 @@ impl Reviews {
         forges: Forges,
         services: BTreeMap<String, String>,
         cache: Option<Cache<Loaded>>,
+        log: CommandLog,
     ) -> Self {
         Self {
             forges,
             services,
             cache,
+            log,
             has_loaded: AtomicBool::new(false),
             sending: Mutex::new(()),
         }
@@ -151,7 +155,7 @@ impl Reviews {
                     pull_requests: in_stacks(forge.reviewable(&base.repo)?),
                 };
                 if let Some(cache) = &self.cache {
-                    log_cache_error(cache.save(workdir, loaded.clone()));
+                    log_cache_error(&self.log, cache.save(workdir, loaded.clone()));
                 }
                 Ok(loaded)
             },
@@ -169,7 +173,7 @@ impl Reviews {
     /// The pull requests cached for `workdir`, unless they go into another repository than `base`,
     /// as after the user chose another base remote or changed its URL.
     fn cached(&self, workdir: &Path, base: &HostedRemote) -> Option<Loaded> {
-        let cached = log_cache_error(self.cache.as_ref()?.load(workdir))??;
+        let cached = log_cache_error(&self.log, self.cache.as_ref()?.load(workdir))??;
         let mut pull_requests = cached.pull_requests.iter();
         let is_of_base = cached.remote == base.name && pull_requests.all(|it| it.repo == base.repo);
         is_of_base.then_some(cached)

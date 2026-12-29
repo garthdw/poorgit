@@ -863,7 +863,7 @@ fn stopped_for_conflicts(repo: &Repo, left: Vec<PatchStep>) -> RebaseFailure {
 #[cfg(test)]
 mod tests {
     use poorgit_git::PatchText;
-    use poorgit_git::test_support::{git, isolate, repo_with};
+    use poorgit_git::test_support::{git, isolate, open_repo, repo_with};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -897,7 +897,7 @@ mod tests {
         fn new() -> Result<Self> {
             isolate();
             let (dir, _) = repo_with("base\n", "base\n")?;
-            let repo = Repo::open(dir.path())?;
+            let repo = open_repo(dir.path())?;
             Ok(Self { dir, repo })
         }
 
@@ -1004,7 +1004,7 @@ mod tests {
         std::fs::create_dir(path.join("merged"))?;
         std::fs::write(path.join("merged/mine"), "mine\n")?;
 
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let mut files = repo.status(50)?;
         files.retain(|file| &file.short_status == b"MD");
         let abort = RebaseOp::DiscardAndAbort {
@@ -1343,7 +1343,7 @@ mod tests {
         git(path, &["add", "file1"])?;
         std::fs::write(path.join("file1"), "two\n")?;
         git(path, &["config", "rebase.updateRefs", "true"])?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let ignored = DiscardLoss::Ignored(vec![".env".into()]);
         let staged = DiscardLoss::Staged(vec!["file1".into()]);
         let config = config::Git {
@@ -1543,7 +1543,7 @@ mod tests {
         git(path, &["branch", "-q", "-u", "origin/topic"])?;
         std::fs::write(path.join("file1"), "changed\n")?;
         git(path, &["add", "file1"])?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -1629,7 +1629,7 @@ mod tests {
                     ])
                 };
                 let before = state()?;
-                let result = run(&Repo::open(path)?, &move_commits(base));
+                let result = run(&open_repo(path)?, &move_commits(base));
                 assert!(
                     matches!(&result, Err(RebaseFailure::Failed(error)) if error.contains(reason)),
                     "{setup:?} {base:?}: {result:?}"

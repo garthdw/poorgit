@@ -164,7 +164,7 @@ fn was_last_todo_rescheduled(git_dir: &std::path::Path, comment_char: char) -> b
 mod tests {
     use super::*;
     use crate::Repo;
-    use crate::test_support::{ISOLATED, git};
+    use crate::test_support::{ISOLATED, git, git_program, open_repo};
     use anyhow::bail;
     use pretty_assertions::assert_eq;
 
@@ -172,7 +172,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         git(dir.path(), &["init", "-q", "-b", "main"])?;
         git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "base"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 
@@ -257,7 +257,7 @@ mod tests {
                 git_dir: git_dir.clone(),
                 comment_char: '#',
             },
-            ..GitCommand::writing(dir.path(), ["rebase", "--interactive", "main"])
+            ..git_program().writing(dir.path(), ["rebase", "--interactive", "main"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(
@@ -297,7 +297,7 @@ mod tests {
             .collect();
         git(path, &["checkout", "-q", "main"])?;
         std::fs::write(path.join("two"), "untracked\n")?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let mut command = repo.cherry_pick_command(&picked)?;
         command
             .env
@@ -322,7 +322,7 @@ mod tests {
             on_lock_error: LockRecovery::RetryUntilProgress {
                 progress: progress_file.clone(),
             },
-            ..GitCommand::writing(dir.path(), ["am", "--continue"])
+            ..git_program().writing(dir.path(), ["am", "--continue"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(recover(&command, &before), Some(command.clone()));

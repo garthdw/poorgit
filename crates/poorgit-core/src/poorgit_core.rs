@@ -259,10 +259,11 @@ pub fn read_snapshot(
     let mut repo = lock(repo);
     repo.reopen()?;
     let workdir = repo.workdir().to_owned();
+    let git_program = repo.git().clone();
     // Status, the slowest read, runs beside the others, on a repository of its own.
     let (snapshot, commits) = std::thread::scope(|scope| -> Result<_> {
         let status = scope.spawn(|| -> Result<Vec<File>> {
-            let repo = Repo::open(&workdir)?;
+            let repo = Repo::open(&workdir, &git_program)?;
             let threshold = git.rename_similarity_threshold;
             let mut files = if locks == Locks::Avoided {
                 repo.status_without_locks(threshold)?

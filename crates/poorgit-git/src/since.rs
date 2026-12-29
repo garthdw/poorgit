@@ -7,7 +7,7 @@ use gix::bstr;
 
 use crate::discard::nul_separated;
 use crate::sync::MergedTree;
-use crate::{Commands, Credential, GitCommand, Repo};
+use crate::{Commands, Credential, Repo};
 
 /// A commit of a pull request, to choose from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl Commands {
         ask: impl FnMut(Credential) -> Option<String>,
     ) -> Result<()> {
         let commit = format!("{since}^{{commit}}");
-        if (GitCommand::reading(self.workdir(), ["cat-file", "-e", &commit]).stdout()).is_ok() {
+        if (self.reading(["cat-file", "-e", &commit]).stdout()).is_ok() {
             return Ok(());
         }
         self.fetch_commits(remote, [since], ask)
@@ -45,7 +45,7 @@ impl Commands {
             "--format=%H %s",
             &range,
         ];
-        let log = GitCommand::reading(self.workdir(), args).stdout()?;
+        let log = self.reading(args).stdout()?;
         let commits = nul_separated(&log).filter_map(|commit| {
             let (hash, subject) = commit.split_once_str(" ")?;
             Some(CommitSubject {
@@ -109,7 +109,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::{git, write_executable};
+    use crate::test_support::{git, git_program, open_repo, write_executable};
 
     struct PullRequest(tempfile::TempDir);
 
@@ -154,12 +154,12 @@ mod tests {
 
         /// The lines changed since `since`.
         fn changes_since(&self, since: &str) -> Result<Vec<String>> {
-            let repo = Repo::open(self.0.path())?;
+            let repo = open_repo(self.0.path())?;
             let head = self.git(&["rev-parse", "HEAD"])?;
             let base = self.git(&["merge-base", "main", "HEAD"])?;
             let since = repo.diff_start(&self.git(&["rev-parse", "main"])?, &base, since)?;
             let args = ["diff", "-U0", "--no-renames", &since, &head];
-            let diff = GitCommand::reading(self.0.path(), args).stdout()?;
+            let diff = git_program().reading(self.0.path(), args).stdout()?;
             let lines = diff.lines().filter(|line| {
                 (line.starts_with(b"+") || line.starts_with(b"-"))
                     && !line.starts_with(b"+++")
@@ -176,7 +176,7 @@ mod tests {
         it.commit(&[("a", " two")])?;
         assert_eq!(it.changes_since(&first)?, ["-a 1 one", "+a 1 two"]);
         let base = it.git(&["rev-parse", "main"])?;
-        let start = Repo::open(it.0.path())?.diff_start(&base, &base, &first)?;
+        let start = open_repo(it.0.path())?.diff_start(&base, &base, &first)?;
         assert_eq!(start, first);
         Ok(())
     }
@@ -237,7 +237,7 @@ mod tests {
         let since = it.commit(&[("a", " one")])?;
         it.git(&["switch", "-q", "main"])?;
         let base = it.commit(&[("b", " main")])?;
-        let repo = Repo::open(it.0.path())?;
+        let repo = open_repo(it.0.path())?;
         let moved = repo.diff_start(&base, &base, &since)?;
         assert_ne!(moved, since);
         assert_eq!(repo.diff_start(&base, &base, &since)?, moved);
@@ -254,7 +254,7 @@ mod tests {
         let url = author.0.path().display().to_string();
         git(reviewer.path(), &["init", "-q"])?;
         git(reviewer.path(), &["remote", "add", "origin", &url])?;
-        let commands = Repo::open(reviewer.path())?.commands();
+        let commands = open_repo(reviewer.path())?.commands();
         assert!(
             commands
                 .fetch_since("missing", &replaced, |_| None)
@@ -273,7 +273,7 @@ mod tests {
         it.commit(&[("b", " main")])?;
         it.git(&["switch", "-q", "topic"])?;
         it.git(&["merge", "-q", "-m", "Merge main", "main"])?;
-        let commands = Repo::open(it.0.path())?.commands();
+        let commands = open_repo(it.0.path())?.commands();
         let commits = commands.commits_since(&it.git(&["rev-parse", "main"])?, "HEAD")?;
         let subject = |hash: String, subject: &str| CommitSubject {
             hash,
@@ -307,7 +307,7 @@ mod tests {
         it.git(&["config", "gpg.program", &gpg.display().to_string()])?;
         it.git(&["config", "log.showSignature", "true"])?;
         assert!(it.git(&["log", "-1", &signed])?.contains("Good signature"));
-        let commits = Repo::open(it.0.path())?
+        let commits = open_repo(it.0.path())?
             .commands()
             .commits_since(&base, &signed)?;
         let subject = CommitSubject {
