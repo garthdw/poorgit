@@ -73,7 +73,7 @@ impl Repo {
                     self.take_undo_step(&Step::HardReset(to.clone()), redo)
                 }
             }
-            Step::Checkout(to) => self.checkout_for(to, action),
+            Step::Checkout(to) => self.branches().checkout_for(to, action),
         }
     }
 

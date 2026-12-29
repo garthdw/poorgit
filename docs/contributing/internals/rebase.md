@@ -45,7 +45,7 @@ git's `merge.autoStash` and `rebase.autoStash` have merges, pulls and fast-forwa
 
 ## Onto another branch
 
-`r` on a local or remote branch offers lazygit's `RebaseOntoRef`, for the checked-out branch or a detached `HEAD`: a simple rebase onto it, an interactive one, which stops before the first todo and shows the todos in the commits panel, and a rebase onto the base branch. That is the first of `git.mainBranches` that has the newest commit the branch shares with any of them (`Repo::base_branch`).
+`r` on a local or remote branch offers lazygit's `RebaseOntoRef`, for the checked-out branch or a detached `HEAD`: a simple rebase onto it, an interactive one, which stops before the first todo and shows the todos in the commits panel, and a rebase onto the base branch. That is the first of `git.mainBranches` that has the newest commit the branch shares with any of them (`RepoBranches::base_of`).
 
 `B` on a commit marks it as the base: the next of these rebases leaves it behind with those below it, as `git rebase --onto`. The footer says so until it is reset, by `B` again, escape or a click, or the commit is no longer in the branch. A mark follows its commit to what it is amended to. A conflict, too, unmarks it.
 

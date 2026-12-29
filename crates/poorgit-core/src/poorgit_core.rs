@@ -296,7 +296,7 @@ pub fn read_snapshot(
             files: Vec::new(),
             commits: GraphedCommits::default(),
             commit_limit,
-            branches: repo.branches(&refs)?,
+            branches: repo.branches().list(&refs)?,
             remotes: repo.remotes(&refs)?,
             pushes_to_current: repo.pushes_to_current(),
             updates_refs: repo.updates_refs(),

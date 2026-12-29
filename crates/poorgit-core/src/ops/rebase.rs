@@ -299,7 +299,7 @@ pub fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>
 /// How `branch` would merge into the checked-out one.
 pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergePlan> {
     Ok(MergePlan {
-        can_fast_forward: repo.can_fast_forward_to(branch)?,
+        can_fast_forward: repo.branches().can_fast_forward_to(branch)?,
         preference: repo.fast_forward_preference(&git.merging.args),
     })
 }
@@ -307,7 +307,7 @@ pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergeP
 /// The main branch the checked-out one is based on, after checking that `branch` exists.
 pub fn plan_rebase(repo: &Repo, git: &config::Git, branch: &str) -> Result<Option<String>> {
     repo.refs()?.ensure_has(branch)?;
-    repo.base_branch("HEAD", &git.main_branches)
+    repo.branches().base_of("HEAD", &git.main_branches)
 }
 
 /// What an op comes to, worked out once, so that what runs is what the user accepted the losses of.

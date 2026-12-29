@@ -231,23 +231,39 @@ fn merged_into_local_main_branch<'a>(
     merged
 }
 
+/// The local branches, what they track, and changing them.
+#[derive(Clone, Copy)]
+pub struct RepoBranches<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The local branches.
+    pub fn branches(&self) -> RepoBranches<'_> {
+        RepoBranches { repo: self }
+    }
+}
+
+impl RepoBranches<'_> {
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
     /// tracked files around it.
     pub(crate) fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
-        self.stash().with_auto_stash(&undo::stash_message(to), || {
-            self.writing(["checkout", "--no-overwrite-ignore", to, "--"])
-                .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
-                .stdout()?;
-            Ok(())
-        })
+        self.repo
+            .stash()
+            .with_auto_stash(&undo::stash_message(to), || {
+                self.repo
+                    .writing(["checkout", "--no-overwrite-ignore", to, "--"])
+                    .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
+                    .stdout()?;
+                Ok(())
+            })
     }
 
     /// Checks out local branch `name`, or what else it names, unless that would lose more than is
     /// `accepted`, as the others here that check something out.
     pub fn checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
         let branch = format!("refs/heads/{name}");
-        let to = if self.resolves(&branch) {
+        let to = if self.repo.resolves(&branch) {
             &branch
         } else {
             name
@@ -265,14 +281,14 @@ impl Repo {
         accepted: &[DiscardLoss],
     ) -> Result<()> {
         let overwrites =
-            !accepted.is_empty() && !loses_more(&self.losses().checking_out(to)?, accepted);
+            !accepted.is_empty() && !loses_more(&self.repo.losses().checking_out(to)?, accepted);
         let ignored = if overwrites {
             "--overwrite-ignore"
         } else {
             "--no-overwrite-ignore"
         };
         let args = [&["checkout", ignored], args].concat();
-        let Err(error) = self.writing(&args).with_env(&ENGLISH).stdout() else {
+        let Err(error) = self.repo.writing(&args).with_env(&ENGLISH).stdout() else {
             return Ok(());
         };
         let said = format!("{error:#}");
@@ -285,7 +301,7 @@ impl Repo {
             .iter()
             .any(|reason| said.contains(reason))
         {
-            let losses = self.losses().checking_out(to)?;
+            let losses = self.repo.losses().checking_out(to)?;
             if !losses.is_empty() {
                 return Err(WouldLose(losses).into());
             }
@@ -302,6 +318,7 @@ impl Repo {
     /// if it was a local branch, so that `HEAD` is on it, else detached at it, as `-` does.
     pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<()> {
         let previous = self
+            .repo
             .reading(["rev-parse", "--symbolic-full-name", "@{-1}"])
             .stdout();
         match previous
@@ -315,35 +332,26 @@ impl Repo {
 
     /// Checks out remote-tracking branch `remote_branch`, such as `origin/main`, as a new local
     /// branch that tracks it.
-    pub fn checkout_remote_branch(
-        &self,
-        remote_branch: &str,
-        accepted: &[DiscardLoss],
-    ) -> Result<()> {
+    pub fn checkout_remote(&self, remote_branch: &str, accepted: &[DiscardLoss]) -> Result<()> {
         let reference = format!("refs/remotes/{remote_branch}");
         self.run_checkout(&["--track", &reference, "--"], &reference, accepted)
     }
 
     /// Creates branch `name` at `base`, or at `HEAD`, and checks it out, as lazygit's
     /// `NewBranch`.
-    pub fn create_branch(
-        &self,
-        name: &str,
-        base: Option<&str>,
-        accepted: &[DiscardLoss],
-    ) -> Result<()> {
+    pub fn create(&self, name: &str, base: Option<&str>, accepted: &[DiscardLoss]) -> Result<()> {
         match base {
             Some(base) => self.run_checkout(&["-b", name, base, "--"], base, accepted),
             // Writes no files, which git looks for what is in the way of where told not to
             // overwrite any.
-            None => self.run_git(&["checkout", "-b", name, "--"]),
+            None => self.repo.run_git(&["checkout", "-b", name, "--"]),
         }
     }
 
     /// Checks out local branch `name`, discarding every change to tracked files and what else is in
     /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
     pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
-        let plan = self.reset().plan(&Reset::To {
+        let plan = self.repo.reset().plan(&Reset::To {
             to: format!("refs/heads/{name}"),
             mode: ResetMode::Hard,
             head: None,
@@ -351,45 +359,48 @@ impl Repo {
         if loses_more(plan.losses(), accepted) {
             return Err(WouldLose(plan.losses().to_vec()).into());
         }
-        self.run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
+        self.repo
+            .run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
     }
 
-    pub fn rename_branch(&self, from: &str, to: &str) -> Result<()> {
-        self.run_git(&["branch", "--move", from, to])
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        self.repo.run_git(&["branch", "--move", from, to])
     }
 
     /// Deletes the local branches `names`, merged or not.
-    pub fn delete_branches(&self, names: &[String]) -> Result<()> {
+    pub fn delete(&self, names: &[String]) -> Result<()> {
         let mut args = vec!["branch", "-D"];
         args.extend(names.iter().map(String::as_str));
-        self.run_git(&args)
+        self.repo.run_git(&args)
     }
 
     /// The local branches, the checked-out one first and the rest newest first, as lazygit's
     /// `git.localBranchSortOrder: date` lists them. A detached `HEAD` comes first in place of a
     /// branch.
-    pub fn branches(&self, refs: &Refs) -> Result<Vec<Branch>> {
+    pub fn list(&self, refs: &Refs) -> Result<Vec<Branch>> {
         let head = &refs.head;
         let unborn = refs.unborn_branch();
         let refs = &refs.map;
-        let commit_graph = self.gix.commit_graph_if_enabled()?;
+        let commit_graph = self.repo.gix.commit_graph_if_enabled()?;
         // Without a commit-graph, counting in a graph of commits walks to the first one, which
         // takes far longer than the walks for branches close to their upstreams.
         let mut graph = commit_graph
             .as_ref()
             .map(|commit_graph| {
-                self.gix
+                self.repo
+                    .gix
                     .revision_graph_with_commit_graph(Some(commit_graph))
             })
             .transpose()?;
         let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
             let Some(graph) = &mut graph else {
                 return Ok((
-                    self.history().reachable([tip], &[upstream])?.len(),
-                    self.history().reachable([upstream], &[tip])?.len(),
+                    self.repo.history().reachable([tip], &[upstream])?.len(),
+                    self.repo.history().reachable([upstream], &[tip])?.len(),
                 ));
             };
             let counts = self
+                .repo
                 .gix
                 .ahead_behind_counts_with_graph(tip, upstream, graph)?;
             Ok((counts.ahead, counts.behind))
@@ -410,7 +421,7 @@ impl Repo {
                     Some(&tracked) => {
                         let (ahead, behind) = match id {
                             Some(id) => ahead_and_behind(id, tracked)?,
-                            None => (0, self.history().reachable([tracked], &[])?.len()),
+                            None => (0, self.repo.history().reachable([tracked], &[])?.len()),
                         };
                         UpstreamStatus::Tracking { ahead, behind }
                     }
@@ -421,7 +432,7 @@ impl Repo {
                     branch: short_ref_name(&merge).to_owned(),
                     push_replaces: match status {
                         UpstreamStatus::Tracking { behind, .. } if behind > 0 => {
-                            self.stored_push_tip(&short, refs)
+                            self.repo.stored_push_tip(&short, refs)
                         }
                         _ => None,
                     },
@@ -433,7 +444,7 @@ impl Repo {
                 name: short,
                 hash: id.map_or_else(String::new, |id| id.to_string()),
                 detached: false,
-                timestamp: id.map_or(Ok(0), |id| self.history().commit_time(id))?,
+                timestamp: id.map_or(Ok(0), |id| self.repo.history().commit_time(id))?,
                 upstream: upstream
                     .transpose()?
                     .or_else(|| self.unstored_upstream(name.as_bstr())),
@@ -453,7 +464,7 @@ impl Repo {
                     hash: id.to_string(),
                     head: true,
                     detached: true,
-                    timestamp: self.history().commit_time(id)?,
+                    timestamp: self.repo.history().commit_time(id)?,
                     upstream: None,
                 },
             );
@@ -464,7 +475,7 @@ impl Repo {
     /// Whether every commit of local branch `name` is on `HEAD` or on its upstream, as
     /// `git branch -d` requires before deleting it.
     pub fn is_merged(&self, name: &str) -> Result<bool> {
-        let refs = self.refs()?.map;
+        let refs = self.repo.refs()?.map;
         let full = BString::from(format!("refs/heads/{name}"));
         let tip = *refs
             .get(&full)
@@ -478,22 +489,22 @@ impl Repo {
                 .and_then(|up| refs.get(&up).copied())])
             .flatten()
             .collect();
-        Ok(self.history().reachable([tip], &targets)?.is_empty())
+        Ok(self.repo.history().reachable([tip], &targets)?.is_empty())
     }
 
     /// Whether `HEAD` can fast-forward to `branch`, a local or remote branch by short name, being
     /// its ancestor.
     pub fn can_fast_forward_to(&self, branch: &str) -> Result<bool> {
-        let (_, tip) = self.find_branch(branch)?;
-        match self.head_id()? {
-            Some(head) => Ok(self.history().reachable([head], &[tip])?.is_empty()),
+        let (_, tip) = self.find(branch)?;
+        match self.repo.head_id()? {
+            Some(head) => Ok(self.repo.history().reachable([head], &[tip])?.is_empty()),
             None => Ok(true),
         }
     }
 
     /// The full name and the tip of `branch`, a local or remote branch by short name.
-    pub(crate) fn find_branch(&self, branch: &str) -> Result<(String, ObjectId)> {
-        let refs = self.refs()?.map;
+    pub(crate) fn find(&self, branch: &str) -> Result<(String, ObjectId)> {
+        let refs = self.repo.refs()?.map;
         ["refs/heads/", "refs/remotes/"]
             .iter()
             .map(|prefix| format!("{prefix}{branch}"))
@@ -507,8 +518,8 @@ impl Repo {
     /// The full name of the main branch that `branch`, a full ref name or `HEAD`, came from, as
     /// lazygit's `GetBaseBranch`: the first of `main_branches` that has the newest commit it shares
     /// with any of them. A main branch that tracks no other has none but the others.
-    pub fn base_branch(&self, branch: &str, main_branches: &[String]) -> Result<Option<String>> {
-        let refs = self.refs()?;
+    pub fn base_of(&self, branch: &str, main_branches: &[String]) -> Result<Option<String>> {
+        let refs = self.repo.refs()?;
         let Some(tip) = refs.map.get(branch.as_bytes().as_bstr()) else {
             return Ok(None);
         };
@@ -516,13 +527,14 @@ impl Repo {
             Head::Branch(checked_out) if branch == "HEAD" => format!("refs/heads/{checked_out}"),
             _ => branch.to_owned(),
         };
-        let mut mains = self.main_branch_refs(&refs.map, main_branches);
+        let mut mains = self.main_refs(&refs.map, main_branches);
         mains.retain(|(reference, _)| *reference != itself);
         if mains.is_empty() {
             return Ok(None);
         }
         let tips: Vec<ObjectId> = mains.iter().map(|(_, tip)| *tip).collect();
         let Some(shared) = self
+            .repo
             .gix
             .merge_bases_many(*tip, &tips)?
             .first()
@@ -531,7 +543,7 @@ impl Repo {
             return Ok(None);
         };
         for (reference, tip) in mains {
-            if self.gix.is_ancestor(shared, tip)? {
+            if self.repo.gix.is_ancestor(shared, tip)? {
                 return Ok(Some(reference.to_string()));
             }
         }
@@ -541,7 +553,7 @@ impl Repo {
     /// The ref that each of `main_branches` is, and its commit, as lazygit's
     /// `determineMainBranches` finds it: its upstream, else `origin`'s branch of that name, else
     /// the local branch.
-    pub(crate) fn main_branch_refs(
+    pub(crate) fn main_refs(
         &self,
         refs: &RefMap,
         main_branches: &[String],
@@ -569,27 +581,27 @@ impl Repo {
         branch: &str,
         main_branches: &[String],
     ) -> Result<Option<MainComparison>> {
-        let Some(main) = self.base_branch(branch, main_branches)? else {
+        let Some(main) = self.base_of(branch, main_branches)? else {
             return Ok(None);
         };
-        let refs = self.refs()?;
+        let refs = self.repo.refs()?;
         let tip_of = |reference: &str| refs.map.get(reference.as_bytes().as_bstr()).copied();
         let (Some(tip), Some(main_tip)) = (tip_of(branch), tip_of(&main)) else {
             return Ok(None);
         };
-        let Some(merge_base) = self.gix.merge_base(tip, main_tip)? else {
+        let Some(merge_base) = self.repo.gix.merge_base(tip, main_tip)? else {
             return Ok(None);
         };
         Ok(Some(MainComparison {
-            ahead: self.history().reachable([tip], &[main_tip])?.len(),
-            behind: self.history().reachable([main_tip], &[tip])?.len(),
+            ahead: self.repo.history().reachable([tip], &[main_tip])?.len(),
+            behind: self.repo.history().reachable([main_tip], &[tip])?.len(),
             main,
             merge_base: merge_base.to_string(),
             tip: tip.to_string(),
         }))
     }
 
-    pub(crate) fn head_branch_upstream(&self, head: &Head, refs: &RefMap) -> Option<ObjectId> {
+    pub(crate) fn head_upstream(&self, head: &Head, refs: &RefMap) -> Option<ObjectId> {
         let Head::Branch(branch) = head else {
             return None;
         };
@@ -606,9 +618,11 @@ impl Repo {
         let direction = gix::remote::Direction::Fetch;
         // gix maps an upstream by its remote's fetch refspecs, and `.` has none.
         let upstream = if self.tracks_local_branch(&short.to_str_lossy()) {
-            self.gix.branch_remote_ref_name(name, direction)
+            self.repo.gix.branch_remote_ref_name(name, direction)
         } else {
-            self.gix.branch_remote_tracking_ref_name(name, direction)
+            self.repo
+                .gix
+                .branch_remote_tracking_ref_name(name, direction)
         }?
         .ok()?;
         Some(upstream.as_bstr().to_owned())
@@ -632,14 +646,22 @@ impl Repo {
     pub(crate) fn tracked(&self, branch: &gix::bstr::BStr) -> Option<(String, String)> {
         let name: &gix::refs::FullNameRef = branch.try_into().ok()?;
         let direction = gix::remote::Direction::Fetch;
-        let remote = self.gix.branch_remote_name(name.shorten(), direction)?;
-        let merge = self.gix.branch_remote_ref_name(name, direction)?.ok()?;
+        let remote = self
+            .repo
+            .gix
+            .branch_remote_name(name.shorten(), direction)?;
+        let merge = self
+            .repo
+            .gix
+            .branch_remote_ref_name(name, direction)?
+            .ok()?;
         Some((remote.as_bstr().to_string(), merge.as_bstr().to_string()))
     }
 
     /// Whether local branch `name` tracks another, as it does by the remote `.`.
     fn tracks_local_branch(&self, name: &str) -> bool {
-        self.gix
+        self.repo
+            .gix
             .branch_remote_name(name, gix::remote::Direction::Fetch)
             .is_some_and(|remote| remote.as_bstr() == ".")
     }
@@ -730,7 +752,7 @@ mod tests {
             let repo = open_repo(path)?;
             let refs = repo.refs()?;
             assert_eq!(
-                repo.branches(&refs)?,
+                repo.branches().list(&refs)?,
                 [Branch {
                     name: "main".into(),
                     hash: String::new(),

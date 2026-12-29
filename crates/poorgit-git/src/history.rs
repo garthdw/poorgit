@@ -242,7 +242,7 @@ impl RepoHistory<'_> {
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
-        let upstream = self.repo.head_branch_upstream(&refs.head, &refs.map);
+        let upstream = self.repo.branches().head_upstream(&refs.head, &refs.map);
         let head = refs.map.get(b"HEAD".as_bstr()).copied();
         if options.whole_graph {
             return self.whole_graph(&refs.map, head, upstream, options, limit, main_branches);
@@ -252,7 +252,8 @@ impl RepoHistory<'_> {
             Some(from) => (
                 Some(refs.branch_or_commit(from)?),
                 self.repo
-                    .head_branch_upstream(&Head::Branch(from.to_owned()), &refs.map),
+                    .branches()
+                    .head_upstream(&Head::Branch(from.to_owned()), &refs.map),
             ),
         };
         let Some(tip) = tip else {
@@ -307,6 +308,7 @@ impl RepoHistory<'_> {
         };
         let upstream = self
             .repo
+            .branches()
             .upstream(reference.as_bytes().as_bstr())
             .and_then(|upstream| refs.map.get(&upstream).copied());
         let hidden = hidden
@@ -485,7 +487,8 @@ impl RepoHistory<'_> {
 
     fn main_branch_tips(&self, refs: &RefMap, main_branches: &[String]) -> Vec<ObjectId> {
         self.repo
-            .main_branch_refs(refs, main_branches)
+            .branches()
+            .main_refs(refs, main_branches)
             .into_iter()
             .map(|(_, tip)| tip)
             .collect()

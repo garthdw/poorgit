@@ -376,7 +376,9 @@ impl Repo {
     fn pushed_upstream(&self, branch: &str, checked_out: bool) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let name = name.as_bytes().as_bstr();
-        if checked_out && (self.upstream(name).is_some() || !self.pushes_to_upstream(branch)?) {
+        if checked_out
+            && (self.branches().upstream(name).is_some() || !self.pushes_to_upstream(branch)?)
+        {
             return None;
         }
         self.push_destination(branch)
@@ -392,7 +394,7 @@ impl Repo {
         Some(NewUpstream {
             remote: to.as_bstr().to_string(),
             branch: if self.pushes_to_upstream(branch)? {
-                self.tracked(name.as_bytes().as_bstr())?.1
+                self.branches().tracked(name.as_bytes().as_bstr())?.1
             } else {
                 name
             },
@@ -412,8 +414,11 @@ impl Repo {
     /// `origin/main` tracks it, and isn't meant to be pushed to it.
     fn refused_upstream(&self, branch: &str) -> Option<String> {
         let name = format!("refs/heads/{branch}");
-        let upstream = self.upstream(name.as_bytes().as_bstr())?.to_string();
-        let (_, there) = self.tracked(name.as_bytes().as_bstr())?;
+        let upstream = self
+            .branches()
+            .upstream(name.as_bytes().as_bstr())?
+            .to_string();
+        let (_, there) = self.branches().tracked(name.as_bytes().as_bstr())?;
         // `tracking` is git's old name for it.
         let allowed = self
             .gix
@@ -432,7 +437,8 @@ impl Repo {
         }
         let of = self.push_destination(branch)?;
         let stored = if self.pushes_to_upstream(branch)? {
-            self.upstream(format!("refs/heads/{branch}").as_bytes().as_bstr())?
+            self.branches()
+                .upstream(format!("refs/heads/{branch}").as_bytes().as_bstr())?
         } else {
             format!("refs/remotes/{}/{branch}", of.remote).into()
         };
@@ -621,7 +627,11 @@ impl Repo {
     ) -> Result<()> {
         match base {
             Some(base) => {
-                self.run_checkout(&["--no-track", "-b", name, base, "--"], base, accepted)?;
+                self.branches().run_checkout(
+                    &["--no-track", "-b", name, base, "--"],
+                    base,
+                    accepted,
+                )?;
             }
             None => self.run_git(&["checkout", "--no-track", "-b", name, "--"])?,
         }

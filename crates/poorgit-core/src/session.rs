@@ -353,7 +353,9 @@ impl Session {
             }
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
-                let result = repo.base_branch(&reference, &shared.git().main_branches);
+                let result = repo
+                    .branches()
+                    .base_of(&reference, &shared.git().main_branches);
                 Event::BaseBranchFound {
                     result: result.map_err(error_text),
                     branch,
@@ -361,7 +363,9 @@ impl Session {
             }),
             Command::PlanMoveCommits(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
-                let base_branch = repo.base_branch(&reference, &shared.git().main_branches);
+                let base_branch = repo
+                    .branches()
+                    .base_of(&reference, &shared.git().main_branches);
                 Event::MoveCommitsPlanned {
                     base_branch: base_branch.map_err(error_text),
                     branch,

@@ -25,7 +25,7 @@ Whether an upstream that isn't stored, or one just entered, has moved on is know
 
 ## Upstream options
 
-`u` on a local branch opens lazygit's `viewUpstreamOptions`: see how it diverged from its upstream or its base branch (`Repo::base_branch`, [rebase.md](rebase.md)), unset its upstream (also one that is gone), set it, or reset or rebase onto it. As in lazygit, it is the checked-out branch that is reset or rebased, onto the selected one's upstream; unlike there, each item names the branch it changes. The last two open the menus of [resets](reset.md) and [rebases](rebase.md).
+`u` on a local branch opens lazygit's `viewUpstreamOptions`: see how it diverged from its upstream or its base branch (`RepoBranches::base_of`, [rebase.md](rebase.md)), unset its upstream (also one that is gone), set it, or reset or rebase onto it. As in lazygit, it is the checked-out branch that is reset or rebased, onto the selected one's upstream; unlike there, each item names the branch it changes. The last two open the menus of [resets](reset.md) and [rebases](rebase.md).
 
 `u` on a remote branch makes it the checked-out branch's upstream, once confirmed.
 

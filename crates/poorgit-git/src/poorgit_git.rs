@@ -43,7 +43,7 @@ mod worktrees;
 
 pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
 pub use branches::{
-    Branch, ChangesInTheWay, MainComparison, Upstream, UpstreamStatus, WouldLose,
+    Branch, ChangesInTheWay, MainComparison, RepoBranches, Upstream, UpstreamStatus, WouldLose,
     stack_branch_heads, update_ref_branches,
 };
 pub use command::{Commands, DiffOptions, DiffSide, GitCommand, IndexCopy, OrderFile, ToolDiff};

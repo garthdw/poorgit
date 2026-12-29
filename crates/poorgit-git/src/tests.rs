@@ -757,7 +757,7 @@ fn finds_the_commit_head_is_at_in_a_reftable_repository() -> Result<()> {
         repo.head_hash()?,
         git(scratch.path(), &["rev-parse", "HEAD"])?.trim()
     );
-    assert!(!repo.can_fast_forward_to("behind")?);
+    assert!(!repo.branches().can_fast_forward_to("behind")?);
     Ok(())
 }
 
@@ -1924,9 +1924,15 @@ fn finds_the_main_branch_that_another_came_from() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     let base_branch = |branch: &str, mains: &[&str]| {
         let mains: Vec<String> = mains.iter().map(ToString::to_string).collect();
-        let base = repo.base_branch(&format!("refs/heads/{branch}"), &mains)?;
+        let base = repo
+            .branches()
+            .base_of(&format!("refs/heads/{branch}"), &mains)?;
         scratch.git(&["checkout", "-q", branch, "--"])?;
-        assert_eq!(repo.base_branch("HEAD", &mains)?, base, "checked out");
+        assert_eq!(
+            repo.branches().base_of("HEAD", &mains)?,
+            base,
+            "checked out"
+        );
         anyhow::Ok(base)
     };
     let both = ["master", "develop", "main"];
@@ -1938,12 +1944,17 @@ fn finds_the_main_branch_that_another_came_from() -> Result<()> {
     assert_eq!(base_branch("main", &["main"])?, None, "itself");
     assert_eq!(base_branch("unrelated", &both)?, None);
     scratch.git(&["checkout", "-q", "--orphan", "unborn"])?;
-    assert_eq!(repo.base_branch("HEAD", &both.map(str::to_owned))?, None);
+    assert_eq!(
+        repo.branches().base_of("HEAD", &both.map(str::to_owned))?,
+        None
+    );
 
     for init_args in [&[][..], &["--ref-format=reftable"]] {
         let (_upstream, clone) = cloned_with_a_feature_branch(init_args)?;
         assert_eq!(
-            open_repo(clone.path())?.base_branch("HEAD", &main_branches())?,
+            open_repo(clone.path())?
+                .branches()
+                .base_of("HEAD", &main_branches())?,
             Some("refs/remotes/origin/main".into())
         );
     }
@@ -2130,6 +2141,7 @@ fn compares_a_branch_with_the_main_branch_it_came_from() -> Result<()> {
     let repo = open_repo(scratch.path())?;
 
     let comparison = repo
+        .branches()
         .compare_with_main("refs/heads/topic", &main_branches())?
         .context("topic came from main")?;
     assert_eq!(
@@ -2258,7 +2270,7 @@ fn lists_branches_with_their_upstreams() -> Result<()> {
         clone.git(&["config", "branch.by-url.remote", "https://example.com/fork"])?;
         clone.git(&["config", "branch.by-url.merge", "refs/heads/theirs"])?;
         let repo = open_repo(clone.path())?;
-        let branches = repo.branches(&repo.refs()?)?;
+        let branches = repo.branches().list(&repo.refs()?)?;
         let summary: Vec<(String, bool, Option<Upstream>)> = branches
             .iter()
             .map(|branch| (branch.name.clone(), branch.head, branch.upstream.clone()))
@@ -2364,7 +2376,7 @@ fn counts_commits_ahead_and_behind_with_and_without_a_commit_graph() -> Result<(
     }
     let counts = || -> Result<BTreeMap<String, (usize, usize)>> {
         let repo = open_repo(scratch.path())?;
-        let branches = repo.branches(&repo.refs()?)?;
+        let branches = repo.branches().list(&repo.refs()?)?;
         Ok(branches
             .into_iter()
             .filter_map(|branch| match branch.upstream?.status {
@@ -2393,7 +2405,7 @@ fn counts_no_branch_as_merged_into_itself() -> Result<()> {
     let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
     clone.git(&["config", "branch.feature.remote", "."])?;
     clone.git(&["switch", "-q", "main"])?;
-    assert!(!open_repo(clone.path())?.is_merged("feature")?);
+    assert!(!open_repo(clone.path())?.branches().is_merged("feature")?);
     Ok(())
 }
 
@@ -2401,23 +2413,28 @@ fn counts_no_branch_as_merged_into_itself() -> Result<()> {
 fn creates_checks_out_renames_and_deletes_branches() -> Result<()> {
     let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
     let repo = open_repo(clone.path())?;
-    repo.create_branch("topic", Some("main"), &[])?;
+    repo.branches().create("topic", Some("main"), &[])?;
     assert_eq!(repo.head()?, Head::Branch("topic".into()));
-    assert!(repo.is_merged("main")?, "main is on topic");
-    assert!(!repo.is_merged("feature")?, "feature's commits aren't");
-    repo.checkout("feature", &[])?;
-    repo.rename_branch("topic", "renamed")?;
-    repo.delete_branches(&["renamed".into()])?;
+    assert!(repo.branches().is_merged("main")?, "main is on topic");
+    assert!(
+        !repo.branches().is_merged("feature")?,
+        "feature's commits aren't"
+    );
+    repo.branches().checkout("feature", &[])?;
+    repo.branches().rename("topic", "renamed")?;
+    repo.branches().delete(&["renamed".into()])?;
     let names: Vec<String> = repo
-        .branches(&repo.refs()?)?
+        .branches()
+        .list(&repo.refs()?)?
         .into_iter()
         .map(|branch| branch.name)
         .collect();
     assert!(!names.contains(&"renamed".to_owned()) && !names.contains(&"topic".to_owned()));
     clone.git(&["branch", "-D", "main"])?;
-    repo.checkout_remote_branch("origin/main", &[])?;
+    repo.branches().checkout_remote("origin/main", &[])?;
     let main = repo
-        .branches(&repo.refs()?)?
+        .branches()
+        .list(&repo.refs()?)?
         .into_iter()
         .find(|branch| branch.name == "main");
     assert_eq!(
@@ -2440,7 +2457,7 @@ fn sets_an_upstream_and_not_a_tag_of_its_name() -> Result<()> {
     let mut upstreams = |change: &dyn Fn(&Repo) -> Result<()>| -> Result<_> {
         change(&repo)?;
         repo.reopen()?;
-        let branches = repo.branches(&repo.refs()?)?;
+        let branches = repo.branches().list(&repo.refs()?)?;
         let name = |branch: Branch| branch.upstream.map(|upstream| upstream.name().to_owned());
         anyhow::Ok(branches.into_iter().map(name).collect::<Vec<_>>())
     };
@@ -2460,7 +2477,7 @@ fn sets_an_upstream_and_not_a_tag_of_its_name() -> Result<()> {
     let missing = upstreams(&|repo| repo.set_upstream(Some("main"), &upstream("missing")));
     assert!(missing.is_err_and(|error| error.to_string().contains("does not exist")));
     clone.git(&["branch", "-D", "main"])?;
-    repo.checkout_remote_branch("origin/main", &[])?;
+    repo.branches().checkout_remote("origin/main", &[])?;
     assert_eq!(repo.head()?, Head::Branch("main".into()));
     Ok(())
 }
@@ -2470,10 +2487,10 @@ fn finds_a_branch_and_not_a_tag_of_its_name() -> Result<()> {
     let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
     clone.git(&["tag", "main", "feature"])?;
     let repo = open_repo(clone.path())?;
-    let branches = repo.branches(&repo.refs()?)?;
+    let branches = repo.branches().list(&repo.refs()?)?;
     let main = branches.iter().find(|branch| branch.name == "main");
     let revision = main.and_then(Branch::revision).context("no revision")?;
-    repo.create_branch("topic", Some(&revision), &[])?;
+    repo.branches().create("topic", Some(&revision), &[])?;
     assert_eq!(
         repo.history().commits(&repo.refs()?, 1, &[])?[0].subject,
         "one"
@@ -2488,7 +2505,7 @@ fn lists_a_detached_head_first() -> Result<()> {
     scratch.commit_all("one")?;
     scratch.git(&["switch", "-q", "--detach"])?;
     let repo = open_repo(scratch.path())?;
-    let branches = repo.branches(&repo.refs()?)?;
+    let branches = repo.branches().list(&repo.refs()?)?;
     assert!(branches[0].detached && branches[0].head, "{branches:?}");
     assert!(
         branches[0].name.starts_with("(HEAD detached at "),
@@ -2669,7 +2686,7 @@ fn branches_and_pulls_before_the_first_commit() -> Result<()> {
     let url = upstream.path().display().to_string();
     scratch.git(&["remote", "add", "origin", &url])?;
     let repo = open_repo(scratch.path())?;
-    repo.create_branch("next", None, &[])?;
+    repo.branches().create("next", None, &[])?;
     assert_eq!(repo.head()?, Head::Branch("next".into()));
     repo.pull_command(
         Some(&NewUpstream {
@@ -2681,7 +2698,7 @@ fn branches_and_pulls_before_the_first_commit() -> Result<()> {
     .run_with_credentials(|_| None)?;
     let repo = open_repo(scratch.path())?;
     assert!(repo.has_commits()?);
-    let pulled = repo.branches(&repo.refs()?)?;
+    let pulled = repo.branches().list(&repo.refs()?)?;
     assert_eq!(
         pulled[0].upstream.as_ref().map(Upstream::name),
         Some("origin/main")
@@ -2708,7 +2725,8 @@ fn pushes_fetches_and_pulls() -> Result<()> {
     .run(&Stopper::default(), no_credentials)?;
     let upstream_of_topic = |repo: &Repo| -> Result<Option<Upstream>> {
         Ok(repo
-            .branches(&repo.refs()?)?
+            .branches()
+            .list(&repo.refs()?)?
             .into_iter()
             .find(|branch| branch.name == "topic")
             .and_then(|topic| topic.upstream))
@@ -2721,7 +2739,8 @@ fn pushes_fetches_and_pulls() -> Result<()> {
     );
     repo.reopen()?;
     let topic = repo
-        .branches(&repo.refs()?)?
+        .branches()
+        .list(&repo.refs()?)?
         .into_iter()
         .find(|branch| branch.name == "topic");
     assert_eq!(
@@ -2750,7 +2769,8 @@ fn pushes_fetches_and_pulls() -> Result<()> {
     repo.fetch_command(true)
         .run_with_credentials(no_credentials)?;
     let behind = repo
-        .branches(&repo.refs()?)?
+        .branches()
+        .list(&repo.refs()?)?
         .into_iter()
         .find(|branch| branch.name == "feature");
     assert_eq!(
@@ -2867,7 +2887,8 @@ fn rewritten_feature(clone: &Scratch) -> Result<(Repo, RemoteTip)> {
     ])?;
     let repo = open_repo(clone.path())?;
     let feature = repo
-        .branches(&repo.refs()?)?
+        .branches()
+        .list(&repo.refs()?)?
         .into_iter()
         .find(|branch| branch.name == "feature");
     let replaces = feature
@@ -3005,7 +3026,8 @@ fn offers_to_force_no_push_that_git_would_refuse() -> Result<()> {
     let replaces = || -> Result<Option<String>> {
         let repo = open_repo(local.path())?;
         let topic = repo
-            .branches(&repo.refs()?)?
+            .branches()
+            .list(&repo.refs()?)?
             .into_iter()
             .find(|branch| branch.name == "topic");
         let upstream = topic.and_then(|topic| topic.upstream);
@@ -3376,7 +3398,8 @@ fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
         }
         let light = tags.iter().find(|tag| tag.name == "light");
         let main = repo
-            .branches(&repo.refs()?)?
+            .branches()
+            .list(&repo.refs()?)?
             .into_iter()
             .find(|branch| branch.name == "main");
         assert_eq!(
@@ -3438,7 +3461,11 @@ fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
     scratch.write("untracked", "mine")?;
     let repo = open_repo(scratch.path())?;
 
-    let refused = repo.force_checkout("topic", &[]).err().context("forced")?;
+    let refused = repo
+        .branches()
+        .force_checkout("topic", &[])
+        .err()
+        .context("forced")?;
     let WouldLose(losses) = refused.downcast()?;
     assert_eq!(
         losses,
@@ -3449,13 +3476,15 @@ fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
     );
     assert_eq!(head_name(scratch.path())?, "main");
 
-    repo.force_checkout("topic", &losses)?;
+    repo.branches().force_checkout("topic", &losses)?;
     assert_eq!(head_name(scratch.path())?, "topic");
     assert_eq!(
         git(scratch.path(), &["status", "--porcelain"])?,
         "?? untracked\n"
     );
-    repo.force_checkout("main", &[]).context("nothing to lose")
+    repo.branches()
+        .force_checkout("main", &[])
+        .context("nothing to lose")
 }
 
 #[test]
@@ -3471,6 +3500,7 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
     for advises in ["true", "false"] {
         scratch.git(&["config", "advice.commitBeforeMerge", advises])?;
         let refused = open_repo(scratch.path())?
+            .branches()
             .checkout("topic", &[])
             .err()
             .context("checked out over them")?;
@@ -3479,7 +3509,7 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
     let repo = open_repo(scratch.path())?;
     repo.stash()
         .with_auto_stash("Auto-stashing changes for checking out topic", || {
-            repo.checkout("topic", &[])
+            repo.branches().checkout("topic", &[])
         })?;
     assert_eq!(head_name(scratch.path())?, "topic");
     assert_eq!(
@@ -3489,6 +3519,7 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
     assert_eq!(git(scratch.path(), &["stash", "list"])?, "");
 
     let other = repo
+        .branches()
         .checkout("nope", &[])
         .err()
         .context("checked out nothing")?;
@@ -3534,24 +3565,27 @@ fn asks_before_a_checkout_overwrites_ignored_files() -> Result<()> {
         "local.conf".into(),
         "out/log".into(),
     ])];
-    assert_eq!(would_lose(repo.checkout("topic", &[])), lost);
-    assert_eq!(would_lose(repo.checkout_previous(&[])), lost);
+    assert_eq!(would_lose(repo.branches().checkout("topic", &[])), lost);
+    assert_eq!(would_lose(repo.branches().checkout_previous(&[])), lost);
     assert_eq!(
-        would_lose(repo.checkout_remote_branch("origin/theirs", &[])),
+        would_lose(repo.branches().checkout_remote("origin/theirs", &[])),
         lost
     );
     assert_eq!(
-        would_lose(repo.create_branch("new", Some("topic"), &[])),
+        would_lose(repo.branches().create("new", Some("topic"), &[])),
         lost
     );
     // `git checkout` takes a name for the branch's first, unlike other commands.
     scratch.git(&["tag", "topic", "main"])?;
     let less = [DiscardLoss::Ignored(vec!["local.conf".into()])];
-    assert_eq!(would_lose(repo.checkout("topic", &less)), lost);
+    assert_eq!(would_lose(repo.branches().checkout("topic", &less)), lost);
     // The changes to `a`, which stashing them sees to, are asked about after.
-    let undone = repo.checkout_for("refs/heads/topic", "[lazygit undo]");
+    let undone = repo
+        .branches()
+        .checkout_for("refs/heads/topic", "[lazygit undo]");
     assert!(undone.is_err(), "undo refuses, rather than ask");
     let refused = repo
+        .branches()
         .checkout("topic", &lost)
         .err()
         .context("checked out over changes")?;
@@ -3564,8 +3598,8 @@ fn asks_before_a_checkout_overwrites_ignored_files() -> Result<()> {
     scratch.git(&["checkout", "-q", "--", "a"])?;
 
     scratch.write("untracked", "mine\n")?;
-    repo.create_branch("beside", None, &[])?;
-    repo.checkout("topic", &lost)?;
+    repo.branches().create("beside", None, &[])?;
+    repo.branches().checkout("topic", &lost)?;
     assert_eq!(head_name(scratch.path())?, "heads/topic");
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("local.conf"))?,
@@ -3587,6 +3621,7 @@ fn leaves_untracked_files_in_the_way_to_the_user() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     for accepted in [&[][..], &[DiscardLoss::Ignored(vec!["new".into()])]] {
         let refused = repo
+            .branches()
             .checkout("topic", accepted)
             .err()
             .context("checked out over it")?;
@@ -3605,13 +3640,13 @@ fn checks_out_the_previous_branch_and_finds_what_names_resolve() -> Result<()> {
         assert_eq!(repo.resolves(name), resolves, "{name}");
     }
     assert!(!repo.resolves("nope"));
-    repo.checkout_previous(&[])?;
+    repo.branches().checkout_previous(&[])?;
     assert_eq!(head_name(clone.path())?, "feature");
-    repo.checkout_previous(&[])?;
+    repo.branches().checkout_previous(&[])?;
     assert_eq!(head_name(clone.path())?, "main");
     clone.git(&["checkout", "-q", "--detach", "v3"])?;
     clone.git(&["switch", "-q", "main"])?;
-    repo.checkout_previous(&[])?;
+    repo.branches().checkout_previous(&[])?;
     assert!(
         open_repo(clone.path())?
             .reading(["symbolic-ref", "-q", "HEAD"])
@@ -3674,7 +3709,7 @@ fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
         "local\n",
         "auto-stashed around the hard reset"
     );
-    repo.checkout_for("main", "[lazygit redo]")?;
+    repo.branches().checkout_for("main", "[lazygit redo]")?;
     assert_eq!(repo.head()?, Head::Branch("main".into()));
     // Staging again what was staged records a reset to where `HEAD` is.
     assert!(
@@ -3768,9 +3803,9 @@ fn detaches_a_worktree_so_its_branch_can_be_deleted() -> Result<()> {
     let linked = parent.path().join("linked");
     repo.worktrees()
         .add(&linked.to_string_lossy(), "main", Some("topic"))?;
-    assert!(repo.delete_branches(&["topic".into()]).is_err());
+    assert!(repo.branches().delete(&["topic".into()]).is_err());
     repo.worktrees().detach(&linked)?;
-    repo.delete_branches(&["topic".into()])?;
+    repo.branches().delete(&["topic".into()])?;
     let worktrees = repo.worktrees().list()?;
     let detached = worktrees.iter().find(|worktree| !worktree.main);
     assert!(detached.is_some_and(|worktree| worktree.branch.is_none()));

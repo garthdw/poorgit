@@ -248,7 +248,7 @@ impl<'repo> Commits<'repo> {
         };
         Ok(update_ref_branches(
             &self.read,
-            read_once(&mut self.branches, || self.repo.branches(refs))?,
+            read_once(&mut self.branches, || self.repo.branches().list(refs))?,
             current,
             &self.git.main_branches,
             read_once(&mut self.worktrees, || self.repo.worktrees().list())?,
@@ -298,7 +298,7 @@ impl<'repo> Commits<'repo> {
             return Ok(None);
         }
         let refs = read_once(&mut self.refs, || self.repo.refs())?;
-        let branches = read_once(&mut self.branches, || self.repo.branches(refs))?;
+        let branches = read_once(&mut self.branches, || self.repo.branches().list(refs))?;
         // The checked-out branch's head, at the top, is where the fixup is made.
         let Some(at) = (1..=index)
             .rev()
