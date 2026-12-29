@@ -29,7 +29,7 @@ A diff of the working tree that [changed](#refreshes) is read as far as the one 
 
 ## Refreshes
 
-A refresh renders the working tree's diff again only if its files may have changed. `Repo::stamp_files` stamps each file with its entry in the index, the commit at `HEAD`, and when it was written, how long it is and the like, as git itself tells whether to read a file again. `FileTree::version` makes one version of the stamps of all that a diff covers, and `DiffRequest` carries it, so a request equal to the one shown needs no render. The stamps are taken before the render starts, so what changes meanwhile has another version at the next refresh.
+A refresh renders the working tree's diff again only if its files may have changed. `RepoWorkingTree::stamp_files` stamps each file with its entry in the index, the commit at `HEAD`, and when it was written, how long it is and the like, as git itself tells whether to read a file again. `FileTree::version` makes one version of the stamps of all that a diff covers, and `DiffRequest` carries it, so a request equal to the one shown needs no render. The stamps are taken before the render starts, so what changes meanwhile has another version at the next refresh.
 
 - **What isn't noticed:** a change to what else a diff depends on, such as git's config, `.gitattributes` or the other files that a semantic renderer reads. A refresh that the user asks for (`RefreshAll`) changes every stamp, so that it renders everything again.
 - **What always renders again:** a diff with a submodule, or a directory that git lists as one entry, as what is in them can change without it showing. The logs and the stash do too.

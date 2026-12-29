@@ -68,12 +68,12 @@ impl Repo {
 
     /// The commit that the cherry-pick or revert of several commits under way started from.
     pub(crate) fn sequencer_head(&self) -> Option<String> {
-        let path = self.repo.git_dir().join("sequencer").join("head");
+        let path = self.gix.git_dir().join("sequencer").join("head");
         Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
     }
 
     fn sequencer_todo_path(&self) -> PathBuf {
-        self.repo.git_dir().join("sequencer").join("todo")
+        self.gix.git_dir().join("sequencer").join("todo")
     }
 
     /// As lazygit's `getCurrentSequencerTodoState`: without a `CHERRY_PICK_HEAD` or
@@ -89,7 +89,7 @@ impl Repo {
         // An unborn `HEAD`, and a missing file, are the empty string, as git takes them as the
         // null hash.
         let abort_safety =
-            std::fs::read_to_string(self.repo.git_dir().join("sequencer").join("abort-safety"))
+            std::fs::read_to_string(self.gix.git_dir().join("sequencer").join("abort-safety"))
                 .unwrap_or_default();
         let head = self.head_id()?.map(|id| id.to_string()).unwrap_or_default();
         Ok(if head == abort_safety.trim() {

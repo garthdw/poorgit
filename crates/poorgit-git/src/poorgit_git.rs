@@ -17,8 +17,10 @@ mod generated;
 mod git_program;
 mod history;
 mod lock_errors;
+mod losses;
 mod merge;
 mod patches;
+mod paths;
 mod rebase;
 mod recent_repositories;
 mod repo;
@@ -43,9 +45,10 @@ pub use commit_moves::{Destination, MoveTo, move_commits_to_args, refs_at};
 pub use commits::{AuthorChange, body_with_co_author};
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use conflicts::{
-    Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
+    Conflict, MARKER_SIZE, MergeStrategy, RepoConflicts, Resolution, find_conflicts,
+    has_conflict_markers,
 };
-pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
+pub use discard::{DiscardLoss, DiscardPlan, Discards, RepoDiscard, loses_more};
 pub use fixup_base::FixupBase;
 pub use git_program::GitProgram;
 pub use history::{
@@ -54,6 +57,7 @@ pub use history::{
     amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
+pub use losses::RepoLosses;
 pub use merge::{FastForwardPreference, MergeVariant};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{
@@ -62,19 +66,19 @@ pub use rebase::{
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use repo::{Head, Repo, short_hash};
-pub use reset::{Reset, ResetMode, ResetPlan};
+pub use reset::{RepoReset, Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
-pub use stash::StashKind;
-pub use status::File;
-pub use submodules::Submodule;
+pub use stash::{RepoStash, StashKind};
+pub use status::{File, RepoWorkingTree};
+pub use submodules::{RepoSubmodules, Submodule};
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
 };
 pub use watch::Watch;
-pub use worktrees::Worktree;
+pub use worktrees::{RepoWorktrees, Worktree};
 
 #[cfg(test)]
 mod tests;

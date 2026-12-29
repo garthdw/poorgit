@@ -388,7 +388,7 @@ impl Session {
                 }
             }),
             Command::FindUnstaged(stop) => self.shared.run(move |_, repo| {
-                let result = repo.unstaged_files().map_err(error_text);
+                let result = repo.working_tree().unstaged_files().map_err(error_text);
                 Event::UnstagedFound { stop, result }
             }),
             Command::LoadConflicts(path) => self.shared.spawn(move |shared| {
@@ -513,7 +513,7 @@ impl Session {
                     })
                 }
                 crate::AgentCommand::FindAgents => self.shared.spawn_detached(|shared| {
-                    let worktrees = lock(&shared.head_repo).worktrees();
+                    let worktrees = lock(&shared.head_repo).worktrees().list();
                     let (worktrees, problem) = match worktrees {
                         Ok(worktrees) => (worktrees, None),
                         Err(error) => (Vec::new(), Some(error_text(error))),
@@ -1027,7 +1027,7 @@ impl Shared {
             }
             Change::StageAll => {
                 let repo = &lock(&self.repo);
-                Event::StagedAll(repo.stage_all().map_err(error_text))
+                Event::StagedAll(repo.working_tree().stage_all().map_err(error_text))
             }
             Change::Ignore {
                 path,
@@ -1035,7 +1035,9 @@ impl Shared {
                 ignore_in,
             } => {
                 let repo = &lock(&self.repo);
-                let ignored = repo.ignore(path.as_bstr(), untrack, ignore_in);
+                let ignored = repo
+                    .working_tree()
+                    .ignore(path.as_bstr(), untrack, ignore_in);
                 Event::FileWritten(ignored.map_err(error_text))
             }
             Change::Discard { op, accepted } => {
@@ -1064,7 +1066,7 @@ impl Shared {
             }
             Change::AddWorktree { path, base, branch } => {
                 let repo = &lock(&self.repo);
-                let result = repo.add_worktree(&path, &base, branch.as_deref());
+                let result = repo.worktrees().add(&path, &base, branch.as_deref());
                 Event::WorktreeAdded {
                     result: result.map_err(error_text),
                     path,
@@ -1079,6 +1081,7 @@ impl Shared {
             Change::MergeFile { path, strategy } => {
                 let repo = &lock(&self.repo);
                 let result = repo
+                    .conflicts()
                     .merge_file(path.as_bytes().as_bstr(), strategy)
                     .map_err(error_text);
                 Event::ConflictResolved(result)
@@ -1086,6 +1089,7 @@ impl Shared {
             Change::ResolveConflict { path, resolution } => {
                 let repo = &lock(&self.repo);
                 let result = repo
+                    .conflicts()
                     .resolve_whole(path.as_bstr(), resolution)
                     .map_err(error_text);
                 Event::ConflictResolved(result)

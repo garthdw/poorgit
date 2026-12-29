@@ -167,7 +167,8 @@ pub fn check_out(
     let result = if stashes {
         // lazygit's `AutoStashForCheckout`.
         let message = format!("Auto-stashing changes for checking out {target}");
-        repo.with_auto_stash(&message, || checkout(repo, op, &accepted))
+        repo.stash()
+            .with_auto_stash(&message, || checkout(repo, op, &accepted))
     } else {
         checkout(repo, op, &accepted)
     };
@@ -221,12 +222,12 @@ pub fn delete_branches(repo: &Repo, deletion: &BranchDeletion) -> Result<(), Bra
         LeftWorktrees::None => {}
         LeftWorktrees::Detach(paths) => {
             for path in paths {
-                repo.detach_worktree(path)?;
+                repo.worktrees().detach(path)?;
             }
         }
         LeftWorktrees::Remove { paths, .. } => {
             for path in paths {
-                repo.remove_worktree(path, &losses)?;
+                repo.worktrees().remove(path, &losses)?;
             }
         }
     }
@@ -251,7 +252,7 @@ pub fn check_deletion(
     };
     let mut losses = Vec::new();
     for path in paths {
-        losses.extend(repo.worktree_losses(path)?);
+        losses.extend(repo.worktrees().losses(path)?);
     }
     if loses_more(&losses, accepted) {
         return Err(BranchFailure::Losing(losses));

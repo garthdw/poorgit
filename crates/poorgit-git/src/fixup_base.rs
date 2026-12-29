@@ -141,7 +141,7 @@ impl Repo {
     }
 
     fn is_empty_in_head(&self, path: &BStr) -> Result<bool> {
-        let entry = (self.repo.head_tree()?)
+        let entry = (self.gix.head_tree()?)
             .lookup_entry(path.split_str("/"))
             .with_context(|| format!("couldn't find {path} in HEAD"))?;
         Ok(match entry {

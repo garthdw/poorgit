@@ -14,8 +14,8 @@ use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::command::{ENGLISH, check_output};
-use crate::discard::nul_separated;
 use crate::history::RefMap;
+use crate::paths::nul_separated;
 use crate::{Commands, DiscardLoss, GitCommand, Head, Refs, Repo, command_log, short_ref_name};
 
 /// What git, or ssh under it, asks for.
@@ -288,7 +288,7 @@ impl Repo {
         // git keeps it itself if it conflicted.
         let entries = self.reading(["stash", "list", "--format=%H"]).stdout()?;
         if entries.lines().any(|entry| entry == stashed.as_bytes())
-            || self.only_staged_in(stashed)?.is_empty()
+            || self.losses().only_staged_in(stashed)?.is_empty()
         {
             return Ok(());
         }
@@ -361,11 +361,11 @@ impl Repo {
     /// The branch that `push.default: current` pushes `branch` to, by its full name on its remote.
     fn pushed_current(&self, branch: &str) -> Option<NewUpstream> {
         let direction = gix::remote::Direction::Push;
-        let remote = self.repo.branch_remote_name(branch, direction);
+        let remote = self.gix.branch_remote_name(branch, direction);
         Some(NewUpstream {
             remote: match remote {
                 Some(remote) => remote.as_bstr().to_string(),
-                None => self.repo.remote_default_name(direction)?.to_string(),
+                None => self.gix.remote_default_name(direction)?.to_string(),
             },
             branch: format!("refs/heads/{branch}"),
         })
@@ -388,7 +388,7 @@ impl Repo {
     fn push_destination(&self, branch: &str) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let direction = gix::remote::Direction::Push;
-        let to = self.repo.branch_remote_name(branch, direction)?;
+        let to = self.gix.branch_remote_name(branch, direction)?;
         Some(NewUpstream {
             remote: to.as_bstr().to_string(),
             branch: if self.pushes_to_upstream(branch)? {
@@ -401,7 +401,7 @@ impl Repo {
 
     /// Whether `branch` is pushed to its upstream, or `None` where it has no remote.
     fn pushes_to_upstream(&self, branch: &str) -> Option<bool> {
-        let remote = |direction| self.repo.branch_remote_name(branch, direction);
+        let remote = |direction| self.gix.branch_remote_name(branch, direction);
         let from = remote(gix::remote::Direction::Fetch)?;
         let to = remote(gix::remote::Direction::Push)?;
         Some(from == to && !self.pushes_to_current())
@@ -416,7 +416,7 @@ impl Repo {
         let (_, there) = self.tracked(name.as_bytes().as_bstr())?;
         // `tracking` is git's old name for it.
         let allowed = self
-            .repo
+            .gix
             .config_snapshot()
             .string("push.default")
             .is_some_and(|default| default == "upstream" || default == "tracking");
@@ -484,7 +484,7 @@ impl Repo {
     /// Whether `git push` goes to a branch of the same name without an upstream, as
     /// `push.default: current` has it.
     pub fn pushes_to_current(&self) -> bool {
-        self.repo
+        self.gix
             .config_snapshot()
             .string("push.default")
             .is_some_and(|default| default == "current")
@@ -498,7 +498,8 @@ impl Repo {
             .to_upstream(branch)
             .context("Cannot fast-forward a branch with no upstream")?;
         let worktree = self
-            .worktrees()?
+            .worktrees()
+            .list()?
             .into_iter()
             .find(|worktree| worktree.branch.as_deref() == Some(branch));
         if let Some(worktree) = worktree
@@ -519,7 +520,7 @@ impl Repo {
 
     /// Bringing `branch`, checked out in no worktree, to its upstream, if it has one.
     fn to_upstream(&self, branch: &str) -> Option<FastForward> {
-        let config = self.repo.config_snapshot();
+        let config = self.gix.config_snapshot();
         let setting = |key: &str| {
             let value = config.string(format!("branch.{branch}.{key}").as_str())?;
             Some(value.to_str_lossy().into_owned())
@@ -554,7 +555,7 @@ impl Repo {
             let upstream = refs.commit(&to_upstream.upstream_ref());
             if let (Some(tip), Some(upstream)) = (tip, upstream)
                 && tip != upstream
-                && self.repo.is_ancestor(tip, upstream)?
+                && self.gix.is_ancestor(tip, upstream)?
             {
                 behind.push(to_upstream);
             }
@@ -563,7 +564,7 @@ impl Repo {
         if behind.is_empty() {
             return Ok(());
         }
-        let worktrees = self.worktrees()?;
+        let worktrees = self.worktrees().list()?;
         let mut forwards = Vec::new();
         for forward in behind {
             let branch = Some(forward.branch.as_str());
@@ -572,7 +573,9 @@ impl Repo {
                 && (worktree.current
                     || worktree.rebasing_or_bisecting
                     || worktree.missing
-                    || Repo::open(&worktree.path, &self.git)?.has_changes_to_tracked_files()?)
+                    || Repo::open(&worktree.path, &self.git)?
+                        .working_tree()
+                        .has_changes_to_tracked_files()?)
             {
                 continue;
             }
@@ -607,7 +610,7 @@ impl Repo {
             bail!("Cannot move commits from a branch that has no upstream branch");
         };
         let upstream = ObjectId::from_hex(upstream.as_bytes())?;
-        if !self.repo.is_ancestor(upstream, head)? {
+        if !self.gix.is_ancestor(upstream, head)? {
             bail!("Cannot move commits from a branch that is behind its upstream branch");
         }
         let excluded: Vec<String> = [Some(upstream.to_string()), base.map(str::to_owned)]
@@ -736,7 +739,7 @@ impl Repo {
         let branch_ref = format!("refs/heads/{branch}");
         let upstream = fast_forward.upstream_ref();
         let behind = match (refs.commit(&branch_ref), refs.commit(&upstream)) {
-            (Some(branch), Some(upstream)) => self.repo.is_ancestor(branch, upstream)?,
+            (Some(branch), Some(upstream)) => self.gix.is_ancestor(branch, upstream)?,
             _ => false,
         };
         if !behind {
@@ -748,13 +751,13 @@ impl Repo {
             }
             if let Some(worktree) = worktree {
                 let worktree = Repo::open(worktree, &self.git)?;
-                if worktree.has_changes_to_tracked_files()? {
+                if worktree.working_tree().has_changes_to_tracked_files()? {
                     bail!(
                         "Cannot fast-forward '{branch}' because the worktree it is checked out in \
                          has uncommitted changes"
                     );
                 }
-                for loss in worktree.losses_restoring(&upstream)? {
+                for loss in worktree.losses().restoring(&upstream)? {
                     if let DiscardLoss::Ignored(paths) = loss {
                         bail!(
                             "Cannot fast-forward '{branch}' because it would overwrite {}, which \
@@ -791,7 +794,11 @@ impl Repo {
                 let mut args = Vec::new();
                 if behind {
                     args.extend(["merge", "--ff-only", "--no-overwrite-ignore"]);
-                    args.extend(Repo::open(worktree, &self.git)?.without_losing_staged()?);
+                    args.extend(
+                        Repo::open(worktree, &self.git)?
+                            .losses()
+                            .without_losing_staged()?,
+                    );
                 } else {
                     args.extend(["reset", "--keep"]);
                 }
@@ -852,20 +859,6 @@ impl Repo {
             values.push(before.trim().to_str_lossy().into_owned());
         }
         values
-    }
-
-    /// Whether tracked files, in the working tree or the index, differ from `HEAD`, leaving out
-    /// submodules, as lazygit's `HasChangesToTrackedFiles`.
-    pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
-        let status = self
-            .reading([
-                "status",
-                "--porcelain",
-                "--untracked-files=no",
-                "--ignore-submodules",
-            ])
-            .stdout()?;
-        Ok(!status.trim().is_empty())
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {

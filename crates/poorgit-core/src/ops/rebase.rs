@@ -427,9 +427,11 @@ impl<'run> Runner<'run> {
     {
         let Self { repo, git, .. } = self;
         let commits = &mut Commits::new(repo, git);
-        let replaying = |base: &Option<String>| repo.replay_losses(base.as_deref(), None);
+        let replaying = |base: &Option<String>| repo.losses().rebasing(base.as_deref(), None);
         let editing = |stop: RebaseStop| -> Result<Plan<'op>> {
-            let losses = repo.replay_losses(stop.base.as_deref(), Some(&stop.edit))?;
+            let losses = repo
+                .losses()
+                .rebasing(stop.base.as_deref(), Some(&stop.edit))?;
             Ok(Plan::new(losses, move || self.start(&stop)))
         };
         Ok(match op {
@@ -470,15 +472,15 @@ impl<'run> Runner<'run> {
             RebaseOp::StageAndContinue { stop, stage } => {
                 let losses = repo.step_losses(stop.operation, OperationStep::Continue)?;
                 Plan::new(losses, move || {
-                    repo.stage_unstaged(stage)?;
+                    repo.working_tree().stage_unstaged(stage)?;
                     continue_operation(repo, stop.operation)
                 })
             }
             RebaseOp::DiscardAndAbort { operation, files } => {
                 let losses = repo.step_losses(*operation, OperationStep::Abort)?;
                 Plan::new(losses, move || {
-                    let plan = repo.plan_discard(Discards::Unstaged, files, &[])?;
-                    repo.carry_out(&plan)?;
+                    let plan = repo.discard().plan(Discards::Unstaged, files, &[])?;
+                    repo.discard().carry_out(&plan)?;
                     let abort = repo.operation_command(*operation, OperationStep::Abort);
                     run_through(repo, abort)
                 })
@@ -494,11 +496,12 @@ impl<'run> Runner<'run> {
                     |step| repo.step_losses(Operation::Rebase, step),
                 )?;
                 Plan::new(losses, move || {
-                    repo.stage_unstaged(stage)
-                        .map_err(|error| RebaseFailure::StepFailed {
+                    repo.working_tree().stage_unstaged(stage).map_err(|error| {
+                        RebaseFailure::StepFailed {
                             error: error_text(error),
                             left: steps.clone(),
-                        })?;
+                        }
+                    })?;
                     self.run_patch_steps(steps.clone())
                 })
             }
@@ -519,7 +522,7 @@ impl<'run> Runner<'run> {
                 base: Some(base),
             } => {
                 let unpushed = repo.unpushed(Some(base))?;
-                let losses = repo.losses_checking_out(base)?;
+                let losses = repo.losses().checking_out(base)?;
                 Plan::new(losses.clone(), move || {
                     let message = format!("Auto-stashing changes for creating new branch {name}");
                     stashed_around(repo, &message, || {
@@ -564,7 +567,7 @@ impl<'run> Runner<'run> {
                 let reverse = *direction == PatchDirection::Reverse;
                 let text = patch_text(repo, git, patch, reverse)?;
                 for path in stage {
-                    repo.stage_file(path.as_bytes().as_bstr())?;
+                    repo.working_tree().stage_file(path.as_bytes().as_bstr())?;
                 }
                 Ok(repo.apply_patch(&text, reverse)?)
             }),
@@ -583,9 +586,11 @@ impl<'run> Runner<'run> {
             }
             RebaseOp::DiscardFromCommit { hash, paths } => {
                 let stop = commits.stop_at(hash)?;
-                let losses = repo.rebase_losses(hash, stop.base.as_deref(), paths)?;
+                let losses = repo
+                    .losses()
+                    .taking_back(hash, stop.base.as_deref(), paths)?;
                 Plan::new(losses, move || {
-                    self.run_patch_steps(Repo::discard_steps(hash, &stop, paths))
+                    self.run_patch_steps(PatchStep::discarding_files(hash, &stop, paths))
                 })
                 .committing_partway()
             }
@@ -671,7 +676,7 @@ impl<'run> Runner<'run> {
             }),
             RebaseOp::AmendTo(hash) => {
                 let base = commits.base_of(hash)?;
-                Plan::new(repo.amending_losses(base.as_deref())?, move || {
+                Plan::new(repo.losses().amending(base.as_deref())?, move || {
                     let editor = self.sequence_editor()?;
                     ended(repo, repo.amend_into_commit(editor, base.as_deref(), hash))
                 })
@@ -685,7 +690,7 @@ impl<'run> Runner<'run> {
             RebaseOp::CreateFixup(hash) => {
                 let into_branch = commits.fixup_into_branch(hash)?;
                 let losses = match &into_branch {
-                    Some(IntoBranch { base, .. }) => repo.amending_losses(base.as_deref())?,
+                    Some(IntoBranch { base, .. }) => repo.losses().amending(base.as_deref())?,
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
@@ -703,7 +708,7 @@ impl<'run> Runner<'run> {
                 let into_branch = commits.fixup_into_branch(hash)?;
                 let losses = match &into_branch {
                     Some(IntoBranch { base, .. }) if with_changes => {
-                        repo.amending_losses(base.as_deref())?
+                        repo.losses().amending(base.as_deref())?
                     }
                     Some(IntoBranch { base, .. }) => replaying(base)?,
                     None => Vec::new(),
@@ -792,15 +797,15 @@ fn stashed_around(
     message: &str,
     run: impl FnOnce() -> Result<(), RebaseFailure>,
 ) -> Result<(), RebaseFailure> {
-    if !repo.has_changes_to_tracked_files()? {
+    if !repo.working_tree().has_changes_to_tracked_files()? {
         return run();
     }
-    repo.stash_tracked(message)?;
+    repo.stash().push_tracked(message)?;
     let ran = run();
     if ran.is_err() && repo.operation().is_some() {
         return ran;
     }
-    match (ran, repo.unstash(message).map_err(error_text)) {
+    match (ran, repo.stash().unstash(message).map_err(error_text)) {
         (ran, Ok(())) => ran,
         (Ok(()), Err(kept)) => Err(RebaseFailure::NotPutBack(kept)),
         (Err(RebaseFailure::Failed(error)), Err(kept)) => {
@@ -1005,7 +1010,7 @@ mod tests {
         std::fs::write(path.join("merged/mine"), "mine\n")?;
 
         let repo = open_repo(path)?;
-        let mut files = repo.status(50)?;
+        let mut files = repo.working_tree().status(50)?;
         files.retain(|file| &file.short_status == b"MD");
         let abort = RebaseOp::DiscardAndAbort {
             operation: Operation::Merge,

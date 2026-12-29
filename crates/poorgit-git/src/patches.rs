@@ -50,6 +50,25 @@ pub enum PatchStep {
     TakeBack { hash: String, paths: Vec<BString> },
 }
 
+impl PatchStep {
+    /// The steps that take the changes to the files at `paths` out of commit `hash`, stopped at by
+    /// `stop`, as lazygit's `DiscardOldFileChanges`.
+    pub fn discarding_files(hash: &str, stop: &RebaseStop, paths: &[BString]) -> Vec<Self> {
+        vec![
+            Self::Rebase {
+                stop: stop.clone(),
+                keep_emptied: false,
+            },
+            Self::TakeBack {
+                hash: hash.to_owned(),
+                paths: paths.to_vec(),
+            },
+            Self::AmendHead,
+            Self::Continue,
+        ]
+    }
+}
+
 /// Where a rebase stops to change the commits: onto `base`, or from the root, with its todos
 /// changed as `edit` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,8 +422,8 @@ impl Repo {
     ) -> Result<Ran> {
         match step {
             PatchStep::Stash(message) => {
-                if self.has_changes_to_tracked_files()? {
-                    self.stash_tracked(message)?;
+                if self.working_tree().has_changes_to_tracked_files()? {
+                    self.stash().push_tracked(message)?;
                     let stashed = self.ref_id("refs/stash")?;
                     for step in later {
                         if let PatchStep::StashPop(entry) = step {
@@ -414,7 +433,7 @@ impl Repo {
                 }
             }
             PatchStep::StashPop(None) => {}
-            PatchStep::StashPop(Some(entry)) => self.stash_pop(self.stash_index(entry)?)?,
+            PatchStep::StashPop(Some(entry)) => self.stash().pop(self.stash().index_of(entry)?)?,
             PatchStep::Rebase {
                 stop: RebaseStop { base, edit },
                 keep_emptied,

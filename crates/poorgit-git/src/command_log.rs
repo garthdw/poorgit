@@ -173,8 +173,13 @@ mod tests {
         assert_eq!(merged.len(), 1, "{merged:?}");
 
         std::fs::write(dir.path().join("base"), "changed")?;
-        let base = repo.status(50)?.pop().context("nothing changed")?;
-        repo.stage_files(std::slice::from_ref(&base))?;
+        let base = repo
+            .working_tree()
+            .status(50)?
+            .pop()
+            .context("nothing changed")?;
+        repo.working_tree()
+            .stage_files(std::slice::from_ref(&base))?;
         assert_eq!(take(), ["git add --update -- base"]);
         Ok(())
     }

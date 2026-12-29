@@ -8,8 +8,7 @@ use anyhow::{Context as _, Result, ensure};
 use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::commit_files::is_within;
-use crate::discard::nul_separated;
+use crate::paths::{is_within, nul_separated};
 use crate::{File, Head, RemoteTip, Repo, TodoCommand, Worktree};
 
 /// A commit of the commits panel, as lazygit's `models.Commit` has it.
@@ -646,7 +645,7 @@ impl Repo {
             .then(|| self.reachable([head], &mains))
             .transpose()?;
         let listed = match (options.order, options.filter) {
-            (None, None) => (self.repo.rev_walk([head]))
+            (None, None) => (self.gix.rev_walk([head]))
                 .with_hidden(hidden.copied())
                 .sorting(gix::revision::walk::Sorting::ByCommitTime(
                     gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
@@ -821,7 +820,7 @@ impl Repo {
             names.sort();
         }
         let mut decoded = (self.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
-        let replacements: Vec<_> = self.repo.objects.store_ref().replacements().collect();
+        let replacements: Vec<_> = self.gix.objects.store_ref().replacements().collect();
         if decoded.replacements != replacements {
             *decoded = DecodedCommits {
                 contents: HashMap::new(),
@@ -833,7 +832,7 @@ impl Repo {
             let content = match decoded.contents.entry(id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    entry.insert(CommitContent::decode(&self.repo.find_commit(id)?)?)
+                    entry.insert(CommitContent::decode(&self.gix.find_commit(id)?)?)
                 }
             };
             let CommitContent {
@@ -862,9 +861,7 @@ impl Repo {
 
     /// The commit whose whole hash is `hash`.
     pub(crate) fn find_commit(&self, hash: &str) -> Result<gix::Commit<'_>> {
-        Ok(self
-            .repo
-            .find_commit(ObjectId::from_hex(hash.as_bytes())?)?)
+        Ok(self.gix.find_commit(ObjectId::from_hex(hash.as_bytes())?)?)
     }
 
     /// The files commit `hash` changes from its first parent, or from nothing for a root
@@ -901,8 +898,8 @@ impl Repo {
         use gix::object::tree::EntryKind;
         use gix::object::tree::diff::ChangeDetached;
         let old_tree = match base {
-            Some(base) => self.repo.find_commit(base)?.tree()?,
-            None => self.repo.empty_tree(),
+            Some(base) => self.gix.find_commit(base)?.tree()?,
+            None => self.gix.empty_tree(),
         };
         let mut options = gix::diff::Options::default();
         options
@@ -919,7 +916,7 @@ impl Repo {
         let mut files = Vec::new();
         let mut versions = BTreeMap::new();
         for change in self
-            .repo
+            .gix
             .diff_tree_to_tree(&old_tree, &commit.tree()?, options)?
         {
             let version = match &change {
@@ -1075,13 +1072,13 @@ impl Repo {
         let head = &refs.head;
         let unborn = refs.unborn_branch();
         let refs = &refs.map;
-        let commit_graph = self.repo.commit_graph_if_enabled()?;
+        let commit_graph = self.gix.commit_graph_if_enabled()?;
         // Without a commit-graph, counting in a graph of commits walks to the first one, which
         // takes far longer than the walks for branches close to their upstreams.
         let mut graph = commit_graph
             .as_ref()
             .map(|commit_graph| {
-                self.repo
+                self.gix
                     .revision_graph_with_commit_graph(Some(commit_graph))
             })
             .transpose()?;
@@ -1093,7 +1090,7 @@ impl Repo {
                 ));
             };
             let counts = self
-                .repo
+                .gix
                 .ahead_behind_counts_with_graph(tip, upstream, graph)?;
             Ok((counts.ahead, counts.behind))
         };
@@ -1167,11 +1164,11 @@ impl Repo {
     /// The configured remotes' names and URLs.
     pub fn remote_urls(&self) -> Vec<(String, String)> {
         let url = |name: &gix::bstr::BStr| {
-            let remote = self.repo.find_remote(name).ok()?;
+            let remote = self.gix.find_remote(name).ok()?;
             let url = remote.url(gix::remote::Direction::Fetch)?;
             Some(url.to_bstring().to_str_lossy().into_owned())
         };
-        (self.repo.remote_names().iter())
+        (self.gix.remote_names().iter())
             .map(|name| {
                 let url = url(name.as_bstr()).unwrap_or_default();
                 (name.to_str_lossy().into_owned(), url)
@@ -1266,7 +1263,7 @@ impl Repo {
     }
 
     fn commit_time(&self, id: ObjectId) -> Result<i64> {
-        Ok(self.repo.find_commit(id)?.time()?.seconds)
+        Ok(self.gix.find_commit(id)?.time()?.seconds)
     }
 
     /// The tags, newest first, as `git tag --sort=-creatordate` lists them: by when an
@@ -1277,7 +1274,7 @@ impl Repo {
             return self.cli_tags();
         }
         let mut tags = Vec::new();
-        for reference in self.repo.references()?.tags()? {
+        for reference in self.gix.references()?.tags()? {
             let reference = reference.map_err(|error| anyhow::anyhow!("{error}"))?;
             let name = reference.name().shorten().to_str_lossy().into_owned();
             let Some(id) = reference.target().try_id().map(ToOwned::to_owned) else {
@@ -1285,7 +1282,7 @@ impl Repo {
             };
             // Peeled by hand: gix's peeling makes a lightweight tag, which isn't a tag object,
             // an error, and that error reloads the object store's indices to name the commit.
-            let mut object = self.repo.find_object(id)?;
+            let mut object = self.gix.find_object(id)?;
             let mut annotation = None;
             while object.kind == gix::object::Kind::Tag {
                 let tag = object.into_tag();
@@ -1298,7 +1295,7 @@ impl Repo {
                     annotation = Some((first_line(decoded.message), created));
                 }
                 let target = decoded.target();
-                object = self.repo.find_object(target)?;
+                object = self.gix.find_object(target)?;
             }
             if object.kind != gix::object::Kind::Commit {
                 continue;
@@ -1342,7 +1339,7 @@ impl Repo {
             let hash = if peeled.is_empty() { id } else { peeled };
             let message = if peeled.is_empty() {
                 // A lightweight tag's subject is its commit's.
-                let commit = self.repo.find_commit(ObjectId::from_hex(hash)?)?;
+                let commit = self.gix.find_commit(ObjectId::from_hex(hash)?)?;
                 first_line(commit.message_raw()?)
             } else {
                 subject.to_str_lossy().into_owned()
@@ -1362,7 +1359,7 @@ impl Repo {
         if self.uses_reftable() {
             return self.cli_reflog(reference);
         }
-        let Some(found) = self.repo.try_find_reference(reference)? else {
+        let Some(found) = self.gix.try_find_reference(reference)? else {
             return Ok(Vec::new());
         };
         let mut platform = found.log_iter();
@@ -1422,7 +1419,7 @@ impl Repo {
         tips: impl IntoIterator<Item = ObjectId>,
         hidden: &[ObjectId],
     ) -> Result<HashSet<ObjectId>> {
-        self.repo
+        self.gix
             .rev_walk(tips)
             .with_hidden(hidden.iter().copied())
             .all()?
@@ -1473,7 +1470,7 @@ impl Repo {
         }
         let tips: Vec<ObjectId> = mains.iter().map(|(_, tip)| *tip).collect();
         let Some(shared) = self
-            .repo
+            .gix
             .merge_bases_many(*tip, &tips)?
             .first()
             .map(|id| id.detach())
@@ -1481,7 +1478,7 @@ impl Repo {
             return Ok(None);
         };
         for (reference, tip) in mains {
-            if self.repo.is_ancestor(shared, tip)? {
+            if self.gix.is_ancestor(shared, tip)? {
                 return Ok(Some(reference.to_string()));
             }
         }
@@ -1503,7 +1500,7 @@ impl Repo {
         let (Some(tip), Some(main_tip)) = (tip_of(branch), tip_of(&main)) else {
             return Ok(None);
         };
-        let Some(merge_base) = self.repo.merge_base(tip, main_tip)? else {
+        let Some(merge_base) = self.gix.merge_base(tip, main_tip)? else {
             return Ok(None);
         };
         Ok(Some(MainComparison {
@@ -1541,14 +1538,14 @@ impl Repo {
     pub(crate) fn tracked(&self, branch: &gix::bstr::BStr) -> Option<(String, String)> {
         let name: &gix::refs::FullNameRef = branch.try_into().ok()?;
         let direction = gix::remote::Direction::Fetch;
-        let remote = self.repo.branch_remote_name(name.shorten(), direction)?;
-        let merge = self.repo.branch_remote_ref_name(name, direction)?.ok()?;
+        let remote = self.gix.branch_remote_name(name.shorten(), direction)?;
+        let merge = self.gix.branch_remote_ref_name(name, direction)?.ok()?;
         Some((remote.as_bstr().to_string(), merge.as_bstr().to_string()))
     }
 
     /// Whether local branch `name` tracks another, as it does by the remote `.`.
     fn tracks_local_branch(&self, name: &str) -> bool {
-        self.repo
+        self.gix
             .branch_remote_name(name, gix::remote::Direction::Fetch)
             .is_some_and(|remote| remote.as_bstr() == ".")
     }
@@ -1562,9 +1559,9 @@ impl Repo {
         let direction = gix::remote::Direction::Fetch;
         // gix maps an upstream by its remote's fetch refspecs, and `.` has none.
         let upstream = if self.tracks_local_branch(&short.to_str_lossy()) {
-            self.repo.branch_remote_ref_name(name, direction)
+            self.gix.branch_remote_ref_name(name, direction)
         } else {
-            self.repo.branch_remote_tracking_ref_name(name, direction)
+            self.gix.branch_remote_tracking_ref_name(name, direction)
         }?
         .ok()?;
         Some(upstream.as_bstr().to_owned())
@@ -1580,13 +1577,13 @@ impl Repo {
         if let Some(head) = self.head_id()? {
             refs.insert("HEAD".into(), head);
         }
-        for reference in self.repo.references()?.all()? {
+        for reference in self.gix.references()?.all()? {
             let mut reference = reference.map_err(|error| anyhow::anyhow!("{error}"))?;
             let name = reference.name().as_bstr().to_owned();
             // Most refs point at a commit, whose kind its header says without decompressing
             // it, as peeling would.
             if let Some(id) = reference.target().try_id().map(ToOwned::to_owned)
-                && self.repo.find_header(id)?.kind() == gix::object::Kind::Commit
+                && self.gix.find_header(id)?.kind() == gix::object::Kind::Commit
             {
                 refs.insert(name, id);
                 continue;
@@ -1635,6 +1632,89 @@ impl Repo {
             map: refs,
             head: self.head()?,
         })
+    }
+
+    /// The commit `HEAD` is at, in full.
+    pub fn head_hash(&self) -> Result<String> {
+        let id = self.head_id()?.context("there are no commits yet")?;
+        Ok(id.to_string())
+    }
+
+    /// Fails if `HEAD` has moved from the commit `head`, if any, that something was planned on.
+    pub fn check_head_is_still(&self, head: Option<&str>) -> Result<()> {
+        if head.is_some() {
+            let now = self.head_id()?.map(|id| id.to_string());
+            ensure!(
+                now.as_deref() == head,
+                "HEAD has moved since you chose this, so nothing was done. Look at the commits \
+                 again before you retry."
+            );
+        }
+        Ok(())
+    }
+
+    /// The first paragraph of commit `hash`'s message, on one line.
+    pub fn commit_subject(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        Ok(commit.message()?.summary().to_str_lossy().into_owned())
+    }
+
+    /// The author of commit `hash`, as `Name <email>`.
+    pub fn commit_author(&self, hash: &str) -> Result<String> {
+        let commit = self.find_commit(hash)?;
+        let author = commit.author()?;
+        Ok(format!("{} <{}>", author.name, author.email))
+    }
+
+    /// Commit `hash`'s whole message, with its line breaks as `\n`.
+    pub fn commit_message(&self, hash: &str) -> Result<String> {
+        Ok(self
+            .find_commit(hash)?
+            .message_raw()?
+            .to_str_lossy()
+            .trim()
+            .replace("\r\n", "\n"))
+    }
+
+    /// Whether `HEAD` has `revision` among its ancestors, or `None` if there is no such revision.
+    pub fn is_in_head(&self, revision: &str) -> Result<Option<bool>> {
+        if self.uses_reftable() {
+            return self.cli_is_in_head(revision);
+        }
+        let commit = format!("{revision}^{{commit}}");
+        let (Ok(commit), Some(head)) =
+            (self.gix.rev_parse_single(commit.as_str()), self.head_id()?)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.gix.is_ancestor(commit, head)?))
+    }
+
+    fn cli_is_in_head(&self, revision: &str) -> Result<Option<bool>> {
+        let output = self
+            .reading(["merge-base", "--is-ancestor", revision, "HEAD"])
+            .output()?;
+        Ok(match output.status.code() {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn first_parent(&self, hash: &str) -> Result<Option<String>> {
+        let parent = self.find_commit(hash)?.parent_ids().next();
+        Ok(parent.map(|parent| parent.to_string()))
+    }
+
+    /// The tree with no files, which a root commit's changes are from.
+    pub fn empty_tree(&self) -> String {
+        self.gix.object_hash().empty_tree().to_string()
+    }
+
+    /// The commit checked out, or the empty tree if there are no commits yet.
+    pub fn head_or_empty_tree(&self) -> Result<String> {
+        let head = self.head_id()?;
+        Ok(head.map_or_else(|| self.empty_tree(), |id| id.to_string()))
     }
 }
 

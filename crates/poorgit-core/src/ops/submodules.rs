@@ -58,11 +58,13 @@ pub fn change_submodules(
     let command = {
         let repo = lock(repo);
         match op {
-            SubmoduleOp::Add { name, path, url } => repo.add_submodule_command(name, path, url),
-            SubmoduleOp::Init(name) => return repo.init_submodules(name.as_deref()),
-            SubmoduleOp::Update(name) => repo.update_submodule_command(name)?,
-            SubmoduleOp::UpdateAll { recursively } => repo.update_submodules_command(*recursively),
-            SubmoduleOp::SetUrl { name, url } => return repo.set_submodule_url(name, url),
+            SubmoduleOp::Add { name, path, url } => repo.submodules().add_command(name, path, url),
+            SubmoduleOp::Init(name) => return repo.submodules().init(name.as_deref()),
+            SubmoduleOp::Update(name) => repo.submodules().update_command(name)?,
+            SubmoduleOp::UpdateAll { recursively } => {
+                repo.submodules().update_all_command(*recursively)
+            }
+            SubmoduleOp::SetUrl { name, url } => return repo.submodules().set_url(name, url),
         }
     };
     command.run_with_credentials(ask)?;

@@ -31,6 +31,7 @@ fn changed() -> Result<(tempfile::TempDir, Repo)> {
 
 fn statuses(repo: &Repo) -> Result<Vec<String>> {
     Ok(repo
+        .working_tree()
         .status(50)?
         .into_iter()
         .map(|file| format!("{} {}", file.short_status.to_str_lossy(), file.path))
@@ -40,7 +41,7 @@ fn statuses(repo: &Repo) -> Result<Vec<String>> {
 #[test]
 fn discards_every_change() -> Result<()> {
     let (dir, repo) = changed()?;
-    let files = repo.status(50)?;
+    let files = repo.working_tree().status(50)?;
     discard(&repo, Discards::All, &files, &["dir"])?;
     assert_eq!(statuses(&repo)?, Vec::<String>::new());
     assert_eq!(
@@ -69,7 +70,7 @@ fn discards_more_files_than_one_command_takes() -> Result<()> {
     git(dir.path(), &["commit", "-q", "-m", "many"])?;
     write("staged")?;
     git(dir.path(), &["add", "."])?;
-    discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+    discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
     assert_eq!(statuses(&repo)?, Vec::<String>::new());
     Ok(())
 }
@@ -77,7 +78,7 @@ fn discards_more_files_than_one_command_takes() -> Result<()> {
 #[test]
 fn discards_only_unstaged_changes() -> Result<()> {
     let (dir, repo) = changed()?;
-    let files = repo.status(50)?;
+    let files = repo.working_tree().status(50)?;
     discard(&repo, Discards::Unstaged, &files, &[])?;
     assert_eq!(statuses(&repo)?, ["A  added", "R  renamed", "M  staged"]);
     assert_eq!(
@@ -129,8 +130,8 @@ fn repo_stored_in(ref_format: &str, script: &str) -> Result<(tempfile::TempDir, 
 
 fn discard(repo: &Repo, discards: Discards, files: &[File], directories: &[&str]) -> Result<()> {
     let directories: Vec<BString> = directories.iter().map(|path| (*path).into()).collect();
-    let plan = repo.plan_discard(discards, files, &directories)?;
-    repo.carry_out(&plan)
+    let plan = repo.discard().plan(discards, files, &directories)?;
+    repo.discard().carry_out(&plan)
 }
 
 /// Why discarding `files` is refused, having checked that it leaves everything as it was.
@@ -156,7 +157,7 @@ fn contents(repo: &Repo) -> Result<String> {
 }
 
 fn files_at(repo: &Repo, paths: &[&str]) -> Result<Vec<File>> {
-    let files = repo.status(50)?;
+    let files = repo.working_tree().status(50)?;
     Ok(files
         .into_iter()
         .filter(|file| paths.iter().any(|path| file.path == path.as_bytes()))
@@ -202,7 +203,7 @@ fn leaves_what_replaced_a_new_file() -> Result<()> {
 #[test]
 fn restores_a_file_moved_into_a_directory_of_its_name() -> Result<()> {
     let (dir, repo) = repo_after("git mv old tmp; mkdir old; git mv tmp old/x")?;
-    discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+    discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
     assert_eq!(statuses(&repo)?, Vec::<String>::new());
     assert!(read(&dir, "old")?.starts_with("old\n"));
     Ok(())
@@ -261,7 +262,7 @@ fn refuses_to_unstage_what_took_a_files_place() -> Result<()> {
         assert_eq!(files.len(), 1, "{before:?}");
         refusal(&repo, Discards::All, &files)?;
         assert_eq!(statuses(&repo)?, before);
-        discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+        discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
         assert_eq!(statuses(&repo)?, Vec::<String>::new());
     }
     Ok(())
@@ -275,7 +276,7 @@ fn restores_a_file_whose_replacement_is_discarded_too() -> Result<()> {
     ] {
         for discards in [Discards::All, Discards::Unstaged] {
             let (_dir, repo) = repo_after(script)?;
-            discard(&repo, discards, &repo.status(50)?, &[])?;
+            discard(&repo, discards, &repo.working_tree().status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
         }
     }
@@ -308,7 +309,12 @@ fn deletes_the_directories_discarding_empties() -> Result<()> {
         &["a/b"],
     )?;
     assert!(dir.path().join("a").exists());
-    discard(&repo, Discards::All, &repo.status(50)?, &["."])?;
+    discard(
+        &repo,
+        Discards::All,
+        &repo.working_tree().status(50)?,
+        &["."],
+    )?;
     assert!(!dir.path().join("c").exists());
     Ok(())
 }
@@ -317,7 +323,12 @@ fn deletes_the_directories_discarding_empties() -> Result<()> {
 fn discards_unstaged_changes_beside_a_staged_deletion() -> Result<()> {
     let (_dir, repo) =
         repo_after("git rm -q y; echo 2 >> x; echo 1 > new; echo 1 > add; git add -N add")?;
-    discard(&repo, Discards::Unstaged, &repo.status(50)?, &[])?;
+    discard(
+        &repo,
+        Discards::Unstaged,
+        &repo.working_tree().status(50)?,
+        &[],
+    )?;
     assert_eq!(statuses(&repo)?, ["D  y"]);
     Ok(())
 }
@@ -424,7 +435,7 @@ fn repo_with_each(
 /// The `statuses` in each directory of a `repo_with_each`, without its name.
 fn statuses_in_each(repo: &Repo, directories: usize) -> Result<Vec<Vec<String>>> {
     let mut each = vec![Vec::new(); directories];
-    for file in repo.status(50)? {
+    for file in repo.working_tree().status(50)? {
         let path = file.path.to_str_lossy();
         let (directory, path) = path.split_once('/').context("outside the directories")?;
         each.get_mut(directory.parse::<usize>()?)
@@ -435,7 +446,7 @@ fn statuses_in_each(repo: &Repo, directories: usize) -> Result<Vec<Vec<String>>>
 }
 
 fn files_in_each(repo: &Repo, directories: usize) -> Result<Vec<Vec<File>>> {
-    let files = repo.status(50)?;
+    let files = repo.working_tree().status(50)?;
     Ok((0..directories)
         .map(|directory| {
             let prefix = format!("{directory}/");
@@ -470,7 +481,7 @@ fn discard_every_kind_of_change(ref_format: &str) -> Result<()> {
             "echo 2 >> x; git add x; git update-index --{hide} x; echo 3 >> x; echo 2 >> y"
         );
         let (dir, repo) = repo_stored_in(ref_format, &hidden)?;
-        let files = repo.status(50)?;
+        let files = repo.working_tree().status(50)?;
         assert_eq!(statuses(&repo)?, ["M  x", " M y"], "{hide}");
         assert!(refusal(&repo, Discards::All, &files)?.contains(hide));
         assert_eq!(statuses(&repo)?, ["M  x", " M y"], "{hide}");
@@ -536,7 +547,7 @@ fn discard_every_kind_of_conflict(ref_format: &str) -> Result<()> {
         std::fs::write(repo.workdir.join("new"), "new\n")?;
         let mut left = statuses(&repo)?;
         assert_eq!(left, [&conflicts[..], &["?? new"]].concat(), "{script}");
-        let files = repo.status(50)?;
+        let files = repo.working_tree().status(50)?;
         refusal(&repo, Discards::Unstaged, &files)?;
         for conflict in conflicts {
             let (_, path) = conflict.split_at(3);
@@ -547,7 +558,7 @@ fn discard_every_kind_of_conflict(ref_format: &str) -> Result<()> {
         }
 
         let (_dir, repo) = conflict_repo()?;
-        discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+        discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
         assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
         Ok(())
     })
@@ -593,14 +604,14 @@ fn discards_names_with_decomposed_accents() -> Result<()> {
         for ref_format in ["files", "reftable"] {
             let script = format!("{DECOMPOSED}{changed}; echo 2 >> y");
             let (_dir, repo) = repo_stored_in(ref_format, &script)?;
-            let files = repo.status(50)?;
+            let files = repo.working_tree().status(50)?;
             if let Some(left) = left {
                 discard(&repo, Discards::Unstaged, &files, &[])?;
                 assert_eq!(statuses(&repo)?.join(""), left, "{script}");
             } else {
                 refusal(&repo, Discards::Unstaged, &files).context(script.clone())?;
             }
-            discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+            discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, [""; 0], "{script}");
         }
         Ok(())
@@ -618,8 +629,11 @@ fn deletes_no_tracked_files_for_how_their_directorys_accents_are_encoded() -> Re
         for ref_format in ["files", "reftable"] {
             let script = format!("{DECOMPOSED}{directory}{changed}");
             let (dir, repo) = repo_stored_in(ref_format, &script)?;
-            let (untracked, tracked): (Vec<File>, Vec<File>) =
-                repo.status(50)?.into_iter().partition(File::is_untracked);
+            let (untracked, tracked): (Vec<File>, Vec<File>) = repo
+                .working_tree()
+                .status(50)?
+                .into_iter()
+                .partition(File::is_untracked);
             assert_eq!(untracked.len(), 1, "{script}");
             if untracked[0].path == "\u{e9}" {
                 refusal(&repo, Discards::All, &untracked).context(script.clone())?;
@@ -628,7 +642,13 @@ fn deletes_no_tracked_files_for_how_their_directorys_accents_are_encoded() -> Re
             }
             assert!(dir.path().join("e\u{301}/f").exists(), "{script}");
             discard(&repo, Discards::All, &tracked, &[])?;
-            assert!(repo.status(50)?.iter().all(File::is_untracked), "{script}");
+            assert!(
+                repo.working_tree()
+                    .status(50)?
+                    .iter()
+                    .all(File::is_untracked),
+                "{script}"
+            );
         }
     }
     Ok(())
@@ -645,7 +665,7 @@ fn resets_a_submodule_whose_name_has_decomposed_accents() -> Result<()> {
          git commit -qm sub; git config core.precomposeunicode true; echo 2 >> $N/x",
     )?;
     assert_eq!(statuses(&repo)?, [" M e\u{301}"]);
-    repo.reset_submodule("e\u{301}".into())?;
+    repo.submodules().reset("e\u{301}".into())?;
     assert_eq!(statuses(&repo)?, [""; 0]);
     let stash = git(&dir.path().join("e\u{301}"), &["stash", "list"])?;
     assert_eq!(stash.lines().count(), 1);
@@ -664,7 +684,7 @@ fn discards_a_repository_in_place_of_an_accented_file() -> Result<()> {
         let (dir, repo) = repo_after(&format!(
             "{committed} rm $N; git init -q $N; git -C $N commit -q --allow-empty -m 1"
         ))?;
-        let mut files = repo.status(50)?;
+        let mut files = repo.working_tree().status(50)?;
         files.retain(File::is_untracked);
         assert_eq!(files.len(), 1);
         discard(&repo, Discards::All, &files, &[])?;
@@ -695,9 +715,14 @@ fn discards_outside_a_sparse_checkout() -> Result<()> {
         for ref_format in ["files", "reftable"] {
             let script = format!("{sparse}{changed}; echo 2 >> x");
             let (dir, repo) = repo_stored_in(ref_format, &script)?;
-            discard(&repo, Discards::Unstaged, &repo.status(50)?, &[])?;
+            discard(
+                &repo,
+                Discards::Unstaged,
+                &repo.working_tree().status(50)?,
+                &[],
+            )?;
             assert_eq!(statuses(&repo)?.concat(), left, "{script}");
-            discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+            discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
             let skipped = repo.reading(["ls-files", "-t", "out/b"]).stdout()?;
             assert_eq!(skipped.as_bstr(), "S out/b\n", "{script}");
@@ -758,7 +783,7 @@ fn restores_nothing_in_place_of_a_link_to_a_directory() -> Result<()> {
             assert_eq!(files.len(), 1);
             refusal(&repo, discards, &files)?;
         }
-        discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+        discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
         assert_eq!(statuses(&repo)?, Vec::<String>::new());
     }
     Ok(())
@@ -772,7 +797,7 @@ fn restores_only_what_is_still_there_to_restore() -> Result<()> {
         ("echo 2 >> y", " M y"),
     ] {
         let (dir, repo) = repo_after(&format!("{script}; echo 1 > new"))?;
-        let files = repo.status(50)?;
+        let files = repo.working_tree().status(50)?;
         assert_eq!(statuses(&repo)?, [status, "?? new"]);
         git(dir.path(), &["rm", "-q", "-f", "--ignore-unmatch", "y"])?;
         git(dir.path(), &["commit", "-q", "-m", "removed"])?;
@@ -786,7 +811,7 @@ fn restores_only_what_is_still_there_to_restore() -> Result<()> {
 fn deletes_nothing_through_a_link_to_a_directory() -> Result<()> {
     for discards in [Discards::All, Discards::Unstaged] {
         let (dir, repo) = repo_after("mkdir d; echo 1 > d/new")?;
-        let files = repo.status(50)?;
+        let files = repo.working_tree().status(50)?;
         let path = dir.path();
         std::fs::rename(path.join("d"), path.join("e"))?;
         std::os::unix::fs::symlink("e", path.join("d"))?;
@@ -808,20 +833,22 @@ fn restores_files_renamed_to_another_spelling() -> Result<()> {
         if !dir.path().join("Y").exists() {
             return Ok(());
         }
-        assert_eq!(repo.status(50)?.len(), 1, "{script}");
-        discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+        assert_eq!(repo.working_tree().status(50)?.len(), 1, "{script}");
+        discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
         assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
     }
     // `é` as one character in the index, and as two on disk.
     let (_dir, repo) = repo_after("rm x; mkdir x; echo 1 > \"$(printf 'x/e\\314\\201')\"")?;
-    discard(&repo, Discards::All, &repo.status(50)?, &[])?;
+    discard(&repo, Discards::All, &repo.working_tree().status(50)?, &[])?;
     assert_eq!(statuses(&repo)?, Vec::<String>::new());
     Ok(())
 }
 
 /// What discarding everything would lose.
 fn losses(repo: &Repo) -> Result<Vec<DiscardLoss>> {
-    let plan = repo.plan_discard(Discards::All, &repo.status(50)?, &[])?;
+    let plan = repo
+        .discard()
+        .plan(Discards::All, &repo.working_tree().status(50)?, &[])?;
     Ok(plan.losses)
 }
 
@@ -829,7 +856,12 @@ fn losses(repo: &Repo) -> Result<Vec<DiscardLoss>> {
 fn losses_after(script: &str) -> Result<Vec<DiscardLoss>> {
     let (dir, repo) = repo_after(script)?;
     let losses = losses(&repo)?;
-    discard(&repo, Discards::All, &repo.status(50)?, &["."])?;
+    discard(
+        &repo,
+        Discards::All,
+        &repo.working_tree().status(50)?,
+        &["."],
+    )?;
     assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
     assert_eq!(read(&dir, "x")?, "x\none\ntwo\nthree\n");
     Ok(losses)
@@ -891,7 +923,7 @@ fn finds_what_is_lost_of_an_untracked_directory_listed_as_a_whole() -> Result<()
 #[test]
 fn deletes_no_directory_that_was_listed_as_a_file() -> Result<()> {
     let (dir, repo) = repo_after("echo 1 > new")?;
-    let files = repo.status(50)?;
+    let files = repo.working_tree().status(50)?;
     std::fs::remove_file(dir.path().join("new"))?;
     std::fs::create_dir(dir.path().join("new"))?;
     std::fs::write(dir.path().join("new/mine"), "mine\n")?;
@@ -954,13 +986,13 @@ fn finds_what_removing_a_worktree_would_lose() -> Result<()> {
     let at = |name: &str| repo.workdir.join(name);
     std::fs::write(dir.path().join(".git/info/exclude"), ".env\n")?;
     std::fs::write(at("linked/.env"), "secret\n")?;
-    assert_eq!(repo.worktree_losses(&at("linked"))?, []);
-    repo.remove_worktree(&at("linked"), &[])?;
+    assert_eq!(repo.worktrees().losses(&at("linked"))?, []);
+    repo.worktrees().remove(&at("linked"), &[])?;
     assert!(!at("linked").exists());
 
     let commits = DiscardLoss::Commits("alone".into());
     assert_eq!(
-        repo.worktree_losses(&at("alone"))?,
+        repo.worktrees().losses(&at("alone"))?,
         [commits.clone(), DiscardLoss::Changes("alone".into())]
     );
     for found_before in [
@@ -968,13 +1000,13 @@ fn finds_what_removing_a_worktree_would_lose() -> Result<()> {
         std::slice::from_ref(&commits),
         &[DiscardLoss::Ignored(Vec::new())],
     ] {
-        assert!(repo.remove_worktree(&at("alone"), found_before).is_err());
+        assert!(repo.worktrees().remove(&at("alone"), found_before).is_err());
         assert!(at("alone/new").exists(), "made since they were found");
     }
     std::fs::remove_dir_all(at("alone"))?;
-    let losses = repo.worktree_losses(&at("alone"))?;
+    let losses = repo.worktrees().losses(&at("alone"))?;
     assert_eq!(losses, [commits]);
-    repo.remove_worktree(&at("alone"), &losses)?;
+    repo.worktrees().remove(&at("alone"), &losses)?;
     let worktrees = git(dir.path(), &["worktree", "list"])?;
     assert_eq!(worktrees.lines().count(), 1);
     Ok(())
@@ -988,12 +1020,12 @@ fn removes_a_worktree_with_a_submodule_checked_out() -> Result<()> {
     ))?;
     let linked = repo.workdir.join("linked");
     assert!(linked.join("lib/x").exists());
-    assert_eq!(repo.worktree_losses(&linked)?, []);
+    assert_eq!(repo.worktrees().losses(&linked)?, []);
     std::fs::write(linked.join("x"), "changed since\n")?;
-    assert!(repo.remove_worktree(&linked, &[]).is_err());
+    assert!(repo.worktrees().remove(&linked, &[]).is_err());
     assert_eq!(read(&dir, "linked/x")?, "changed since\n");
     git(&linked, &["checkout", "-q", "x"])?;
-    repo.remove_worktree(&linked, &[])?;
+    repo.worktrees().remove(&linked, &[])?;
     assert!(!linked.exists());
     Ok(())
 }
@@ -1002,8 +1034,8 @@ fn removes_a_worktree_with_a_submodule_checked_out() -> Result<()> {
 fn removes_a_worktree_with_a_colon_in_its_path() -> Result<()> {
     let (_dir, repo) = repo_after("git worktree add -q a:b/linked")?;
     let linked = repo.workdir.join("a:b/linked");
-    assert_eq!(repo.worktree_losses(&linked)?, []);
-    repo.remove_worktree(&linked, &[])?;
+    assert_eq!(repo.worktrees().losses(&linked)?, []);
+    repo.worktrees().remove(&linked, &[])?;
     assert!(!linked.exists());
     Ok(())
 }
@@ -1040,7 +1072,7 @@ fn resets_a_submodule_not_checked_out_without_stashing_around_it() -> Result<()>
     ))?;
     assert_eq!(std::fs::read_dir(dir.path().join("lib"))?.count(), 0);
     // What git then does of the submodule's URL doesn't matter here.
-    drop(repo.reset_submodule(b"lib".as_bstr()));
+    drop(repo.submodules().reset(b"lib".as_bstr()));
     assert_eq!(git(dir.path(), &["stash", "list"])?, "");
     assert!(statuses(&repo)?.contains(&" M x".to_owned()));
     Ok(())
@@ -1050,7 +1082,7 @@ fn resets_a_submodule_not_checked_out_without_stashing_around_it() -> Result<()>
 fn resets_a_new_submodule_to_what_is_staged() -> Result<()> {
     let (dir, repo) = repo_after(&format!("{ADD_SUBMODULE} echo 2 >> lib/x"))?;
     assert_eq!(statuses(&repo)?, ["A  .gitmodules", "AM lib"]);
-    repo.reset_submodule(b"lib".as_bstr())?;
+    repo.submodules().reset(b"lib".as_bstr())?;
     assert_eq!(statuses(&repo)?, ["A  .gitmodules", "A  lib"]);
     let stash = git(&dir.path().join("lib"), &["stash", "list"])?;
     assert_eq!(stash.lines().count(), 1);

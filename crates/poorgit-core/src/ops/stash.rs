@@ -54,8 +54,10 @@ pub fn change_stash(
     started: impl FnOnce(),
 ) -> Result<(), LossFailure> {
     let losses = match op {
-        StashOp::Push { kind, .. } => repo.stash_push_losses(*kind)?,
-        StashOp::Apply(hash) | StashOp::Pop(hash) => repo.stash_losses(repo.stash_index(hash)?)?,
+        StashOp::Push { kind, .. } => repo.stash().push_losses(*kind)?,
+        StashOp::Apply(hash) | StashOp::Pop(hash) => {
+            repo.stash().losses(repo.stash().index_of(hash)?)?
+        }
         StashOp::Drop(_) | StashOp::Rename { .. } => Vec::new(),
     };
     if loses_more(&losses, accepted) {
@@ -63,11 +65,13 @@ pub fn change_stash(
     }
     started();
     match op {
-        StashOp::Push { kind, message } => repo.stash_push(*kind, message),
-        StashOp::Apply(hash) => repo.stash_apply(repo.stash_index(hash)?),
-        StashOp::Pop(hash) => repo.stash_pop(repo.stash_index(hash)?),
-        StashOp::Drop(hash) => repo.stash_drop(repo.stash_index(hash)?),
-        StashOp::Rename { hash, message } => repo.stash_rename(repo.stash_index(hash)?, message),
+        StashOp::Push { kind, message } => repo.stash().push(*kind, message),
+        StashOp::Apply(hash) => repo.stash().apply(repo.stash().index_of(hash)?),
+        StashOp::Pop(hash) => repo.stash().pop(repo.stash().index_of(hash)?),
+        StashOp::Drop(hash) => repo.stash().drop(repo.stash().index_of(hash)?),
+        StashOp::Rename { hash, message } => {
+            repo.stash().rename(repo.stash().index_of(hash)?, message)
+        }
     }?;
     Ok(())
 }

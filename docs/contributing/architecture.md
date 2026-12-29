@@ -57,7 +57,7 @@ Everything poorgit does lives in library crates under `crates/`, each owning one
 | `poorgit-bridge` | What a frontend that isn't written in Rust needs over the core: its own commands and events, as plain types, and the state that turns the core's events into rows to draw. It knows neither UniFFI nor JSON ([notes](internals/desktop-app.md#the-bridge)). |
 | `poorgit-ffi` | The bindings of `poorgit-bridge` for the desktop app: its types restated for UniFFI. It also builds the desktop app's sequence editor ([notes](internals/desktop-app.md)). |
 | `poorgit-core` | What every frontend needs, with no UI: a session per open repository, which reads its state, refreshes and fetches it on timers, makes changes to it in the order they are sent, renders diffs, and reads and writes pull requests and reviews ([notes](internals/core.md)). |
-| `poorgit-git` | Repository access: gix reads, git CLI writes. |
+| `poorgit-git` | Repository access: gix reads, git CLI writes. A `Repo` has a handle for each domain, such as `repo.stash()`, with what can be done there. |
 | `poorgit-diff` | What a row of a diff stands for (from records, or by parsing a unified diff), selecting its lines, hunks, change units and entities, and building the patches that stage them. |
 | `poorgit-renderer` | Running diff renderers in a pty, the protocol probe, and `entityStageCommand`/`entityPatchCommand`/`consumersCommand`/`fileOrderCommand` ([notes](internals/diff-renderers.md)). |
 | `poorgit-term` | The diff pane's terminal: feeds renderer output to libghostty-vt and yields the rows it printed, as text in runs of one style, OSC 8 link and OSC 1717 record, with the images it sent. |

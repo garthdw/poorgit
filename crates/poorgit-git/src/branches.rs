@@ -10,7 +10,7 @@ impl Repo {
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
     /// tracked files around it.
     pub(crate) fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
-        self.with_auto_stash(&undo::stash_message(to), || {
+        self.stash().with_auto_stash(&undo::stash_message(to), || {
             self.writing(["checkout", "--no-overwrite-ignore", to, "--"])
                 .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
                 .stdout()?;
@@ -40,7 +40,7 @@ impl Repo {
         accepted: &[DiscardLoss],
     ) -> Result<()> {
         let overwrites =
-            !accepted.is_empty() && !loses_more(&self.losses_checking_out(to)?, accepted);
+            !accepted.is_empty() && !loses_more(&self.losses().checking_out(to)?, accepted);
         let ignored = if overwrites {
             "--overwrite-ignore"
         } else {
@@ -60,7 +60,7 @@ impl Repo {
             .iter()
             .any(|reason| said.contains(reason))
         {
-            let losses = self.losses_checking_out(to)?;
+            let losses = self.losses().checking_out(to)?;
             if !losses.is_empty() {
                 return Err(WouldLose(losses).into());
             }
@@ -118,7 +118,7 @@ impl Repo {
     /// Checks out local branch `name`, discarding every change to tracked files and what else is in
     /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
     pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
-        let plan = self.plan_reset(&Reset::To {
+        let plan = self.reset().plan(&Reset::To {
             to: format!("refs/heads/{name}"),
             mode: ResetMode::Hard,
             head: None,

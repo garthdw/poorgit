@@ -251,7 +251,9 @@ pub fn stage(repo: &Repo, git: &config::Git, files: &[SelectedLines]) -> Result<
     for FoundLines { file, staging, .. } in find_lines(repo, git, files, is_staged)? {
         match staging {
             Staging::WholeFile => stage_whole_file(repo, file)?,
-            Staging::Lines(patch) => repo.apply_to_index(&patch, is_staged(file.side))?,
+            Staging::Lines(patch) => repo
+                .working_tree()
+                .apply_to_index(&patch, is_staged(file.side))?,
         }
     }
     Ok(())
@@ -265,14 +267,16 @@ pub fn toggle_staged(
     shown: &[File],
     started: impl FnOnce(&'static str),
 ) -> Result<()> {
-    let files = repo.changes_to(shown, git.rename_similarity_threshold)?;
-    let stageable = repo.stageable(&files)?;
+    let files = repo
+        .working_tree()
+        .changes_to(shown, git.rename_similarity_threshold)?;
+    let stageable = repo.working_tree().stageable(&files)?;
     if stageable.is_empty() {
         started("Unstage file");
-        repo.unstage_files(&files)
+        repo.working_tree().unstage_files(&files)
     } else {
         started("Stage file");
-        repo.stage_files(&stageable)
+        repo.working_tree().stage_files(&stageable)
     }
 }
 
@@ -300,7 +304,7 @@ fn plan_discarding_lines(
     } in find_lines(repo, git, files, |_| true)?
     {
         let path = &file.path;
-        if repo.is_submodule(path.as_bstr())? {
+        if repo.working_tree().is_submodule(path.as_bstr())? {
             anyhow::bail!(
                 "{path} is a submodule. Discard its changes from the files panel instead."
             );
@@ -381,7 +385,7 @@ pub fn stage_entities(
                     stage_whole_file(repo, file)?;
                 } else {
                     // The command prints the reversed patch itself to unstage.
-                    repo.apply_to_index(&patch.patch, false)?;
+                    repo.working_tree().apply_to_index(&patch.patch, false)?;
                 }
                 patch.warnings
             }
@@ -398,9 +402,9 @@ pub fn stage_entities(
 /// Stages `file` as a whole, or unstages it on the staged side.
 fn stage_whole_file(repo: &Repo, file: &PaneFile) -> Result<()> {
     if file.side == DiffSide::Staged {
-        repo.unstage(&file.paths())
+        repo.working_tree().unstage(&file.paths())
     } else {
-        repo.stage_file(file.path.as_ref())
+        repo.working_tree().stage_file(file.path.as_ref())
     }
 }
 
@@ -419,12 +423,12 @@ pub fn discard(
             files,
             directories,
         } => {
-            let plan = repo.plan_discard(*discards, files, directories)?;
+            let plan = repo.discard().plan(*discards, files, directories)?;
             if asks(plan.losses()) {
                 return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
-            repo.carry_out(&plan)?;
+            repo.discard().carry_out(&plan)?;
         }
         DiscardOp::Lines { files, ask } => {
             let LinesDiscard { patch, new } = plan_discarding_lines(repo, git, files)?;
@@ -447,35 +451,35 @@ pub fn discard(
                 }
             }
             started();
-            repo.discard_patch(&patch, &new)?;
+            repo.discard().patch(&patch, &new)?;
         }
         DiscardOp::Submodule(path) => {
             started();
-            repo.reset_submodule(path.as_bytes().as_bstr())?;
+            repo.submodules().reset(path.as_bytes().as_bstr())?;
         }
         DiscardOp::RemoveSubmodule(name) => {
-            let losses = repo.submodule_losses(name)?;
+            let losses = repo.submodules().losses(name)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.remove_submodule(name, &losses)?;
+            repo.submodules().remove(name, &losses)?;
         }
         DiscardOp::DeinitSubmodules => {
-            let losses = repo.deinit_losses()?;
+            let losses = repo.submodules().deinit_losses()?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.deinit_submodules(&losses)?;
+            repo.submodules().deinit(&losses)?;
         }
         DiscardOp::Worktree(path) => {
-            let losses = repo.worktree_losses(path)?;
+            let losses = repo.worktrees().losses(path)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.remove_worktree(path, &losses)?;
+            repo.worktrees().remove(path, &losses)?;
         }
         DiscardOp::Checkout { hash, path } => {
             let path = path.as_bstr();
@@ -487,12 +491,12 @@ pub fn discard(
             repo.checkout_files(hash, path)?;
         }
         DiscardOp::Reset(reset) => {
-            let plan = repo.plan_reset(reset)?;
+            let plan = repo.reset().plan(reset)?;
             if asks(plan.losses()) {
                 return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
-            repo.carry_out_reset(&plan)?;
+            repo.reset().carry_out(&plan)?;
         }
     }
     Ok(())

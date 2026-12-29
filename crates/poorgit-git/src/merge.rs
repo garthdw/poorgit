@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 
-use crate::commit_files::Written;
+use crate::losses::Written;
 use crate::{DiscardLoss, GitCommand, LockRecovery, Repo};
 
 /// How a merge goes, as lazygit's `MergeVariant`.
@@ -54,7 +54,7 @@ impl Repo {
                 .into_iter()
                 .chain(args.split_whitespace())
                 .chain(variant_args.iter().copied())
-                .chain(self.without_losing_staged()?)
+                .chain(self.losses().without_losing_staged()?)
                 .chain([name.trim_end()]),
         );
         command.env.extend(crate::rebase::english_without_editor());
@@ -100,7 +100,7 @@ impl Repo {
         // anything, or after staging its changes, which a retry refuses over.
         if hashes.len() > 1 {
             command.on_lock_error = LockRecovery::AbortSequence {
-                git_dir: self.repo.git_dir().to_owned(),
+                git_dir: self.gix.git_dir().to_owned(),
             };
         }
         command
@@ -116,7 +116,7 @@ impl Repo {
     fn losses_merging(&self, tip: ObjectId) -> Result<Vec<DiscardLoss>> {
         let head = self.head_id()?;
         let bases = match head {
-            Some(head) => self.repo.merge_bases_many(head, &[tip])?,
+            Some(head) => self.gix.merge_bases_many(head, &[tip])?,
             None => Vec::new(),
         };
         let mut bases: Vec<String> = bases.iter().map(ToString::to_string).collect();
@@ -131,7 +131,7 @@ impl Repo {
             Vec::new()
         };
         let changes = bases.into_iter().map(|base| (base, tip.clone()));
-        self.losses_applying_to(changes, elsewhere)
+        self.losses().applying_to(changes, elsewhere)
     }
 
     /// The files that merging `tip` writes where it doesn't have them, as `HEAD` renamed their
@@ -145,43 +145,25 @@ impl Repo {
             return Ok(Vec::new());
         }
         match merged.stdout.lines().next() {
-            Some(tree) => self.deleted_between(tree.to_str()?, "HEAD"),
+            Some(tree) => self.losses().deleted_between(tree.to_str()?, "HEAD"),
             None => Ok(Vec::new()),
         }
     }
 
     /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_replaying(hashes, false)
+        self.losses().replaying(hashes, false)
     }
 
     /// What reverting `hashes` would lose for good, as `merge_losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_replaying(hashes, true)
-    }
-
-    /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
-    /// put back untracked files over others.
-    pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
-        let entry = crate::stash::stash_ref(index);
-        self.losses_applying([(format!("{entry}^1"), entry)])
-    }
-
-    /// The tree with no files, which a root commit's changes are from.
-    pub fn empty_tree(&self) -> String {
-        self.repo.object_hash().empty_tree().to_string()
-    }
-
-    /// The commit checked out, or the empty tree if there are no commits yet.
-    pub fn head_or_empty_tree(&self) -> Result<String> {
-        let head = self.head_id()?;
-        Ok(head.map_or_else(|| self.empty_tree(), |id| id.to_string()))
+        self.losses().replaying(hashes, true)
     }
 
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
     /// A merge that failed without writing it didn't start, and is left so.
     pub fn set_squash_message(&self, message: &str) -> Result<()> {
-        let path = self.repo.git_dir().join("SQUASH_MSG");
+        let path = self.gix.git_dir().join("SQUASH_MSG");
         if path.exists() {
             std::fs::write(&path, format!("{message}\n"))
                 .with_context(|| format!("couldn't write {}", path.display()))?;
@@ -199,7 +181,7 @@ impl Repo {
             return FastForwardPreference::NonFastForward;
         }
         let configured = self
-            .repo
+            .gix
             .config_snapshot()
             .string("merge.ff")
             .map(|value| value.to_str_lossy().into_owned());
@@ -468,10 +450,10 @@ mod tests {
         std::fs::write(path.join("kept"), "stashed\n")?;
         git(path, &["stash", "push", "-q"])?;
         git(path, &["commit", "-q", "--allow-empty", "-m", "later"])?;
-        assert_eq!(repo.stash_losses(0)?, [], "nothing in the way");
+        assert_eq!(repo.stash().losses(0)?, [], "nothing in the way");
         std::fs::write(path.join("new"), "since\n")?;
-        assert_eq!(repo.stash_losses(0)?, ignored(&["new"]));
-        repo.stash_pop(0)?;
+        assert_eq!(repo.stash().losses(0)?, ignored(&["new"]));
+        repo.stash().pop(0)?;
         assert_eq!(std::fs::read_to_string(path.join("new"))?, "mine\n");
         Ok(())
     }
@@ -574,8 +556,12 @@ mod tests {
         std::fs::write(dir.path().join("file"), "resolved, then changed\n")?;
         let abort = || repo.operation_command(Operation::Merge, OperationStep::Abort);
         assert!(run(&repo, abort()).is_err(), "git won't abort over them");
-        let plan = repo.plan_discard(crate::Discards::Unstaged, &repo.status(50)?, &[])?;
-        repo.carry_out(&plan)?;
+        let plan = repo.discard().plan(
+            crate::Discards::Unstaged,
+            &repo.working_tree().status(50)?,
+            &[],
+        )?;
+        repo.discard().carry_out(&plan)?;
         run(&repo, abort())?;
         assert_eq!(repo.operation(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
