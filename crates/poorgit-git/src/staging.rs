@@ -75,7 +75,7 @@ impl RepoWorkingTree<'_> {
         for file in files.iter().filter(|file| file.has_merge_conflicts()) {
             let path = path(file);
             let is_resolved = file.has_inline_merge_conflicts()
-                && (self.repo.has_markers(file)? == Some(false)
+                && (self.repo.conflicts().has_markers(file)? == Some(false)
                     || self.repo.file_at(path)?.is_none());
             if !is_resolved {
                 bail!("Can't stage or unstage '{path}' until its merge conflicts are resolved");
@@ -839,7 +839,7 @@ mod tests {
                 })?;
                 let repo = open_repo(dir.path())?;
                 let before = surroundings(&repo)?;
-                let resolved = repo.resolve_whole("dir/y".into(), resolution);
+                let resolved = repo.conflicts().resolve_whole("dir/y".into(), resolution);
                 let resolves = resolution == Delete || !is_taken;
                 assert_eq!(resolved.is_ok(), resolves, "{name}: {resolved:?}");
                 assert_eq!(surroundings(&repo)?, before, "{name}");
@@ -871,7 +871,7 @@ mod tests {
             let repo = open_repo(dir.path())?;
             assert!(status(&repo)?.contains("UU lib"));
             assert!(toggle(&repo, &["lib"]).is_err());
-            repo.resolve_whole("lib".into(), resolution)?;
+            repo.conflicts().resolve_whole("lib".into(), resolution)?;
             let checked_out = git(&dir.path().join("lib"), &["rev-parse", "HEAD"])?;
             let staged = git(repo.workdir(), &["ls-files", "-s", "lib"])?;
             if resolution == crate::Resolution::Keep {

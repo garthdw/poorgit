@@ -1081,6 +1081,7 @@ impl Shared {
             Change::MergeFile { path, strategy } => {
                 let repo = &lock(&self.repo);
                 let result = repo
+                    .conflicts()
                     .merge_file(path.as_bytes().as_bstr(), strategy)
                     .map_err(error_text);
                 Event::ConflictResolved(result)
@@ -1088,6 +1089,7 @@ impl Shared {
             Change::ResolveConflict { path, resolution } => {
                 let repo = &lock(&self.repo);
                 let result = repo
+                    .conflicts()
                     .resolve_whole(path.as_bstr(), resolution)
                     .map_err(error_text);
                 Event::ConflictResolved(result)

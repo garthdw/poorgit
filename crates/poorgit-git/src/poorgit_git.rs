@@ -45,7 +45,8 @@ pub use commit_moves::{Destination, MoveTo, move_commits_to_args, refs_at};
 pub use commits::{AuthorChange, body_with_co_author};
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use conflicts::{
-    Conflict, MARKER_SIZE, MergeStrategy, Resolution, find_conflicts, has_conflict_markers,
+    Conflict, MARKER_SIZE, MergeStrategy, RepoConflicts, Resolution, find_conflicts,
+    has_conflict_markers,
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use fixup_base::FixupBase;

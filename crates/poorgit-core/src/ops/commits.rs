@@ -65,7 +65,7 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
             repo.commit_in_editor_command(message.as_deref(), *skip_hooks),
             true,
         ),
-        CommitOp::MergeTool => (repo.mergetool_command(), true),
+        CommitOp::MergeTool => (repo.conflicts().mergetool_command(), true),
     })
 }
 

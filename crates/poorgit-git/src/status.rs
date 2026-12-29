@@ -129,15 +129,16 @@ impl RepoWorkingTree<'_> {
             .collect();
         if !conflicted.is_empty() {
             let paths: Vec<&BStr> = conflicted.iter().map(|file| file.path.as_bstr()).collect();
-            let attributes = self.repo.merge_attributes(&paths)?;
+            let attributes = self.repo.conflicts().merge_attributes(&paths)?;
             for (file, attributes) in conflicted.into_iter().zip(attributes) {
                 file.conflict_marker_size = attributes.marker_size;
                 let path = file.path.as_bstr();
-                let is_marked = self.repo.has_markers(file)? == Some(true)
-                    || self.repo.merges_as_text(path)?
+                let is_marked = self.repo.conflicts().has_markers(file)? == Some(true)
+                    || self.repo.conflicts().merges_as_text(path)?
                         && (attributes.merges_text
                             || self
                                 .repo
+                                .conflicts()
                                 .was_merged_with_markers(path, attributes.marker_size)?);
                 if !is_marked {
                     file.conflict_marker_size = 0;

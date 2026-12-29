@@ -269,7 +269,7 @@ pub fn read_snapshot(
                 repo.working_tree().status_without_locks(threshold)?
             } else {
                 let files = repo.working_tree().status(threshold)?;
-                if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
+                if git.auto_stage_resolved_conflicts && repo.conflicts().stage_resolved(&files)? {
                     repo.working_tree().status(threshold)?
                 } else {
                     files

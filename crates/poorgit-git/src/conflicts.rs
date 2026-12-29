@@ -106,10 +106,23 @@ pub enum Resolution {
     Delete,
 }
 
+/// The files with conflicts, and resolving them.
+#[derive(Clone, Copy)]
+pub struct RepoConflicts<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The conflicts of the operation under way.
+    pub fn conflicts(&self) -> RepoConflicts<'_> {
+        RepoConflicts { repo: self }
+    }
+}
+
+impl RepoConflicts<'_> {
     /// Stages each file both sides changed whose conflicts have been resolved since, as
     /// lazygit's `git.autoStageResolvedConflicts` does, returning whether it staged any.
-    pub fn stage_resolved_conflicts(&self, files: &[File]) -> Result<bool> {
+    pub fn stage_resolved(&self, files: &[File]) -> Result<bool> {
         let mut staged = false;
         for file in files
             .iter()
@@ -117,7 +130,7 @@ impl Repo {
         {
             // A file it can't read, deleted say, is left for the user.
             if self.has_markers(file)? == Some(false) {
-                self.working_tree().stage_file(file.path.as_ref())?;
+                self.repo.working_tree().stage_file(file.path.as_ref())?;
                 staged = true;
             }
         }
@@ -126,7 +139,7 @@ impl Repo {
 
     /// Whether conflict markers are left in `file`, if it can be read.
     pub(crate) fn has_markers(&self, file: &File) -> Result<Option<bool>> {
-        let full = self.file_at(file.path.as_bstr())?;
+        let full = self.repo.file_at(file.path.as_bstr())?;
         let Some(full) = full.filter(|full| !full.is_symlink()) else {
             return Ok(None);
         };
@@ -144,6 +157,7 @@ impl Repo {
         let mut merged = OsString::from("AUTO_MERGE:");
         merged.push(gix::path::from_bstr(path)?.as_os_str());
         let output = self
+            .repo
             .reading(["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
             .output()?;
         Ok(output.status.success() && has_conflict_markers(&output.stdout.to_str_lossy(), size))
@@ -155,17 +169,18 @@ impl Repo {
     /// has no base, and an empty one stands in.
     pub fn merge_file(&self, path: &BStr, strategy: MergeStrategy) -> Result<()> {
         let os_path = gix::path::from_bstr(path)?;
-        let full = self.workdir.join(&os_path);
+        let full = self.repo.workdir.join(&os_path);
         // Writing to a link would overwrite a file elsewhere.
-        if self.file_above(&full).is_some() || exists(&full) && !full.symlink_metadata()?.is_file()
+        if self.repo.file_above(&full).is_some()
+            || exists(&full) && !full.symlink_metadata()?.is_file()
         {
             bail!("Can't write '{path}', as something else has taken its place");
         }
-        let index = self.gix.open_index()?;
+        let index = self.repo.gix.open_index()?;
         let side = |stage| -> Result<tempfile::NamedTempFile> {
             let mut file = tempfile::NamedTempFile::new()?;
             if let Some(entry) = index.entry_by_path_and_stage(path, stage) {
-                file.write_all(&self.gix.find_object(entry.id)?.data)?;
+                file.write_all(&self.repo.gix.find_object(entry.id)?.data)?;
             }
             Ok(file)
         };
@@ -186,13 +201,15 @@ impl Repo {
             theirs.path().as_os_str(),
         ];
         let merged = self
+            .repo
             .gix
-            .write_blob(self.reading(args).stdout()?)?
+            .write_blob(self.repo.reading(args).stdout()?)?
             .to_string();
         let mut filter_path = OsString::from("--path=");
         filter_path.push(os_path.as_os_str());
         // Encoded as the working tree has it, for staging to decode again.
         let merged = self
+            .repo
             .reading([
                 "cat-file".as_ref(),
                 "--filters".as_ref(),
@@ -202,22 +219,23 @@ impl Repo {
             .stdout()?;
         std::fs::write(&full, merged)
             .with_context(|| format!("couldn't write {}", os_path.display()))?;
-        self.working_tree().stage_file(path)
+        self.repo.working_tree().stage_file(path)
     }
 
     /// Resolves the conflict over `path` as `resolution` says.
     pub fn resolve_whole(&self, path: &BStr, resolution: Resolution) -> Result<()> {
         if resolution == Resolution::Delete {
-            if self.file_at(path)?.is_some() {
-                self.git_on_paths(self.writing(["rm", "--"]), &[path])?;
+            if self.repo.file_at(path)?.is_some() {
+                self.repo
+                    .git_on_paths(self.repo.writing(["rm", "--"]), &[path])?;
             } else {
                 // `git rm` would delete what a link in the path leads to.
-                self.working_tree().remove_from_index(&[path])?;
+                self.repo.working_tree().remove_from_index(&[path])?;
             }
             return Ok(());
         }
-        let full = self.workdir.join(gix::path::from_bstr(path)?);
-        let index = self.gix.index_or_empty()?;
+        let full = self.repo.workdir.join(gix::path::from_bstr(path)?);
+        let index = self.repo.gix.index_or_empty()?;
         let side = |stage| index.entry_by_path_and_stage(path, stage);
         let (ours, theirs) = (side(Stage::Ours), side(Stage::Theirs));
         let is_submodule = [ours, theirs]
@@ -227,7 +245,7 @@ impl Repo {
         if is_submodule && (resolution != Resolution::Keep || !exists(&full.join(".git"))) {
             bail!("Can't resolve '{path}', as only the commit checked out in it can be staged");
         }
-        if self.file_above(&full).is_some() || !is_submodule && is_directory(&full) {
+        if self.repo.file_above(&full).is_some() || !is_submodule && is_directory(&full) {
             bail!("Can't keep '{path}', as something else has taken its place");
         }
         let side = match (resolution, ours.is_some(), theirs.is_some()) {
@@ -239,12 +257,14 @@ impl Repo {
             _ => bail!("Can't keep '{path}', as it isn't there"),
         };
         if let Some(side) = side {
-            self.git_on_paths(self.writing(["checkout", side, "--"]), &[path])?;
+            self.repo
+                .git_on_paths(self.repo.writing(["checkout", side, "--"]), &[path])?;
         }
         // Without `--ignore-removal` it would stage the deletion of a file that has gone since, and
         // without `--force` it fails in an ignored directory, though it stages the file.
-        self.git_on_paths(
-            self.writing(["add", "--force", "--ignore-removal", "--"]),
+        self.repo.git_on_paths(
+            self.repo
+                .writing(["add", "--force", "--ignore-removal", "--"]),
             &[path],
         )?;
         Ok(())
@@ -254,7 +274,7 @@ impl Repo {
     /// say otherwise. It puts no markers in links, submodules and binary files, nor where only the
     /// file's mode differs, but leaves our side there.
     pub(crate) fn merges_as_text(&self, path: &BStr) -> Result<bool> {
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let side = |stage| index.entry_by_path_and_stage(path, stage);
         let (Some(ours), Some(theirs)) = (side(Stage::Ours), side(Stage::Theirs)) else {
             return Ok(false);
@@ -269,7 +289,7 @@ impl Repo {
             if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
                 return Ok(false);
             }
-            if is_binary(&self.gix.find_object(entry.id)?.data) {
+            if is_binary(&self.repo.gix.find_object(entry.id)?.data) {
                 return Ok(false);
             }
         }
@@ -279,9 +299,9 @@ impl Repo {
     /// How git merges each of `paths`, as their attributes say, read once for all of them as
     /// lazygit asks `git check-attr` once.
     pub(crate) fn merge_attributes(&self, paths: &[&BStr]) -> Result<Vec<MergeAttributes>> {
-        let default_driver = self.gix.config_snapshot().string("merge.default");
-        let index = self.gix.index_or_empty()?;
-        let mut stack = self.gix.attributes_only(
+        let default_driver = self.repo.gix.config_snapshot().string("merge.default");
+        let index = self.repo.gix.index_or_empty()?;
+        let mut stack = self.repo.gix.attributes_only(
             &index,
             gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
         )?;
@@ -327,7 +347,7 @@ impl Repo {
 
     /// `git mergetool`, for the terminal.
     pub fn mergetool_command(&self) -> GitCommand {
-        self.writing(["mergetool"])
+        self.repo.writing(["mergetool"])
     }
 }
 
@@ -411,9 +431,11 @@ mod tests {
     #[test]
     fn resolves_a_whole_file_from_either_side_and_stages_it() -> Result<()> {
         let (dir, repo) = conflicted()?;
-        repo.merge_file(b"a".as_bstr(), MergeStrategy::Theirs)?;
+        repo.conflicts()
+            .merge_file(b"a".as_bstr(), MergeStrategy::Theirs)?;
         assert_eq!(std::fs::read_to_string(dir.path().join("a"))?, "theirs\n");
-        repo.merge_file(b"b".as_bstr(), MergeStrategy::Union)?;
+        repo.conflicts()
+            .merge_file(b"b".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(
             std::fs::read_to_string(dir.path().join("b"))?,
             "ours\ntheirs\n"
@@ -436,7 +458,8 @@ mod tests {
         std::fs::remove_file(path.join("a"))?;
         std::os::unix::fs::symlink("elsewhere", path.join("a"))?;
         assert!(
-            repo.merge_file(b"a".as_bstr(), MergeStrategy::Theirs)
+            repo.conflicts()
+                .merge_file(b"a".as_bstr(), MergeStrategy::Theirs)
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(path.join("elsewhere"))?, "mine\n");
@@ -457,7 +480,8 @@ mod tests {
         }
         git_command(path).args(["merge", "-q", "topic"]).output()?;
         let repo = open_repo(path)?;
-        repo.merge_file(b"new".as_bstr(), MergeStrategy::Union)?;
+        repo.conflicts()
+            .merge_file(b"new".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(std::fs::read_to_string(path.join("new"))?, "ours\ntheirs\n");
         Ok(())
     }
@@ -480,7 +504,9 @@ mod tests {
             git(path, &["commit", "-q", "-am", "two"])?;
             assert!(git(path, &["merge", "topic"]).is_err());
             assert_eq!(git(path, &["status", "--short"])?, "UD a\n");
-            open_repo(path)?.resolve_whole(b"a".as_bstr(), resolution)?;
+            open_repo(path)?
+                .conflicts()
+                .resolve_whole(b"a".as_bstr(), resolution)?;
             assert_eq!(git(path, &["status", "--short"])?, status);
             assert_eq!(path.join("a").exists(), resolution == Resolution::Keep);
         }
@@ -528,10 +554,17 @@ mod tests {
     #[test]
     fn stages_no_conflict_that_git_puts_no_markers_in() -> Result<()> {
         let (dir, repo) = unmarked_conflicts()?;
-        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
+        assert!(
+            !repo
+                .conflicts()
+                .stage_resolved(&repo.working_tree().status(50)?)?
+        );
         assert_eq!(git(dir.path(), &["status", "--short"])?, UNMARKED);
         std::fs::write(dir.path().join("text"), "both\n")?;
-        assert!(repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
+        assert!(
+            repo.conflicts()
+                .stage_resolved(&repo.working_tree().status(50)?)?
+        );
         assert_eq!(
             git(dir.path(), &["status", "--short"])?,
             UNMARKED.replace("UU text", "M  text")
@@ -548,10 +581,15 @@ mod tests {
             git(path, &["config", "merge.custom.driver", driver])?;
             std::fs::write(path.join(".git/info/attributes"), "* merge=custom\n")?;
             assert!(git(path, &["merge", "topic"]).is_err());
-            assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
+            assert!(
+                !repo
+                    .conflicts()
+                    .stage_resolved(&repo.working_tree().status(50)?)?
+            );
             std::fs::write(path.join("a"), "both\n")?;
             assert_eq!(
-                repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?,
+                repo.conflicts()
+                    .stage_resolved(&repo.working_tree().status(50)?)?,
                 leaves_markers
             );
             let staged = if leaves_markers {
@@ -590,8 +628,13 @@ mod tests {
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
         let repo = open_repo(path)?;
-        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
-        repo.merge_file(b"a".as_bstr(), MergeStrategy::Union)?;
+        assert!(
+            !repo
+                .conflicts()
+                .stage_resolved(&repo.working_tree().status(50)?)?
+        );
+        repo.conflicts()
+            .merge_file(b"a".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(git(path, &["show", ":a"])?, "ours\ntheirs\n");
         Ok(())
     }
@@ -607,7 +650,7 @@ mod tests {
             let path = dir.path();
             std::fs::write(path.join("binary"), "mine")?;
             for name in ["binary", "link", "mode"] {
-                repo.resolve_whole(name.into(), resolution)?;
+                repo.conflicts().resolve_whole(name.into(), resolution)?;
             }
             assert_eq!(git(path, &["show", ":binary"])?, binary);
             assert_eq!(git(path, &["show", ":link"])?, link);
@@ -642,13 +685,15 @@ mod tests {
         std::fs::create_dir(path.join("a"))?;
         std::fs::write(path.join("a/mine"), "")?;
         assert!(
-            repo.resolve_whole(b"a".as_bstr(), Resolution::Keep)
+            repo.conflicts()
+                .resolve_whole(b"a".as_bstr(), Resolution::Keep)
                 .is_err()
         );
         assert_eq!(git(path, &["status", "--short", "a"])?, "DU a\n");
 
         std::fs::remove_dir_all(path.join("a"))?;
-        repo.resolve_whole(b"a".as_bstr(), Resolution::Keep)?;
+        repo.conflicts()
+            .resolve_whole(b"a".as_bstr(), Resolution::Keep)?;
         assert_eq!(git(path, &["status", "--short"])?, "A  a\n");
         assert_eq!(std::fs::read_to_string(path.join("a"))?, "two\n");
         Ok(())
@@ -658,7 +703,10 @@ mod tests {
     fn stages_the_files_whose_conflicts_are_resolved() -> Result<()> {
         let (dir, repo) = conflicted()?;
         std::fs::write(dir.path().join("a"), "resolved\n")?;
-        assert!(repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
+        assert!(
+            repo.conflicts()
+                .stage_resolved(&repo.working_tree().status(50)?)?
+        );
         let statuses: Vec<(String, [u8; 2])> = repo
             .working_tree()
             .status(50)?
@@ -666,7 +714,11 @@ mod tests {
             .map(|file| (file.path.to_string(), file.short_status))
             .collect();
         assert_eq!(statuses, [("a".into(), *b"M "), ("b".into(), *b"UU")]);
-        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
+        assert!(
+            !repo
+                .conflicts()
+                .stage_resolved(&repo.working_tree().status(50)?)?
+        );
         Ok(())
     }
 
