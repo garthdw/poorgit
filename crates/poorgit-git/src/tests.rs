@@ -2463,18 +2463,18 @@ fn sets_an_upstream_and_not_a_tag_of_its_name() -> Result<()> {
     };
     let [main, feature] = ["origin/main", "origin/feature"].map(|name| Some(name.to_owned()));
     assert_eq!(
-        upstreams(&|repo| repo.set_upstream(None, &upstream("main")))?,
+        upstreams(&|repo| repo.sync().set_upstream(None, &upstream("main")))?,
         [main.clone(), main.clone()]
     );
     assert_eq!(
-        upstreams(&|repo| repo.set_upstream(Some("main"), &upstream("feature")))?,
+        upstreams(&|repo| repo.sync().set_upstream(Some("main"), &upstream("feature")))?,
         [main.clone(), feature]
     );
     assert_eq!(
-        upstreams(&|repo| repo.unset_upstream("main"))?,
+        upstreams(&|repo| repo.sync().unset_upstream("main"))?,
         [main, None]
     );
-    let missing = upstreams(&|repo| repo.set_upstream(Some("main"), &upstream("missing")));
+    let missing = upstreams(&|repo| repo.sync().set_upstream(Some("main"), &upstream("missing")));
     assert!(missing.is_err_and(|error| error.to_string().contains("does not exist")));
     clone.git(&["branch", "-D", "main"])?;
     repo.branches().checkout_remote("origin/main", &[])?;
@@ -2688,14 +2688,15 @@ fn branches_and_pulls_before_the_first_commit() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     repo.branches().create("next", None, &[])?;
     assert_eq!(repo.head()?, Head::Branch("next".into()));
-    repo.pull_command(
-        Some(&NewUpstream {
-            remote: "origin".into(),
-            branch: "main".into(),
-        }),
-        None,
-    )
-    .run_with_credentials(|_| None)?;
+    repo.sync()
+        .pull_command(
+            Some(&NewUpstream {
+                remote: "origin".into(),
+                branch: "main".into(),
+            }),
+            None,
+        )
+        .run_with_credentials(|_| None)?;
     let repo = open_repo(scratch.path())?;
     assert!(repo.has_commits()?);
     let pulled = repo.branches().list(&repo.refs()?)?;
@@ -2711,18 +2712,20 @@ fn pushes_fetches_and_pulls() -> Result<()> {
     let (upstream, clone) = cloned_with_a_feature_branch(&[])?;
     let repo = open_repo(clone.path())?;
     let no_credentials = |_| None;
-    repo.push("feature", None, &PushTarget::Upstream)?
+    repo.sync()
+        .push("feature", None, &PushTarget::Upstream)?
         .run(&Stopper::default(), no_credentials)?;
     clone.git(&["switch", "-q", "-c", "topic"])?;
-    repo.push(
-        "topic",
-        None,
-        &PushTarget::New(NewUpstream {
-            remote: "origin".into(),
-            branch: "remote-topic".into(),
-        }),
-    )?
-    .run(&Stopper::default(), no_credentials)?;
+    repo.sync()
+        .push(
+            "topic",
+            None,
+            &PushTarget::New(NewUpstream {
+                remote: "origin".into(),
+                branch: "remote-topic".into(),
+            }),
+        )?
+        .run(&Stopper::default(), no_credentials)?;
     let upstream_of_topic = |repo: &Repo| -> Result<Option<Upstream>> {
         Ok(repo
             .branches()
@@ -2766,7 +2769,8 @@ fn pushes_fetches_and_pulls() -> Result<()> {
         "up:feature",
     ])?;
     clone.git(&["switch", "-q", "feature"])?;
-    repo.fetch_command(true)
+    repo.sync()
+        .fetch_command(true)
         .run_with_credentials(no_credentials)?;
     let behind = repo
         .branches()
@@ -2782,7 +2786,8 @@ fn pushes_fetches_and_pulls() -> Result<()> {
             behind: 1
         })
     );
-    repo.pull_command(None, None)
+    repo.sync()
+        .pull_command(None, None)
         .run_with_credentials(no_credentials)?;
     assert_eq!(
         repo.history().commits(&repo.refs()?, 1, &[])?[0].subject,
@@ -2814,7 +2819,8 @@ fn pushes_to_an_upstream_of_another_name_that_isnt_stored_here() -> Result<()> {
     let (upstream, clone) = tracking_by_url("refs/heads/theirs")?;
     let repo = open_repo(clone.path())?;
     let push = |lease: Option<RemoteTip>| {
-        repo.push("topic", lease.as_ref(), &PushTarget::Upstream)?
+        repo.sync()
+            .push("topic", lease.as_ref(), &PushTarget::Upstream)?
             .run(&Stopper::default(), |_| None)
     };
     let theirs = || git(upstream.path(), &["log", "-1", "--format=%s", "theirs"]);
@@ -2858,13 +2864,15 @@ fn finds_what_is_in_the_way_of_a_branch_with_no_upstream_yet() -> Result<()> {
     for target in [new, PushTarget::Current] {
         let repo = open_repo(clone.path())?;
         let replaced = repo
+            .sync()
             .push("topic", None, &target)?
             .run(&Stopper::default(), |_| None)?;
         let replaced = replaced.context("not rejected")?;
         assert_eq!(replaced.of.remote, "origin");
         assert_eq!(replaced.of.branch, "refs/heads/topic");
         assert_eq!(
-            repo.push("topic", Some(&replaced), &target)?
+            repo.sync()
+                .push("topic", Some(&replaced), &target)?
                 .run(&Stopper::default(), |_| None)?,
             None
         );
@@ -2903,7 +2911,8 @@ fn forces_a_push_only_over_what_was_there_when_asked() -> Result<()> {
     clone.git(&["push", "-q", "-u", "origin", "feature"])?;
     let (repo, shown) = rewritten_feature(&clone)?;
     let push = |lease| {
-        repo.push("feature", Some(lease), &PushTarget::Upstream)?
+        repo.sync()
+            .push("feature", Some(lease), &PushTarget::Upstream)?
             .run(&Stopper::default(), |_| None)
     };
     let theirs = || git(upstream.path(), &["rev-parse", "feature"]);
@@ -2946,7 +2955,9 @@ fn forces_a_push_over_the_branch_it_goes_to_rather_than_its_upstream() -> Result
     let hash = pushed.trim().to_owned();
     assert_eq!(shown, RemoteTip { of, hash });
 
-    let push = repo.push("feature", Some(&shown), &PushTarget::Upstream)?;
+    let push = repo
+        .sync()
+        .push("feature", Some(&shown), &PushTarget::Upstream)?;
     assert_eq!(push.run(&Stopper::default(), |_| None)?, None);
     assert_eq!(
         git(fork.path(), &["rev-parse", "feature"])?,
@@ -2966,7 +2977,8 @@ fn pushes_a_branch_that_isnt_checked_out() -> Result<()> {
 
     let repo = open_repo(local.path())?;
     assert_eq!(
-        repo.push("feature", None, &PushTarget::Upstream)?
+        repo.sync()
+            .push("feature", None, &PushTarget::Upstream)?
             .run(&Stopper::default(), |_| None)?,
         None
     );
@@ -2976,7 +2988,8 @@ fn pushes_a_branch_that_isnt_checked_out() -> Result<()> {
     local.git(&["config", "push.default", "current"])?;
     let repo = open_repo(local.path())?;
     assert_eq!(
-        repo.push("topic", None, &PushTarget::Current)?
+        repo.sync()
+            .push("topic", None, &PushTarget::Current)?
             .run(&Stopper::default(), |_| None)?,
         None
     );
@@ -3000,6 +3013,7 @@ fn pushes_to_an_upstream_of_another_name_only_as_git_would() -> Result<()> {
             local.git(&["config", "push.default", setting])?;
         }
         open_repo(local.path())?
+            .sync()
             .push("topic", None, &PushTarget::Upstream)?
             .run(&Stopper::default(), |_| None)
     };
@@ -3897,12 +3911,12 @@ fn without_reflogs(scratch: &Scratch) -> Result<()> {
 fn fast_forward(repo: &Repo, branches: &[&str]) -> Result<()> {
     let plans = branches
         .iter()
-        .map(|branch| repo.plan_fast_forward(branch))
+        .map(|branch| repo.sync().plan_fast_forward(branch))
         .collect::<Result<Vec<_>>>()?;
-    for fetch in repo.fetch_upstreams_commands(&plans) {
+    for fetch in repo.sync().fetch_upstreams_commands(&plans) {
         fetch.run()?;
     }
-    repo.fast_forward(&plans)
+    repo.sync().fast_forward(&plans)
 }
 
 fn subjects(dir: &Path, rev: &str) -> Result<Vec<String>> {
@@ -3953,7 +3967,9 @@ fn forwards_only_what_is_behind_and_nobody_is_working_on() -> Result<()> {
     let (_upstream, local) = behind_its_upstream(no_setup)?;
     let forward = |names: Option<&[String]>| -> Result<bool> {
         let mut started = false;
-        open_repo(local.path())?.forward_behind(names, || started = true)?;
+        open_repo(local.path())?
+            .sync()
+            .forward_behind(names, || started = true)?;
         Ok(started)
     };
     let is_forwarded = || -> Result<bool> { Ok(subjects(local.path(), "feature")?.len() == 3) };
@@ -4279,6 +4295,7 @@ fn refuses_a_branch_being_rebased_in_a_worktree() -> Result<()> {
     // An exec that fails stops the rebase after picking `mine`, with HEAD detached.
     assert!(git(&linked, &["rebase", "--exec", "false", "HEAD~1"]).is_err());
     let error = open_repo(local.path())?
+        .sync()
         .plan_fast_forward("feature")
         .err()
         .context("planned")?;
@@ -4295,6 +4312,7 @@ fn refuses_a_branch_with_no_upstream() -> Result<()> {
     let (_upstream, local) = behind_its_upstream(no_setup)?;
     local.git(&["branch", "loose"])?;
     let error = open_repo(local.path())?
+        .sync()
         .plan_fast_forward("loose")
         .err()
         .context("planned")?;

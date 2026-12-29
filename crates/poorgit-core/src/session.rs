@@ -1373,7 +1373,7 @@ impl Shared {
             config::AutoForwardBranches::OnlyMainBranches => Some(&git.main_branches[..]),
             config::AutoForwardBranches::AllBranches => None,
         };
-        lock(&self.repo).forward_behind(names, || {
+        lock(&self.repo).sync().forward_behind(names, || {
             (self.on_event)(Event::Started("Auto-forward branches"));
         })
     }
@@ -1386,7 +1386,9 @@ impl Shared {
         let shared = self.clone();
         // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
         std::thread::spawn(move || {
-            let command = lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all);
+            let command = lock(&shared.repo)
+                .sync()
+                .fetch_command(lock(&shared.git).fetch_all);
             if shared.background_fetch.run(command, &stopper) {
                 // After one that failed, offline say, theirs would fail too, and be logged each time.
                 #[cfg(feature = "pull-requests")]

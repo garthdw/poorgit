@@ -432,7 +432,7 @@ impl RepoBranches<'_> {
                     branch: short_ref_name(&merge).to_owned(),
                     push_replaces: match status {
                         UpstreamStatus::Tracking { behind, .. } if behind > 0 => {
-                            self.repo.stored_push_tip(&short, refs)
+                            self.repo.sync().stored_push_tip(&short, refs)
                         }
                         _ => None,
                     },

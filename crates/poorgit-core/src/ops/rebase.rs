@@ -514,19 +514,22 @@ impl<'run> Runner<'run> {
                 })
             }
             RebaseOp::MoveCommits { name, base: None } => {
-                let unpushed = repo.unpushed(None)?;
-                Plan::losing_nothing(move || Ok(repo.leave_unpushed(&unpushed, name, None, &[])?))
+                let unpushed = repo.sync().unpushed(None)?;
+                Plan::losing_nothing(move || {
+                    Ok(repo.sync().leave_unpushed(&unpushed, name, None, &[])?)
+                })
             }
             RebaseOp::MoveCommits {
                 name,
                 base: Some(base),
             } => {
-                let unpushed = repo.unpushed(Some(base))?;
+                let unpushed = repo.sync().unpushed(Some(base))?;
                 let losses = repo.losses().checking_out(base)?;
                 Plan::new(losses.clone(), move || {
                     let message = format!("Auto-stashing changes for creating new branch {name}");
                     stashed_around(repo, &message, || {
-                        repo.leave_unpushed(&unpushed, name, Some(base), &losses)?;
+                        repo.sync()
+                            .leave_unpushed(&unpushed, name, Some(base), &losses)?;
                         run_through(repo, repo.cherry_pick_command(&unpushed.hashes)?)
                     })
                 })

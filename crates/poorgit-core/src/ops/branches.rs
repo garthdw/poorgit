@@ -186,9 +186,9 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
         }
         BranchOp::Rename { from, to } => Ok(repo.branches().rename(from, to)?),
         BranchOp::SetUpstream { branch, upstream } => {
-            Ok(repo.set_upstream(Some(branch), upstream)?)
+            Ok(repo.sync().set_upstream(Some(branch), upstream)?)
         }
-        BranchOp::UnsetUpstream(branch) => Ok(repo.unset_upstream(branch)?),
+        BranchOp::UnsetUpstream(branch) => Ok(repo.sync().unset_upstream(branch)?),
         BranchOp::Delete(deletion) => delete_branches(repo, deletion),
     }
 }

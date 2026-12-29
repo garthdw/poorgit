@@ -129,7 +129,7 @@ pub fn sync(
     let command = {
         let locked = lock(repo);
         match op {
-            SyncOp::Fetch => locked.fetch_command(fetch_all),
+            SyncOp::Fetch => locked.sync().fetch_command(fetch_all),
             SyncOp::Pull {
                 branch,
                 upstream,
@@ -142,11 +142,11 @@ pub fn sync(
                 }
                 match upstream {
                     Some(upstream) if locked.has_commits()? => {
-                        locked.set_upstream(None, upstream)?;
-                        locked.pull_command(None, *reconcile)
+                        locked.sync().set_upstream(None, upstream)?;
+                        locked.sync().pull_command(None, *reconcile)
                     }
                     // git gives no upstream to a branch without commits but by pulling.
-                    upstream => locked.pull_command(upstream.as_ref(), *reconcile),
+                    upstream => locked.sync().pull_command(upstream.as_ref(), *reconcile),
                 }
             }
             SyncOp::Push {
@@ -154,7 +154,7 @@ pub fn sync(
                 lease,
                 target,
             } => {
-                let push = locked.push(branch, lease.as_ref(), target)?;
+                let push = locked.sync().push(branch, lease.as_ref(), target)?;
                 drop(locked);
                 return match push.run(stopper, ask)? {
                     Some(tip) => Err(SyncFailure::Rejected(tip)),
@@ -196,7 +196,7 @@ pub fn sync(
     };
     let printed = command.run_stoppable(stopper, ask);
     if let SyncOp::Pull { .. } = op {
-        return Ok(lock(repo).pulled(printed)?);
+        return Ok(lock(repo).sync().pulled(printed)?);
     }
     printed?;
     Ok(())
@@ -213,15 +213,15 @@ fn fast_forward(
         let repo = lock(repo);
         let plans = branches
             .iter()
-            .map(|branch| repo.plan_fast_forward(branch))
+            .map(|branch| repo.sync().plan_fast_forward(branch))
             .collect::<Result<Vec<_>>>()?;
-        let fetches = repo.fetch_upstreams_commands(&plans);
+        let fetches = repo.sync().fetch_upstreams_commands(&plans);
         (plans, fetches)
     };
     for fetch in fetches {
         fetch.run_with_credentials(&mut ask)?;
     }
-    Ok(lock(repo).fast_forward(&plans)?)
+    Ok(lock(repo).sync().fast_forward(&plans)?)
 }
 
 /// Applies `op` to `repo`'s remotes.

@@ -315,14 +315,14 @@ mod tests {
                 let path = dir.path();
                 git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
                 git(path, &["config", "pull.rebase", rebases])?;
-                let mut pull = repo.pull_command(None, None);
+                let mut pull = repo.sync().pull_command(None, None);
                 pull.env
                     .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
                 // While it asks for credentials, say.
                 std::fs::write(path.join(name), "staged\n")?;
                 git(path, &["add", name])?;
                 std::fs::write(path.join(name), on_disk)?;
-                let pulled = repo.pulled(pull.run_with_credentials(|_| None));
+                let pulled = repo.sync().pulled(pull.run_with_credentials(|_| None));
                 assert_eq!(pulled.is_err(), is_lost, "{pulled:?}");
                 git(path, &["merge-base", "--is-ancestor", "topic", "HEAD"])?;
                 if name == "other" {
@@ -472,10 +472,10 @@ mod tests {
             git(path, &["commit", "-q", "-m", "main"])?;
             git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
             let pull = |reconcile| {
-                let mut pull = repo.pull_command(None, reconcile);
+                let mut pull = repo.sync().pull_command(None, reconcile);
                 pull.env
                     .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
-                repo.pulled(pull.run_with_credentials(|_| None))
+                repo.sync().pulled(pull.run_with_credentials(|_| None))
             };
             let refused = pull(None).err().context("pulled without being told how")?;
             assert!(refused.is::<Diverged>(), "{refused:#}");

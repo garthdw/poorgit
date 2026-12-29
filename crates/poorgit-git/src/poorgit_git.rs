@@ -82,7 +82,7 @@ pub use status::{File, RepoWorkingTree};
 pub use submodules::{RepoSubmodules, Submodule};
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
-    Stopper, Unpushed,
+    RepoSync, Stopper, Unpushed,
 };
 pub use tags::{RepoTags, Tag};
 pub use watch::Watch;

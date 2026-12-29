@@ -99,7 +99,7 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
         .commits(&refs, COMMIT_LIMIT, &main_branches())?;
     repo.branches().list(&refs)?;
     repo.remotes().list(&refs)?;
-    repo.pushes_to_current();
+    repo.sync().pushes_to_current();
     repo.history().reflog("refs/stash")?;
     repo.history().reflog("HEAD")?;
     repo.tags().list()?;
