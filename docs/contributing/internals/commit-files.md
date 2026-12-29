@@ -29,7 +29,7 @@ Uncommitted changes don't wait: they are in the order that `OrderUncommittedFile
 
 ## Generated files
 
-`Repo::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
+`RepoHistory::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
 
 A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Diffs::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
 

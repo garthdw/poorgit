@@ -315,8 +315,10 @@ pub fn compare(
     let threshold = git.rename_similarity_threshold;
     let (base, tip) = (&comparison.merge_base, &comparison.tip);
     Ok(Some(BranchComparison {
-        changes: repo.changes_between(Some(base), tip, threshold)?,
-        line_counts: repo.line_counts_between(base, tip, &[], threshold, false)?,
+        changes: repo.history().changes_between(Some(base), tip, threshold)?,
+        line_counts: repo
+            .history()
+            .line_counts_between(base, tip, &[], threshold, false)?,
         comparison,
     }))
 }
@@ -332,8 +334,14 @@ pub fn read_commits(
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
         let options = log_options(git, of.filter.as_ref(), None);
-        let commits =
-            repo.ref_commits(&refs, reference, hidden, options, limit, &git.main_branches)?;
+        let commits = repo.history().commits_of(
+            &refs,
+            reference,
+            hidden,
+            options,
+            limit,
+            &git.main_branches,
+        )?;
         anyhow::Ok(match of.filter {
             Some(_) => GraphedCommits::without_graph(commits),
             None => commits.into(),

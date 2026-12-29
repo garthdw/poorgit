@@ -65,7 +65,7 @@ impl Repo {
                 format!("--author={author}"),
             ],
             AuthorChange::AddCoAuthor(author) => {
-                let message = self.commit_message(hash)?;
+                let message = self.history().message(hash)?;
                 vec!["-m".into(), with_co_author(&message, author)]
             }
         };
@@ -120,7 +120,7 @@ impl Repo {
         description: &str,
         with_changes: bool,
     ) -> Result<GitCommand> {
-        let original = self.commit_message(hash)?;
+        let original = self.history().message(hash)?;
         let amend = format!("amend! {}", original.lines().next().unwrap_or_default());
         let message = if description.is_empty() {
             summary.to_owned()

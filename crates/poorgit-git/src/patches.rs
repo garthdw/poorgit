@@ -254,6 +254,7 @@ impl Repo {
     /// doesn't have to tell that the patch, applied before it, is in it already.
     pub fn copy_commit_with_patch_in_parent(&self, hash: &str, patch: &str) -> Result<String> {
         let parent = self
+            .history()
             .first_parent(hash)?
             .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;

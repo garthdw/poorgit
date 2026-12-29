@@ -64,7 +64,7 @@ The comments tab lists `pull_request::items`: the remarks on the pull request as
 
 `universal.goInto` opens the files of the selected pull request in place of the list, as `View::ReviewFiles`. `reviews::Files` holds their tree and what is selected in it, and `Review`, in `poorgit-core`, what both apps know of the pull request: its threads, and which files are listed and viewed. The main pane then has the diff alone, without the tabs: a `Source::CommitRange` limited to the paths selected, or for the root item, the same whole diff as the list shows. `App::is_reviewing` is whether either view has focus, so comments and their marks work in both.
 
-`Repo::changes_between` lists the files, from the merge base to the head, so they show before GitHub answers. They are listed again when the head moves. A file that GitHub doesn't list, as where the two pair up renames differently, has no mark and can't be given one, and the count leaves it out.
+`RepoHistory::changes_between` lists the files, from the merge base to the head, so they show before GitHub answers. They are listed again when the head moves. A file that GitHub doesn't list, as where the two pair up renames differently, has no mark and can't be given one, and the count leaves it out.
 
 The files can be laid out in the order of a `fileOrderCommand`, as those of a commit can ([Commit files](commit-files.md#dependency-order)).
 
@@ -87,7 +87,7 @@ While the key is held it only marks, or only takes marks off, whichever it did f
 
 There is no choice of the changes since each file was viewed. GitHub says that a file has changed since then, but not when that was, and poorgit can't know it for a mark made elsewhere.
 
-- **A rebase, or a merge of the base branch:** `Repo::diff_start` moves the earlier head onto the current merge base with `git merge-tree --merge-base`, which needs git 2.40, and the diff starts from the commit that makes. No ref keeps it, and it is the same each time, so its diff is known as the same one. Otherwise the diff would hold everything that the base branch brought, or that a rebase onto an older commit of it took away. A file that conflicts in that is taken as it was, so its diff can hold some of it.
+- **A rebase, or a merge of the base branch:** `RepoHistory::diff_start` moves the earlier head onto the current merge base with `git merge-tree --merge-base`, which needs git 2.40, and the diff starts from the commit that makes. No ref keeps it, and it is the same each time, so its diff is known as the same one. Otherwise the diff would hold everything that the base branch brought, or that a rebase onto an older commit of it took away. A file that conflicts in that is taken as it was, so its diff can hold some of it.
 - **Leaving a stack:** the commits of the pull requests below aren't on the base branch, so nothing tells them from the pull request's own. If they are gone from it, the diff shows them as removed.
 - **A force push:** the earlier head is fetched by hash if it is missing.
 - **New commits:** where the changes start is found again.

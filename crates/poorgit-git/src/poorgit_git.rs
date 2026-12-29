@@ -59,7 +59,7 @@ pub use fixup_base::FixupBase;
 pub use git_program::GitProgram;
 pub use history::{
     Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, ReflogEntry,
-    TodoAction, amended_versions,
+    RepoHistory, TodoAction, amended_versions,
 };
 pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;

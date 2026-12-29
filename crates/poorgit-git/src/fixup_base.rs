@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::{Commit, CommitStatus, Refs, Repo, short_hash};
+use crate::{Commit, CommitStatus, Refs, RepoHistory, short_hash};
 
 /// The commit that the changes looked at belong to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,7 @@ struct Hunk {
     removed: usize,
 }
 
-impl Repo {
+impl RepoHistory<'_> {
     /// The one commit of the checked-out branch, and not of `main_branches`, that the staged
     /// changes belong to, or all changes to tracked files where none is staged.
     pub fn fixup_base(&self, refs: &Refs, main_branches: &[String]) -> Result<FixupBase> {
@@ -44,7 +44,8 @@ impl Repo {
                 "--no-renames",
                 "--ignore-submodules=all",
             ];
-            self.reading([&args, staged, &["HEAD", "--"]].concat())
+            self.repo
+                .reading([&args, staged, &["HEAD", "--"]].concat())
                 .stdout()
         };
         let mut hunks = parse_hunks(&diff(&["--cached"])?)?;
@@ -141,7 +142,7 @@ impl Repo {
     }
 
     fn is_empty_in_head(&self, path: &BStr) -> Result<bool> {
-        let entry = (self.gix.head_tree()?)
+        let entry = (self.repo.gix.head_tree()?)
             .lookup_entry(path.split_str("/"))
             .with_context(|| format!("couldn't find {path} in HEAD"))?;
         Ok(match entry {
@@ -158,7 +159,7 @@ impl Repo {
         args.extend(ranges.map(Into::into));
         args.extend(["HEAD".into(), "--".into()]);
         args.push(gix::path::from_bstr(path)?.into_owned().into());
-        Ok(parse_blame(&self.reading(&args).stdout()?))
+        Ok(parse_blame(&self.repo.reading(&args).stdout()?))
     }
 }
 
@@ -330,17 +331,19 @@ mod tests {
     /// added elsewhere, or why there is none.
     fn found(path: &Path) -> Result<Result<(String, bool, bool), String>> {
         let repo = open_repo(path)?;
-        Ok(match repo.fixup_base(&repo.refs()?, &["main".into()]) {
-            Ok(base) => {
-                let subject = git(path, &["show", "-s", "--format=%s", &base.hash])?;
-                Ok((
-                    subject.trim().to_owned(),
-                    base.is_staged,
-                    base.has_additions,
-                ))
-            }
-            Err(error) => Err(format!("{error:#}")),
-        })
+        Ok(
+            match repo.history().fixup_base(&repo.refs()?, &["main".into()]) {
+                Ok(base) => {
+                    let subject = git(path, &["show", "-s", "--format=%s", &base.hash])?;
+                    Ok((
+                        subject.trim().to_owned(),
+                        base.is_staged,
+                        base.has_additions,
+                    ))
+                }
+                Err(error) => Err(format!("{error:#}")),
+            },
+        )
     }
 
     #[test]

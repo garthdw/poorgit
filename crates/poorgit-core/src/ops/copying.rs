@@ -86,16 +86,16 @@ impl TextToCopy {
     pub(crate) fn read(&self, repo: &Repo, git: &config::Git) -> Result<String> {
         let text = match self {
             Self::Patch(patch) => return rebase::patch_text(repo, git, patch, false),
-            Self::CommitMessage(hash) => repo.commit_message(hash)?,
-            Self::CommitSubject(hash) => repo.commit_subject(hash)?,
-            Self::CommitAuthor(hash) => repo.commit_author(hash)?,
+            Self::CommitMessage(hash) => repo.history().message(hash)?,
+            Self::CommitSubject(hash) => repo.history().subject(hash)?,
+            Self::CommitAuthor(hash) => repo.history().author(hash)?,
             Self::CommitTags(hash) => {
                 let tags = repo.tags_at(hash)?;
                 ensure!(!tags.is_empty(), "Commit has no tags");
                 tags
             }
             Self::CommitBody(hash) => {
-                let message = repo.commit_message(hash)?;
+                let message = repo.history().message(hash)?;
                 let (_, body) = message.split_once('\n').unwrap_or_default();
                 ensure!(!body.trim().is_empty(), "Commit has no message body");
                 body.trim().to_owned()
@@ -107,7 +107,7 @@ impl TextToCopy {
                 paths,
             } => repo.shown_range(from.as_deref(), to, paths)?,
             Self::FileContent { hash, path } => {
-                String::from_utf8(repo.content_at(hash, path.as_ref())?)
+                String::from_utf8(repo.history().content_at(hash, path.as_ref())?)
                     .context("Can't copy a file that isn't text")?
             }
             Self::DiffLines {

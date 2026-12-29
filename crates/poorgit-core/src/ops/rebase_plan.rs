@@ -65,6 +65,7 @@ impl<'repo> Commits<'repo> {
         let refs = read_once(&mut self.refs, || self.repo.refs())?;
         self.read = self
             .repo
+            .history()
             .commits(refs, self.limit, &self.git.main_branches)?;
         Ok(self.read.len() > before)
     }

@@ -653,7 +653,9 @@ fn reads_sha256_repositories() -> Result<()> {
     scratch.write("a", "b\n")?;
     scratch.assert_status(&[(b" M", "a")])?;
     let repo = open_repo(scratch.path())?;
-    let commits = repo.commits(&repo.refs()?, 10, &["main".into()])?;
+    let commits = repo
+        .history()
+        .commits(&repo.refs()?, 10, &["main".into()])?;
     assert_eq!(commits.len(), 1);
     Ok(())
 }
@@ -1090,7 +1092,7 @@ fn diffs_a_file_of_a_commit_and_of_a_root_commit() -> Result<()> {
     scratch.write("a", "two\n")?;
     scratch.commit_all("second")?;
     let repo = open_repo(scratch.path())?;
-    let commits = repo.commits(&repo.refs()?, 2, &[])?;
+    let commits = repo.history().commits(&repo.refs()?, 2, &[])?;
     let [second, first] = &commits[..] else {
         bail!("two commits");
     };
@@ -1132,7 +1134,7 @@ fn diffs_a_range_of_commits_and_one_from_the_root() -> Result<()> {
     scratch.write("a", "two\n")?;
     scratch.commit_all("third")?;
     let repo = open_repo(scratch.path())?;
-    let commits = repo.commits(&repo.refs()?, 3, &[])?;
+    let commits = repo.history().commits(&repo.refs()?, 3, &[])?;
     let [third, second, _] = &commits[..] else {
         bail!("three commits");
     };
@@ -1653,7 +1655,9 @@ fn lists_commits_with_their_status_against_upstream_and_main() -> Result<()> {
     for init_args in [&[][..], &["--ref-format=reftable"]] {
         let (_upstream, clone) = cloned_with_a_feature_branch(init_args)?;
         let repo = open_repo(clone.path())?;
-        let commits = repo.commits(&repo.refs()?, 300, &main_branches())?;
+        let commits = repo
+            .history()
+            .commits(&repo.refs()?, 300, &main_branches())?;
         assert_eq!(
             summaries(&commits),
             [
@@ -1680,7 +1684,9 @@ fn lists_commits_with_their_status_against_upstream_and_main() -> Result<()> {
             .collect();
         assert_eq!(ours.join("\n") + "\n", log.stdout.to_str_lossy());
         assert_eq!(
-            repo.commits(&repo.refs()?, 2, &main_branches())?.len(),
+            repo.history()
+                .commits(&repo.refs()?, 2, &main_branches())?
+                .len(),
             2,
             "limited"
         );
@@ -1702,7 +1708,9 @@ fn follows_a_file_to_an_old_name_that_starts_with_its_new_one() -> Result<()> {
         filter: Some(&filter),
         ..LogOptions::default()
     };
-    let commits = repo.log(&repo.refs()?, options, 300, &main_branches())?;
+    let commits = repo
+        .history()
+        .log(&repo.refs()?, options, 300, &main_branches())?;
     let paths: Vec<_> = (commits.into_iter())
         .map(|commit| commit.renamed_paths)
         .collect();
@@ -1758,7 +1766,8 @@ fn filters_the_log_by_path_or_author() -> Result<()> {
         }
     }
     let log = |filter: &LogFilter, whole_graph, limit| {
-        repo.log(&refs, options(filter, whole_graph), limit, &main_branches())
+        repo.history()
+            .log(&refs, options(filter, whole_graph), limit, &main_branches())
     };
 
     let renamed = LogFilter::Path("new/name.txt".into());
@@ -1789,7 +1798,7 @@ fn filters_the_log_by_path_or_author() -> Result<()> {
     let bot = LogFilter::Author(bot.into());
     let by_bot = subjects(log(&bot, false, 300)?);
     assert_eq!(by_bot, ["rename", "update old"], "not as a pattern");
-    let side = repo.ref_commits(
+    let side = repo.history().commits_of(
         &refs,
         "refs/heads/side",
         Some("refs/heads/main"),
@@ -1832,7 +1841,9 @@ fn lists_commits_in_another_order_and_those_of_every_branch() -> Result<()> {
             filter: None,
             from: None,
         };
-        let commits = repo.log(&repo.refs()?, options, limit, &main_branches())?;
+        let commits = repo
+            .history()
+            .log(&repo.refs()?, options, limit, &main_branches())?;
         let listed = commits.into_iter().map(|commit| {
             let off_head = if commit.off_head { " off HEAD" } else { "" };
             format!("{} {:?}{off_head}", commit.subject, commit.status)
@@ -1943,7 +1954,10 @@ fn finds_the_main_branch_that_another_came_from() -> Result<()> {
 fn says_whether_head_has_a_revision() -> Result<()> {
     for init_args in [&[][..], &["--ref-format=reftable"]] {
         let scratch = Scratch::new(init_args)?;
-        assert_eq!(open_repo(scratch.path())?.is_in_head("main")?, None);
+        assert_eq!(
+            open_repo(scratch.path())?.history().is_in_head("main")?,
+            None
+        );
         for script in [
             &["commit", "-q", "--allow-empty", "-m", "one"][..],
             &["tag", "-a", "-m", "one", "tagged"],
@@ -1972,7 +1986,7 @@ fn says_whether_head_has_a_revision() -> Result<()> {
             ("HEAD^{tree}", None),
             (&"1".repeat(40), None),
         ] {
-            assert_eq!(repo.is_in_head(revision)?, expected, "{revision}");
+            assert_eq!(repo.history().is_in_head(revision)?, expected, "{revision}");
         }
     }
     let origin = Scratch::new(&[])?;
@@ -1983,9 +1997,9 @@ fn says_whether_head_has_a_revision() -> Result<()> {
     let url = format!("file://{}", origin.path().display());
     git(shallow.path(), &["clone", "-q", "--depth=2", &url, "."])?;
     let repo = open_repo(shallow.path())?;
-    assert_eq!(repo.is_in_head("HEAD~1")?, Some(true));
+    assert_eq!(repo.history().is_in_head("HEAD~1")?, Some(true));
     let cut_off = git(origin.path(), &["rev-parse", "HEAD~2"])?;
-    assert_eq!(repo.is_in_head(cut_off.trim())?, None);
+    assert_eq!(repo.history().is_in_head(cut_off.trim())?, None);
     Ok(())
 }
 
@@ -1996,11 +2010,19 @@ fn counts_every_commit_as_pushed_without_an_upstream_or_main_branch() -> Result<
     scratch.commit_all("one")?;
     let repo = open_repo(scratch.path())?;
     assert_eq!(
-        summaries(&repo.commits(&repo.refs()?, 300, &["trunk".into()])?),
+        summaries(
+            &repo
+                .history()
+                .commits(&repo.refs()?, 300, &["trunk".into()])?
+        ),
         [("one".into(), CommitStatus::Pushed, vec![])]
     );
     assert_eq!(
-        summaries(&repo.commits(&repo.refs()?, 300, &main_branches())?),
+        summaries(
+            &repo
+                .history()
+                .commits(&repo.refs()?, 300, &main_branches())?
+        ),
         [("one".into(), CommitStatus::Merged, vec![])],
         "on the local main branch"
     );
@@ -2026,10 +2048,11 @@ fn lists_the_files_a_commit_changes_as_git_does() -> Result<()> {
     )?;
     scratch.commit_all("second")?;
     let repo = open_repo(scratch.path())?;
-    let commits = repo.commits(&repo.refs()?, 2, &[])?;
+    let commits = repo.history().commits(&repo.refs()?, 2, &[])?;
     let listed = |hash: &str| -> Result<Vec<String>> {
         Ok(repo
-            .commit_files(hash, RENAME_THRESHOLD)?
+            .history()
+            .files(hash, RENAME_THRESHOLD)?
             .files
             .iter()
             .map(|file| match &file.previous_path {
@@ -2120,7 +2143,9 @@ fn compares_a_branch_with_the_main_branch_it_came_from() -> Result<()> {
         }
     );
 
-    let changes = repo.changes_between(Some(&first), &tip, RENAME_THRESHOLD)?;
+    let changes = repo
+        .history()
+        .changes_between(Some(&first), &tip, RENAME_THRESHOLD)?;
     assert_eq!(changes.parent.as_deref(), Some(first.as_str()));
     let listed: Vec<String> = changes
         .files
@@ -2133,6 +2158,7 @@ fn compares_a_branch_with_the_main_branch_it_came_from() -> Result<()> {
         "only what the branch changes, not what main did since"
     );
     let counts: Vec<String> = repo
+        .history()
         .line_counts_between(&first, &tip, &[], RENAME_THRESHOLD, false)?
         .into_iter()
         .map(|(path, counts)| match counts {
@@ -2150,7 +2176,8 @@ fn compares_a_branch_with_the_main_branch_it_came_from() -> Result<()> {
     scratch.commit_all("indented")?;
     let after = open_repo(scratch.path())?.head_hash()?;
     let counts = |ignore_whitespace| {
-        repo.line_counts_between(&before, &after, &[], RENAME_THRESHOLD, ignore_whitespace)
+        repo.history()
+            .line_counts_between(&before, &after, &[], RENAME_THRESHOLD, ignore_whitespace)
             .map(|counts| counts.into_values().flatten().collect::<Vec<_>>())
     };
     let lines = |added, deleted| LineCounts { added, deleted };
@@ -2182,7 +2209,8 @@ fn counts_the_lines_a_commit_changes_in_each_file() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     let counts = |hash: &str| -> Result<Vec<String>> {
         Ok(repo
-            .commit_line_counts(hash, RENAME_THRESHOLD)?
+            .history()
+            .line_counts(hash, RENAME_THRESHOLD)?
             .into_iter()
             .map(|(path, counts)| match counts {
                 Some(LineCounts { added, deleted }) => format!("{path} +{added} -{deleted}"),
@@ -2446,7 +2474,10 @@ fn finds_a_branch_and_not_a_tag_of_its_name() -> Result<()> {
     let main = branches.iter().find(|branch| branch.name == "main");
     let revision = main.and_then(Branch::revision).context("no revision")?;
     repo.create_branch("topic", Some(&revision), &[])?;
-    assert_eq!(repo.commits(&repo.refs()?, 1, &[])?[0].subject, "one");
+    assert_eq!(
+        repo.history().commits(&repo.refs()?, 1, &[])?[0].subject,
+        "one"
+    );
     Ok(())
 }
 
@@ -2474,7 +2505,7 @@ fn lists_a_detached_head_first() -> Result<()> {
 fn lists_no_commits_before_the_first() -> Result<()> {
     let scratch = Scratch::new(&[])?;
     assert_eq!(
-        open_repo(scratch.path()).and_then(|repo| repo.commits(
+        open_repo(scratch.path()).and_then(|repo| repo.history().commits(
             &repo.refs()?,
             300,
             &main_branches()
@@ -2734,7 +2765,7 @@ fn pushes_fetches_and_pulls() -> Result<()> {
     repo.pull_command(None, None)
         .run_with_credentials(no_credentials)?;
     assert_eq!(
-        repo.commits(&repo.refs()?, 1, &[])?[0].subject,
+        repo.history().commits(&repo.refs()?, 1, &[])?[0].subject,
         "from elsewhere"
     );
     Ok(())
@@ -3012,7 +3043,7 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
         scratch.write("a", "one\n")?;
         scratch.commit_all("one")?;
         let repo = open_repo(scratch.path())?;
-        assert_eq!(repo.reflog("refs/stash")?, [], "no stash yet");
+        assert_eq!(repo.history().reflog("refs/stash")?, [], "no stash yet");
         scratch.write("a", "first\n")?;
         repo.stash().push(StashKind::Tracked, "first")?;
         scratch.write("a", "second\n")?;
@@ -3020,12 +3051,13 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
         repo.stash().push(StashKind::Tracked, "")?;
         let messages = |repo: &Repo| -> Result<Vec<String>> {
             Ok(repo
+                .history()
                 .reflog("refs/stash")?
                 .into_iter()
                 .map(|entry| entry.message)
                 .collect())
         };
-        let oldest = repo.reflog("refs/stash")?.remove(1).hash;
+        let oldest = repo.history().reflog("refs/stash")?.remove(1).hash;
         assert_eq!(repo.stash().index_of(&oldest)?, 1);
         assert!(repo.stash().index_of("gone").is_err());
         let listed = messages(&repo)?;
@@ -3163,7 +3195,10 @@ fn stashes_only_the_staged_or_only_the_unstaged_changes() -> Result<()> {
         let parent = git(scratch.path(), &["log", "-1", "--format=%s"])?;
         assert_eq!(parent, "one\n", "no commit is left behind");
         if setup.is_empty() {
-            let listed = open_repo(scratch.path())?.reflog("refs/stash")?.remove(0);
+            let listed = open_repo(scratch.path())?
+                .history()
+                .reflog("refs/stash")?
+                .remove(0);
             assert_eq!(listed.message, "On main: wip");
         }
     }
@@ -3306,7 +3341,7 @@ fn snapshots_every_change_without_touching_them() -> Result<()> {
         let repo = open_repo(scratch.path())?;
         repo.stash().push(StashKind::Snapshot, message)?;
         assert_eq!(state()?, before, "{changes}");
-        let entry = repo.reflog("refs/stash")?.remove(0).message;
+        let entry = repo.history().reflog("refs/stash")?.remove(0).message;
         assert!(entry.starts_with(listed), "{entry}");
 
         scratch.git(&["reset", "-q", "--hard"])?;
@@ -3620,14 +3655,14 @@ fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
     let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
     let repo = open_repo(clone.path())?;
     assert_eq!(repo.operation(), None);
-    let commits = repo.commits(&repo.refs()?, 3, &[])?;
+    let commits = repo.history().commits(&repo.refs()?, 3, &[])?;
     repo.take_undo_step(&undo::Step::SoftReset(commits[1].hash.clone()), false)?;
     assert_eq!(
         repo.working_tree().status(50)?,
         vec![file(b"M ", "a")],
         "soft keeps the change staged"
     );
-    let entry = &repo.reflog("HEAD")?[0];
+    let entry = &repo.history().reflog("HEAD")?[0];
     assert!(entry.message.starts_with("[lazygit undo]"), "{entry:?}");
     assert_eq!(entry.hash, commits[1].hash);
     clone.git(&["reset", "-q", "--hard"])?;
@@ -3643,7 +3678,8 @@ fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
     assert_eq!(repo.head()?, Head::Branch("main".into()));
     // Staging again what was staged records a reset to where `HEAD` is.
     assert!(
-        repo.reflog("HEAD")?
+        repo.history()
+            .reflog("HEAD")?
             .iter()
             .any(|entry| entry.message.starts_with("[lazygit redo]"))
     );
@@ -3834,6 +3870,7 @@ fn subjects(dir: &Path, rev: &str) -> Result<Vec<String>> {
         ..LogOptions::default()
     };
     Ok(repo
+        .history()
         .log(&repo.refs()?, options, 100, &[])?
         .into_iter()
         .map(|commit| commit.subject)

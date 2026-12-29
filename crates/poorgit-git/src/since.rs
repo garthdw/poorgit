@@ -7,7 +7,7 @@ use gix::bstr;
 
 use crate::paths::nul_separated;
 use crate::sync::MergedTree;
-use crate::{Commands, Credential, Repo};
+use crate::{Commands, Credential, RepoHistory};
 
 /// A commit of a pull request, to choose from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl Commands {
     }
 }
 
-impl Repo {
+impl RepoHistory<'_> {
     /// The commit to diff a pull request from, for its changes since its head was `since`.
     ///
     /// A pull request may have been rebased since, or have merged the branch it goes into, which is
@@ -65,7 +65,7 @@ impl Repo {
     /// so that what that brought or took away isn't in the diff. That needs git 2.40, and makes a
     /// commit that no ref keeps.
     pub fn diff_start(&self, base: &str, merge_base: &str, since: &str) -> Result<String> {
-        let commands = self.commands();
+        let commands = self.repo.commands();
         let start = (commands.merge_base(base, since))
             .with_context(|| format!("found no commit that {base} and {since} come from"))?;
         if start == merge_base {
@@ -82,15 +82,15 @@ impl Repo {
         };
         let message = "An earlier head of a pull request, on its merge base\n";
         let parent = ObjectId::from_hex(merge_base.as_bytes())?;
-        let commit = (self.gix).new_commit_as(author, author, message, tree, [parent])?;
+        let commit = (self.repo.gix).new_commit_as(author, author, message, tree, [parent])?;
         Ok(commit.id.to_string())
     }
 
     /// The tree of `merged` with each file that conflicts as it is in `since`, or without it if it
     /// isn't there.
     fn without_conflicts(&self, merged: &MergedTree, since: &str) -> Result<ObjectId> {
-        let since = self.find_commit(since)?.tree()?;
-        let mut tree = (self.gix).edit_tree(ObjectId::from_hex(merged.hash.as_bytes())?)?;
+        let since = self.repo.find_commit(since)?.tree()?;
+        let mut tree = (self.repo.gix).edit_tree(ObjectId::from_hex(merged.hash.as_bytes())?)?;
         for path in &merged.conflicts {
             let entry = since.lookup_entry(path.split_str("/"))?;
             match entry.filter(|entry| !entry.mode().is_tree()) {
@@ -157,7 +157,9 @@ mod tests {
             let repo = open_repo(self.0.path())?;
             let head = self.git(&["rev-parse", "HEAD"])?;
             let base = self.git(&["merge-base", "main", "HEAD"])?;
-            let since = repo.diff_start(&self.git(&["rev-parse", "main"])?, &base, since)?;
+            let since =
+                repo.history()
+                    .diff_start(&self.git(&["rev-parse", "main"])?, &base, since)?;
             let args = ["diff", "-U0", "--no-renames", &since, &head];
             let diff = git_program().reading(self.0.path(), args).stdout()?;
             let lines = diff.lines().filter(|line| {
@@ -176,7 +178,9 @@ mod tests {
         it.commit(&[("a", " two")])?;
         assert_eq!(it.changes_since(&first)?, ["-a 1 one", "+a 1 two"]);
         let base = it.git(&["rev-parse", "main"])?;
-        let start = open_repo(it.0.path())?.diff_start(&base, &base, &first)?;
+        let start = open_repo(it.0.path())?
+            .history()
+            .diff_start(&base, &base, &first)?;
         assert_eq!(start, first);
         Ok(())
     }
@@ -238,9 +242,9 @@ mod tests {
         it.git(&["switch", "-q", "main"])?;
         let base = it.commit(&[("b", " main")])?;
         let repo = open_repo(it.0.path())?;
-        let moved = repo.diff_start(&base, &base, &since)?;
+        let moved = repo.history().diff_start(&base, &base, &since)?;
         assert_ne!(moved, since);
-        assert_eq!(repo.diff_start(&base, &base, &since)?, moved);
+        assert_eq!(repo.history().diff_start(&base, &base, &since)?, moved);
         Ok(())
     }
 

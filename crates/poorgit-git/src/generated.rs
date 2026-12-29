@@ -6,7 +6,7 @@ use gix::attrs::StateRef;
 use gix::bstr::{BStr, ByteSlice as _};
 use gix::worktree::stack::state::attributes::Source;
 
-use crate::{CommitChanges, Repo};
+use crate::{CommitChanges, RepoHistory};
 
 /// Those that GitHub's linguist takes to be generated, and others it leaves out, such as `go.sum` and
 /// `yarn.lock`.
@@ -47,14 +47,15 @@ const LOCKFILES: [&str; 34] = [
     "yarn.lock",
 ];
 
-impl Repo {
+impl RepoHistory<'_> {
     /// `changes`, saying which of their files are generated, by the attributes in commit `hash`. It
     /// needn't be checked out, as a pull request's seldom is.
     pub fn mark_generated(&self, hash: &str, mut changes: CommitChanges) -> Result<CommitChanges> {
         let index = self
+            .repo
             .gix
-            .index_from_tree(&self.find_commit(hash)?.tree_id()?)?;
-        let mut stack = self.gix.attributes_only(&index, Source::IdMapping)?;
+            .index_from_tree(&self.repo.find_commit(hash)?.tree_id()?)?;
+        let mut stack = self.repo.gix.attributes_only(&index, Source::IdMapping)?;
         let mut outcome = stack.selected_attribute_matches(["linguist-generated"]);
         for file in &mut changes.files {
             stack
@@ -134,7 +135,7 @@ mod tests {
                 files: files.into(),
                 versions: BTreeMap::new(),
             };
-            let changes = repo.mark_generated(hash.trim(), changes)?;
+            let changes = repo.history().mark_generated(hash.trim(), changes)?;
             let generated = changes.files.iter().filter(|file| file.is_generated);
             Ok(generated.map(|file| file.path.to_string()).collect())
         };

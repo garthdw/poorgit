@@ -54,7 +54,7 @@ impl Repo {
             remote.branches.push(RemoteBranch {
                 name: branch.to_owned(),
                 hash: id.to_string(),
-                timestamp: self.commit_time(id)?,
+                timestamp: self.history().commit_time(id)?,
             });
         }
         for remote in &mut remotes {

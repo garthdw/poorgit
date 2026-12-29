@@ -80,7 +80,7 @@ impl Repo {
         paths: &[&BStr],
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
-        let changes = self.commit_files(hash, options.rename_threshold)?;
+        let changes = self.history().files(hash, options.rename_threshold)?;
         self.plain_diffs_of(&changes, hash, paths, options)
     }
     /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
@@ -92,7 +92,9 @@ impl Repo {
         paths: &[&BStr],
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
-        let changes = self.changes_between(base, hash, options.rename_threshold)?;
+        let changes = self
+            .history()
+            .changes_between(base, hash, options.rename_threshold)?;
         self.plain_diffs_of(&changes, hash, paths, options)
     }
     fn plain_diffs_of(

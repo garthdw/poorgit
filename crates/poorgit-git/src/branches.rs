@@ -385,8 +385,8 @@ impl Repo {
         let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
             let Some(graph) = &mut graph else {
                 return Ok((
-                    self.reachable([tip], &[upstream])?.len(),
-                    self.reachable([upstream], &[tip])?.len(),
+                    self.history().reachable([tip], &[upstream])?.len(),
+                    self.history().reachable([upstream], &[tip])?.len(),
                 ));
             };
             let counts = self
@@ -410,7 +410,7 @@ impl Repo {
                     Some(&tracked) => {
                         let (ahead, behind) = match id {
                             Some(id) => ahead_and_behind(id, tracked)?,
-                            None => (0, self.reachable([tracked], &[])?.len()),
+                            None => (0, self.history().reachable([tracked], &[])?.len()),
                         };
                         UpstreamStatus::Tracking { ahead, behind }
                     }
@@ -433,7 +433,7 @@ impl Repo {
                 name: short,
                 hash: id.map_or_else(String::new, |id| id.to_string()),
                 detached: false,
-                timestamp: id.map_or(Ok(0), |id| self.commit_time(id))?,
+                timestamp: id.map_or(Ok(0), |id| self.history().commit_time(id))?,
                 upstream: upstream
                     .transpose()?
                     .or_else(|| self.unstored_upstream(name.as_bstr())),
@@ -453,7 +453,7 @@ impl Repo {
                     hash: id.to_string(),
                     head: true,
                     detached: true,
-                    timestamp: self.commit_time(id)?,
+                    timestamp: self.history().commit_time(id)?,
                     upstream: None,
                 },
             );
@@ -478,7 +478,7 @@ impl Repo {
                 .and_then(|up| refs.get(&up).copied())])
             .flatten()
             .collect();
-        Ok(self.reachable([tip], &targets)?.is_empty())
+        Ok(self.history().reachable([tip], &targets)?.is_empty())
     }
 
     /// Whether `HEAD` can fast-forward to `branch`, a local or remote branch by short name, being
@@ -486,7 +486,7 @@ impl Repo {
     pub fn can_fast_forward_to(&self, branch: &str) -> Result<bool> {
         let (_, tip) = self.find_branch(branch)?;
         match self.head_id()? {
-            Some(head) => Ok(self.reachable([head], &[tip])?.is_empty()),
+            Some(head) => Ok(self.history().reachable([head], &[tip])?.is_empty()),
             None => Ok(true),
         }
     }
@@ -581,8 +581,8 @@ impl Repo {
             return Ok(None);
         };
         Ok(Some(MainComparison {
-            ahead: self.reachable([tip], &[main_tip])?.len(),
-            behind: self.reachable([main_tip], &[tip])?.len(),
+            ahead: self.history().reachable([tip], &[main_tip])?.len(),
+            behind: self.history().reachable([main_tip], &[tip])?.len(),
             main,
             merge_base: merge_base.to_string(),
             tip: tip.to_string(),
@@ -748,7 +748,7 @@ mod tests {
                 "{init_args:?}"
             );
             assert_eq!(
-                repo.ref_commits(
+                repo.history().commits_of(
                     &refs,
                     "refs/heads/main",
                     None,

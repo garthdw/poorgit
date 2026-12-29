@@ -323,7 +323,7 @@ mod tests {
         git(path, &["commit", "-q", "-m", "two"])?;
         git(path, &["reset", "-q", mode, "HEAD~"])?;
         run(path, change)?;
-        let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+        let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
         let undone = repo.take_undo_step(&step, false);
         let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
         let status = git(path, &["status", "--porcelain"])?;
@@ -414,7 +414,7 @@ mod tests {
         let script = "git commit -q --allow-empty -m two
             git rebase -q --force-rebase --keep-empty --exec false HEAD~1 || true";
         run(dir.path(), script)?;
-        let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+        let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
         assert!(repo.take_undo_step(&step, false).is_err());
         assert!(repo.operation().is_some());
         Ok(())
@@ -531,10 +531,10 @@ mod tests {
             run(path, &script)?;
             let after = git(path, &["rev-parse", "HEAD"])?;
             let repo = open_repo(path)?;
-            let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+            let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
             repo.take_undo_step(&step, false)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, before, "{pull}");
-            let step = redo(&repo.reflog("HEAD")?).context("nothing to redo")?;
+            let step = redo(&repo.history().reflog("HEAD")?).context("nothing to redo")?;
             repo.take_undo_step(&step, true)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, after, "{pull}");
         }
@@ -559,7 +559,7 @@ mod tests {
             )?;
             let before = git(path, &["rev-parse", "HEAD"])?;
             run(path, bring)?;
-            let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+            let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
             assert_eq!(step, Step::HardReset(before.trim().into()), "{bring}");
         }
         Ok(())

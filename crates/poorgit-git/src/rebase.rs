@@ -301,7 +301,7 @@ impl Repo {
         // `--autostash` has git rebase over a merge or the like, and forget it.
         self.check_nothing_under_way()?;
         if let Some(marked) = &rebase.marked_base {
-            if self.is_in_head(marked)? != Some(true) {
+            if self.history().is_in_head(marked)? != Some(true) {
                 bail!(
                     "{} is marked as the base commit, and isn't in the checked-out branch",
                     crate::short_hash(marked)
@@ -778,9 +778,11 @@ impl Repo {
             .take_while(|word| *word != "#")
         {
             // git labels the commits it rebases, and names the others by their hash.
-            let mut merged = self.is_in_head(&format!("refs/rewritten/{label}"))?;
+            let mut merged = self
+                .history()
+                .is_in_head(&format!("refs/rewritten/{label}"))?;
             if merged.is_none() {
-                merged = self.is_in_head(label)?;
+                merged = self.history().is_in_head(label)?;
             }
             if merged == Some(false) {
                 let commit = self.todo_commit(&merge, CommitStatus::Rebasing)?;

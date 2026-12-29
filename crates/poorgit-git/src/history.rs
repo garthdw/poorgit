@@ -206,7 +206,20 @@ impl Statuses {
     }
 }
 
+/// The commits, what each changes, and the reflog.
+#[derive(Clone, Copy)]
+pub struct RepoHistory<'repo> {
+    pub(crate) repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The commits and the reflog.
+    pub fn history(&self) -> RepoHistory<'_> {
+        RepoHistory { repo: self }
+    }
+}
+
+impl RepoHistory<'_> {
     /// Up to `limit` commits of `HEAD`, newest first as `git log` lists them, each with its
     /// status against the checked-out branch's upstream and the first of `main_branches` that
     /// exists, as lazygit's `GetCommits`.
@@ -229,7 +242,7 @@ impl Repo {
         limit: usize,
         main_branches: &[String],
     ) -> Result<Vec<Commit>> {
-        let upstream = self.head_branch_upstream(&refs.head, &refs.map);
+        let upstream = self.repo.head_branch_upstream(&refs.head, &refs.map);
         let head = refs.map.get(b"HEAD".as_bstr()).copied();
         if options.whole_graph {
             return self.whole_graph(&refs.map, head, upstream, options, limit, main_branches);
@@ -238,7 +251,8 @@ impl Repo {
             None => (head, upstream),
             Some(from) => (
                 Some(refs.branch_or_commit(from)?),
-                self.head_branch_upstream(&Head::Branch(from.to_owned()), &refs.map),
+                self.repo
+                    .head_branch_upstream(&Head::Branch(from.to_owned()), &refs.map),
             ),
         };
         let Some(tip) = tip else {
@@ -275,7 +289,7 @@ impl Repo {
     /// `hidden`, another, as `commits` has `HEAD`'s, for lazygit's sub-commits view: against a local
     /// branch's upstream, and a remote branch or tag counting them all pushed, as it has none.
     /// The whole graph that `options` may ask for doesn't apply to it.
-    pub fn ref_commits(
+    pub fn commits_of(
         &self,
         refs: &Refs,
         reference: &str,
@@ -292,6 +306,7 @@ impl Repo {
             return Ok(Vec::new());
         };
         let upstream = self
+            .repo
             .upstream(reference.as_bytes().as_bstr())
             .and_then(|upstream| refs.map.get(&upstream).copied());
         let hidden = hidden
@@ -330,7 +345,7 @@ impl Repo {
             .then(|| self.reachable([head], &mains))
             .transpose()?;
         let listed = match (options.order, options.filter) {
-            (None, None) => (self.gix.rev_walk([head]))
+            (None, None) => (self.repo.gix.rev_walk([head]))
                 .with_hidden(hidden.copied())
                 .sorting(gix::revision::walk::Sorting::ByCommitTime(
                     gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
@@ -429,7 +444,9 @@ impl Repo {
             .chain(args.iter().map(String::as_str))
             .chain(["--"])
             .collect();
-        let log = self.git_on_paths(self.reading(&options), &[path])?;
+        let log = self
+            .repo
+            .git_on_paths(self.repo.reading(&options), &[path])?;
         let mut listed: Vec<Listing> = Vec::new();
         let mut fields = nul_separated(&log);
         while let Some(field) = fields.next() {
@@ -458,7 +475,8 @@ impl Repo {
         let limit = (limit != usize::MAX).then(|| format!("--max-count={limit}"));
         let command = ["rev-list".to_owned()].into_iter().chain(limit);
         let args: Vec<String> = command.chain(args.iter().cloned()).collect();
-        self.reading([args.as_slice(), &["--".to_owned()]].concat())
+        self.repo
+            .reading([args.as_slice(), &["--".to_owned()]].concat())
             .stdout()?
             .lines()
             .map(|hash| Ok(ObjectId::from_hex(hash)?))
@@ -466,7 +484,8 @@ impl Repo {
     }
 
     fn main_branch_tips(&self, refs: &RefMap, main_branches: &[String]) -> Vec<ObjectId> {
-        self.main_branch_refs(refs, main_branches)
+        self.repo
+            .main_branch_refs(refs, main_branches)
             .into_iter()
             .map(|(_, tip)| tip)
             .collect()
@@ -504,8 +523,9 @@ impl Repo {
         for names in tags.values_mut() {
             names.sort();
         }
-        let mut decoded = (self.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
-        let replacements: Vec<_> = self.gix.objects.store_ref().replacements().collect();
+        let mut decoded =
+            (self.repo.decoded_commits.lock()).unwrap_or_else(PoisonError::into_inner);
+        let replacements: Vec<_> = self.repo.gix.objects.store_ref().replacements().collect();
         if decoded.replacements != replacements {
             *decoded = DecodedCommits {
                 contents: HashMap::new(),
@@ -517,7 +537,7 @@ impl Repo {
             let content = match decoded.contents.entry(id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
-                    entry.insert(CommitContent::decode(&self.gix.find_commit(id)?)?)
+                    entry.insert(CommitContent::decode(&self.repo.gix.find_commit(id)?)?)
                 }
             };
             let CommitContent {
@@ -547,8 +567,8 @@ impl Repo {
     /// The files commit `hash` changes from its first parent, or from nothing for a root
     /// commit, as `git diff --name-status --find-renames` lists them: each with its status
     /// first in `short_status`, sorted by path.
-    pub fn commit_files(&self, hash: &str, rename_threshold: u32) -> Result<CommitChanges> {
-        let commit = self.find_commit(hash)?;
+    pub fn files(&self, hash: &str, rename_threshold: u32) -> Result<CommitChanges> {
+        let commit = self.repo.find_commit(hash)?;
         let parent = commit.parent_ids().next().map(|id| id.detach());
         self.changes(parent, &commit, rename_threshold)
     }
@@ -564,7 +584,7 @@ impl Repo {
         let base = base
             .map(|base| ObjectId::from_hex(base.as_bytes()))
             .transpose()?;
-        self.changes(base, &self.find_commit(hash)?, rename_threshold)
+        self.changes(base, &self.repo.find_commit(hash)?, rename_threshold)
     }
 
     /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
@@ -578,8 +598,8 @@ impl Repo {
         use gix::object::tree::EntryKind;
         use gix::object::tree::diff::ChangeDetached;
         let old_tree = match base {
-            Some(base) => self.gix.find_commit(base)?.tree()?,
-            None => self.gix.empty_tree(),
+            Some(base) => self.repo.gix.find_commit(base)?.tree()?,
+            None => self.repo.gix.empty_tree(),
         };
         let mut options = gix::diff::Options::default();
         options
@@ -596,6 +616,7 @@ impl Repo {
         let mut files = Vec::new();
         let mut versions = BTreeMap::new();
         for change in self
+            .repo
             .gix
             .diff_tree_to_tree(&old_tree, &commit.tree()?, options)?
         {
@@ -671,12 +692,12 @@ impl Repo {
 
     /// How many lines commit `hash` changes in each file `commit_files` lists, by path, or `None`
     /// for a binary file.
-    pub fn commit_line_counts(
+    pub fn line_counts(
         &self,
         hash: &str,
         rename_threshold: u32,
     ) -> Result<BTreeMap<BString, Option<LineCounts>>> {
-        self.line_counts(
+        self.count_lines(
             &["--root", "--diff-merges=first-parent", hash],
             &[],
             rename_threshold,
@@ -697,12 +718,12 @@ impl Repo {
         if ignore_whitespace {
             args.insert(0, "--ignore-all-space");
         }
-        self.line_counts(&args, paths, rename_threshold)
+        self.count_lines(&args, paths, rename_threshold)
     }
 
     /// How many lines `git diff-tree` with `options` and revisions changes in each file, by path,
     /// or `None` for a binary file.
-    fn line_counts(
+    fn count_lines(
         &self,
         options: &[&str],
         paths: &[&BStr],
@@ -720,9 +741,9 @@ impl Repo {
         args.extend_from_slice(options);
         args.push("--");
         let diff = if paths.is_empty() {
-            self.reading(&args).stdout()?
+            self.repo.reading(&args).stdout()?
         } else {
-            self.git_on_paths(self.reading(&args), paths)?
+            self.repo.git_on_paths(self.repo.reading(&args), paths)?
         };
         let mut counts = BTreeMap::new();
         let mut fields = nul_separated(&diff);
@@ -746,16 +767,16 @@ impl Repo {
     }
 
     pub(crate) fn commit_time(&self, id: ObjectId) -> Result<i64> {
-        Ok(self.gix.find_commit(id)?.time()?.seconds)
+        Ok(self.repo.gix.find_commit(id)?.time()?.seconds)
     }
 
     /// The entries of `reference`'s reflog, newest first, or none if it has none. gix can't
     /// read a reftable's reflogs, so there git lists them.
     pub fn reflog(&self, reference: &str) -> Result<Vec<ReflogEntry>> {
-        if self.uses_reftable() {
+        if self.repo.uses_reftable() {
             return self.cli_reflog(reference);
         }
-        let Some(found) = self.gix.try_find_reference(reference)? else {
+        let Some(found) = self.repo.gix.try_find_reference(reference)? else {
             return Ok(Vec::new());
         };
         let mut platform = found.log_iter();
@@ -778,6 +799,7 @@ impl Repo {
 
     fn cli_reflog(&self, reference: &str) -> Result<Vec<ReflogEntry>> {
         let output = self
+            .repo
             .reading([
                 "log",
                 "-g",
@@ -815,7 +837,8 @@ impl Repo {
         tips: impl IntoIterator<Item = ObjectId>,
         hidden: &[ObjectId],
     ) -> Result<HashSet<ObjectId>> {
-        self.gix
+        self.repo
+            .gix
             .rev_walk(tips)
             .with_hidden(hidden.iter().copied())
             .all()?
@@ -824,21 +847,22 @@ impl Repo {
     }
 
     /// The first paragraph of commit `hash`'s message, on one line.
-    pub fn commit_subject(&self, hash: &str) -> Result<String> {
-        let commit = self.find_commit(hash)?;
+    pub fn subject(&self, hash: &str) -> Result<String> {
+        let commit = self.repo.find_commit(hash)?;
         Ok(commit.message()?.summary().to_str_lossy().into_owned())
     }
 
     /// The author of commit `hash`, as `Name <email>`.
-    pub fn commit_author(&self, hash: &str) -> Result<String> {
-        let commit = self.find_commit(hash)?;
+    pub fn author(&self, hash: &str) -> Result<String> {
+        let commit = self.repo.find_commit(hash)?;
         let author = commit.author()?;
         Ok(format!("{} <{}>", author.name, author.email))
     }
 
     /// Commit `hash`'s whole message, with its line breaks as `\n`.
-    pub fn commit_message(&self, hash: &str) -> Result<String> {
+    pub fn message(&self, hash: &str) -> Result<String> {
         Ok(self
+            .repo
             .find_commit(hash)?
             .message_raw()?
             .to_str_lossy()
@@ -848,20 +872,22 @@ impl Repo {
 
     /// Whether `HEAD` has `revision` among its ancestors, or `None` if there is no such revision.
     pub fn is_in_head(&self, revision: &str) -> Result<Option<bool>> {
-        if self.uses_reftable() {
+        if self.repo.uses_reftable() {
             return self.cli_is_in_head(revision);
         }
         let commit = format!("{revision}^{{commit}}");
-        let (Ok(commit), Some(head)) =
-            (self.gix.rev_parse_single(commit.as_str()), self.head_id()?)
-        else {
+        let (Ok(commit), Some(head)) = (
+            self.repo.gix.rev_parse_single(commit.as_str()),
+            self.repo.head_id()?,
+        ) else {
             return Ok(None);
         };
-        Ok(Some(self.gix.is_ancestor(commit, head)?))
+        Ok(Some(self.repo.gix.is_ancestor(commit, head)?))
     }
 
     fn cli_is_in_head(&self, revision: &str) -> Result<Option<bool>> {
         let output = self
+            .repo
             .reading(["merge-base", "--is-ancestor", revision, "HEAD"])
             .output()?;
         Ok(match output.status.code() {
@@ -872,13 +898,13 @@ impl Repo {
     }
 
     pub(crate) fn first_parent(&self, hash: &str) -> Result<Option<String>> {
-        let parent = self.find_commit(hash)?.parent_ids().next();
+        let parent = self.repo.find_commit(hash)?.parent_ids().next();
         Ok(parent.map(|parent| parent.to_string()))
     }
 
     /// The file at `path` as commit `hash` has it.
     pub fn content_at(&self, hash: &str, path: &BStr) -> Result<Vec<u8>> {
-        let entry = (self.find_commit(hash)?.tree()?).lookup_entry(path.split_str("/"))?;
+        let entry = (self.repo.find_commit(hash)?.tree()?).lookup_entry(path.split_str("/"))?;
         let entry = entry.with_context(|| format!("{path} isn't in {}", short_hash(hash)))?;
         Ok(entry.object()?.detach().data)
     }
@@ -908,7 +934,8 @@ mod tests {
         let refs = repo.refs()?;
         let subjects = |reference: &str| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(
+                .history()
+                .commits_of(
                     &refs,
                     reference,
                     None,
@@ -929,7 +956,8 @@ mod tests {
 
         let unmerged = |reference, hidden| -> Result<Vec<String>> {
             Ok(repo
-                .ref_commits(
+                .history()
+                .commits_of(
                     &refs,
                     reference,
                     Some(hidden),
@@ -952,7 +980,7 @@ mod tests {
         let dir = crate::test_support::repo_with_commits(2)?;
         let mut repo = open_repo(dir.path())?;
         let subjects = |repo: &Repo| -> Result<Vec<String>> {
-            let commits = repo.commits(&repo.refs()?, 300, &[])?;
+            let commits = repo.history().commits(&repo.refs()?, 300, &[])?;
             Ok(commits.into_iter().map(|commit| commit.subject).collect())
         };
         assert_eq!(subjects(&repo)?, ["2", "1"]);
@@ -973,7 +1001,7 @@ mod tests {
         let path = dir.path();
         let mut repo = open_repo(path)?;
         let mains = ["trunk".to_owned()];
-        let mut before = repo.commits(&repo.refs()?, 300, &mains)?;
+        let mut before = repo.history().commits(&repo.refs()?, 300, &mains)?;
         for args in [
             &["tag", "v1", "HEAD~1"][..],
             &["branch", "trunk", "HEAD~3"],
@@ -987,11 +1015,11 @@ mod tests {
         ] {
             crate::test_support::git(path, args)?;
             repo.reopen()?;
-            let commits = repo.commits(&repo.refs()?, 300, &mains)?;
+            let commits = repo.history().commits(&repo.refs()?, 300, &mains)?;
             let fresh = open_repo(path)?;
             assert_eq!(
                 commits,
-                fresh.commits(&fresh.refs()?, 300, &mains)?,
+                fresh.history().commits(&fresh.refs()?, 300, &mains)?,
                 "{args:?}"
             );
             // `base` alone is neither the upstream nor a main branch.

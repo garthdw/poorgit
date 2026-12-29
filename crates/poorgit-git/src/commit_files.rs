@@ -117,7 +117,7 @@ impl Repo {
         if head != hash && !self.rebase_reached(hash) {
             bail!("the rebase isn't at {}", crate::short_hash(hash));
         }
-        let parent = self.first_parent(&head)?;
+        let parent = self.history().first_parent(&head)?;
         let mut entries = String::new();
         for path in paths {
             let path = path
@@ -252,7 +252,10 @@ mod tests {
     fn tells_whether_a_rewritten_commit_has_the_same_changes() -> Result<()> {
         let changed = Changed::new()?;
         let versions = || -> Result<_> {
-            let commit = changed.repo.commit_files(&changed.repo.head_hash()?, 50)?;
+            let commit = changed
+                .repo
+                .history()
+                .files(&changed.repo.head_hash()?, 50)?;
             Ok(commit.versions)
         };
         let before = versions()?;
