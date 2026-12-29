@@ -393,7 +393,7 @@ impl Repo {
                 lost_paths.insert(self.full_path(submodule)?);
             }
         }
-        let mut losses = self.losses(&lost_paths)?;
+        let mut losses = self.discard().losses(&lost_paths)?;
         // Those that end so are repositories.
         let files = lost.iter().filter(|path| !path.ends_with(b"/"));
         let files = files.map(|path| path.to_str_lossy());

@@ -61,7 +61,8 @@ fn takes_paths_literally() -> Result<()> {
     assert_eq!(statuses()?, [" M [id].ts", "M  i.ts"]);
     let mut files = repo.working_tree().status(RENAME_THRESHOLD)?;
     files.retain(|file| file.path == chosen);
-    repo.carry_out(&repo.plan_discard(Discards::Unstaged, &files, &[])?)?;
+    repo.discard()
+        .carry_out(&repo.discard().plan(Discards::Unstaged, &files, &[])?)?;
     assert_eq!(statuses()?, ["M  i.ts"]);
     Ok(())
 }

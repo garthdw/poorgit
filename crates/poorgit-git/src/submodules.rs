@@ -121,7 +121,7 @@ impl Repo {
             losses.push(DiscardLoss::History(self.shown_path(&path)));
         }
         if path.exists() {
-            self.find_losses(&path, &mut losses)?;
+            self.discard().find_losses(&path, &mut losses)?;
         }
         Ok(losses)
     }
@@ -181,7 +181,8 @@ impl Repo {
         let mut losses = Vec::new();
         for submodule in self.submodules()? {
             if submodule.checked_out {
-                self.find_worktree_losses(&submodule.path, &mut losses)?;
+                self.discard()
+                    .find_worktree_losses(&submodule.path, &mut losses)?;
             }
         }
         Ok(losses)

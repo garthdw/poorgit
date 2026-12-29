@@ -48,7 +48,7 @@ pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, RepoConflicts, Resolution, find_conflicts,
     has_conflict_markers,
 };
-pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
+pub use discard::{DiscardLoss, DiscardPlan, Discards, RepoDiscard, loses_more};
 pub use fixup_base::FixupBase;
 pub use git_program::GitProgram;
 pub use history::{

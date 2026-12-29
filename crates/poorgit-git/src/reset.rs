@@ -111,7 +111,7 @@ impl Repo {
                 let mut unstaged = tracked;
                 // All there is of a file that is only intended to be added is unstaged.
                 unstaged.retain(|file| file.has_unstaged_changes() && file.short_status != *b" A");
-                discards = self.plan_discard(Discards::Unstaged, &unstaged, &[])?;
+                discards = self.discard().plan(Discards::Unstaged, &unstaged, &[])?;
                 losses.extend(loss(DiscardLoss::Uncommitted, paths(&unstaged)));
             }
             Reset::Untracked => {
@@ -150,7 +150,7 @@ impl Repo {
     /// Does what `plan` says.
     pub fn carry_out_reset(&self, plan: &ResetPlan) -> Result<()> {
         // Before a reset, which can put a file where an untracked one was.
-        self.carry_out(&plan.discards)?;
+        self.discard().carry_out(&plan.discards)?;
         match &plan.reset {
             Reset::To { to, mode, .. } => self.reset(to, *mode, None),
             Reset::Everything => {
@@ -188,7 +188,8 @@ impl Repo {
 
     /// Plans deleting `untracked`, and the directories that leaves empty.
     fn plan_deletion(&self, untracked: &[File]) -> Result<DiscardPlan> {
-        self.plan_discard(Discards::Unstaged, untracked, &[".".into()])
+        self.discard()
+            .plan(Discards::Unstaged, untracked, &[".".into()])
     }
 
     /// As `git stash --staged` does, but keeping no stash entry. git changes no file unless the

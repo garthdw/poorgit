@@ -477,8 +477,8 @@ impl<'run> Runner<'run> {
             RebaseOp::DiscardAndAbort { operation, files } => {
                 let losses = repo.step_losses(*operation, OperationStep::Abort)?;
                 Plan::new(losses, move || {
-                    let plan = repo.plan_discard(Discards::Unstaged, files, &[])?;
-                    repo.carry_out(&plan)?;
+                    let plan = repo.discard().plan(Discards::Unstaged, files, &[])?;
+                    repo.discard().carry_out(&plan)?;
                     let abort = repo.operation_command(*operation, OperationStep::Abort);
                     run_through(repo, abort)
                 })

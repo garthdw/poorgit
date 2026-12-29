@@ -423,12 +423,12 @@ pub fn discard(
             files,
             directories,
         } => {
-            let plan = repo.plan_discard(*discards, files, directories)?;
+            let plan = repo.discard().plan(*discards, files, directories)?;
             if asks(plan.losses()) {
                 return Err(LossFailure::Losing(plan.losses().to_vec()));
             }
             started();
-            repo.carry_out(&plan)?;
+            repo.discard().carry_out(&plan)?;
         }
         DiscardOp::Lines { files, ask } => {
             let LinesDiscard { patch, new } = plan_discarding_lines(repo, git, files)?;
@@ -451,7 +451,7 @@ pub fn discard(
                 }
             }
             started();
-            repo.discard_patch(&patch, &new)?;
+            repo.discard().patch(&patch, &new)?;
         }
         DiscardOp::Submodule(path) => {
             started();

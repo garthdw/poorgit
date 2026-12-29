@@ -124,12 +124,16 @@ impl Repo {
     pub fn worktree_losses(&self, path: &Path) -> Result<Vec<DiscardLoss>> {
         let mut losses = Vec::new();
         if exists(path) {
-            self.find_losses(path, &mut losses)?;
+            self.discard().find_losses(path, &mut losses)?;
             return Ok(losses);
         }
         for worktree in self.gix.worktrees()? {
             if worktree.base()? == path {
-                self.find_prunable_losses(worktree.git_dir(), &self.shown_path(path), &mut losses)?;
+                self.discard().find_prunable_losses(
+                    worktree.git_dir(),
+                    &self.shown_path(path),
+                    &mut losses,
+                )?;
             }
         }
         Ok(losses)

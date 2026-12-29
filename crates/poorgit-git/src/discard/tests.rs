@@ -130,8 +130,8 @@ fn repo_stored_in(ref_format: &str, script: &str) -> Result<(tempfile::TempDir, 
 
 fn discard(repo: &Repo, discards: Discards, files: &[File], directories: &[&str]) -> Result<()> {
     let directories: Vec<BString> = directories.iter().map(|path| (*path).into()).collect();
-    let plan = repo.plan_discard(discards, files, &directories)?;
-    repo.carry_out(&plan)
+    let plan = repo.discard().plan(discards, files, &directories)?;
+    repo.discard().carry_out(&plan)
 }
 
 /// Why discarding `files` is refused, having checked that it leaves everything as it was.
@@ -846,7 +846,9 @@ fn restores_files_renamed_to_another_spelling() -> Result<()> {
 
 /// What discarding everything would lose.
 fn losses(repo: &Repo) -> Result<Vec<DiscardLoss>> {
-    let plan = repo.plan_discard(Discards::All, &repo.working_tree().status(50)?, &[])?;
+    let plan = repo
+        .discard()
+        .plan(Discards::All, &repo.working_tree().status(50)?, &[])?;
     Ok(plan.losses)
 }
 

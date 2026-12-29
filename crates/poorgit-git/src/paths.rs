@@ -117,7 +117,7 @@ impl Repo {
             }
             let name = composed(path);
             if name != path
-                && self.is_checked_out(path, entry)?
+                && self.discard().is_checked_out(path, entry)?
                 && self.full_path(name.as_bstr())? == self.full_path(path)?
             {
                 names.insert(name);

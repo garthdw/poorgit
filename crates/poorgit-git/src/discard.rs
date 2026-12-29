@@ -95,10 +95,23 @@ impl DiscardPlan {
     }
 }
 
+/// Discarding changes in the working tree.
+#[derive(Clone, Copy)]
+pub struct RepoDiscard<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Discarding changes in the working tree.
+    pub fn discard(&self) -> RepoDiscard<'_> {
+        RepoDiscard { repo: self }
+    }
+}
+
+impl RepoDiscard<'_> {
     /// How to discard the changes of `files`, and the directories among `directories` that leaves
     /// empty. Fails where that can't be done without deleting anything else.
-    pub fn plan_discard(
+    pub fn plan(
         &self,
         discards: Discards,
         files: &[File],
@@ -107,7 +120,8 @@ impl Repo {
         self.check_accents(files)?;
         let mut plan = DiscardPlan::default();
         for directory in directories {
-            plan.directories.push(self.full_path(directory.as_bstr())?);
+            plan.directories
+                .push(self.repo.full_path(directory.as_bstr())?);
         }
         let vacated = match discards {
             Discards::All => self.plan_all(files, &mut plan)?,
@@ -119,8 +133,8 @@ impl Repo {
 
         // The list of files may be out of date, with a link where there was a directory.
         plan.delete
-            .retain(|path| exists(path) && self.file_above(path).is_none());
-        let index = self.gix.index_or_empty()?;
+            .retain(|path| exists(path) && self.repo.file_above(path).is_none());
+        let index = self.repo.gix.index_or_empty()?;
         plan.losses = self.losses(&plan.delete)?;
         let is_unstaged = |path: &BString| plan.reset.contains(path) || plan.unstage.contains(path);
         for path in &plan.reset {
@@ -128,7 +142,7 @@ impl Repo {
                 bail!("discarding {path} would unstage {unstaged} too");
             }
         }
-        let in_head = self.modes_in_head(&plan.reset)?;
+        let in_head = self.repo.modes_in_head(&plan.reset)?;
         let deleted = |path: &Path| plan.delete.contains(path);
         for path in &plan.restore {
             let is_repository = if plan.reset.contains(path) {
@@ -141,8 +155,8 @@ impl Repo {
             let Some(is_repository) = is_repository else {
                 bail!("there is no {path} to go back to");
             };
-            let full = self.full_path(path.as_bstr())?;
-            if let Some(in_the_way) = self.occupant(&full, &deleted)?
+            let full = self.repo.full_path(path.as_bstr())?;
+            if let Some(in_the_way) = self.repo.occupant(&full, &deleted)?
                 && in_the_way != full
                 // git leaves a repository's directory alone.
                 && !(is_repository && in_the_way.starts_with(&full))
@@ -154,19 +168,19 @@ impl Repo {
             }
         }
         for path in vacated {
-            let full = self.full_path(path.as_bstr())?;
-            if in_head.contains_key(&path) && self.occupant(&full, &deleted)?.is_none() {
+            let full = self.repo.full_path(path.as_bstr())?;
+            if in_head.contains_key(&path) && self.repo.occupant(&full, &deleted)?.is_none() {
                 plan.restore.push(path);
             }
         }
         let skipped = self.skip_worktree(&plan.restore)?;
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         for path in &plan.restore {
             let assumed_unchanged = index
                 .entry_by_path_and_stage(path.as_bstr(), Stage::Unconflicted)
                 .is_some_and(|entry| entry.flags.contains(Flags::ASSUME_VALID));
             if (assumed_unchanged || skipped.contains(path))
-                && exists(&self.full_path(path.as_bstr())?)
+                && exists(&self.repo.full_path(path.as_bstr())?)
             {
                 bail!(
                     "{path} is assume-unchanged or skip-worktree, or would be once reset, so \
@@ -181,7 +195,7 @@ impl Repo {
     /// Those of `paths` that are skip-worktree once reset: git keeps that of a path in the index,
     /// and gives it to any other outside the sparse checkout.
     fn skip_worktree(&self, paths: &[BString]) -> Result<BTreeSet<BString>> {
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let mut skipped = BTreeSet::new();
         let mut absent = Vec::new();
         for path in paths {
@@ -193,10 +207,15 @@ impl Repo {
                 None => absent.push(path.to_str()?),
             }
         }
-        let is_sparse = self.gix.config_snapshot().boolean("core.sparseCheckout") == Some(true);
+        let is_sparse = self
+            .repo
+            .gix
+            .config_snapshot()
+            .boolean("core.sparseCheckout")
+            == Some(true);
         if is_sparse && !absent.is_empty() {
             let check = ["sparse-checkout", "check-rules", "-z"];
-            let included = self.reading(check).stdout_given(&absent.join("\0"))?;
+            let included = self.repo.reading(check).stdout_given(&absent.join("\0"))?;
             let included: Vec<&[u8]> = nul_separated(&included).collect();
             absent.retain(|path| !included.contains(&path.as_bytes()));
             skipped.extend(absent.into_iter().map(BString::from));
@@ -206,7 +225,7 @@ impl Repo {
 
     /// Whether a file, or for a submodule a directory, is at the `path` of `entry`.
     pub(crate) fn is_checked_out(&self, path: &BStr, entry: &gix::index::Entry) -> Result<bool> {
-        let full = self.full_path(path)?;
+        let full = self.repo.full_path(path)?;
         let is_repository = entry.mode == gix::index::entry::Mode::COMMIT;
         Ok(exists(&full) && is_directory(&full) == is_repository)
     }
@@ -225,7 +244,7 @@ impl Repo {
         if chosen.is_empty() {
             return Ok(());
         }
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         for entry in index.entries() {
             let tracked = entry.path(&index);
             if tracked.is_ascii() {
@@ -238,7 +257,7 @@ impl Repo {
                     continue;
                 };
                 if self.is_checked_out(tracked, entry)?
-                    && self.full_path(above)? == self.full_path(path)?
+                    && self.repo.full_path(above)? == self.repo.full_path(path)?
                 {
                     bail!("{path} has a tracked file, with its accents encoded differently");
                 }
@@ -261,7 +280,7 @@ impl Repo {
             .collect();
         // Which side of a conflict has a file doesn't tell whether `HEAD` does, where what
         // conflicted was already staged.
-        let in_head = self.modes_in_head(&in_question)?;
+        let in_head = self.repo.modes_in_head(&in_question)?;
         for file in files {
             let path = &file.path;
             let status = &file.short_status;
@@ -275,7 +294,7 @@ impl Repo {
                 plan.reset.push(previous.clone());
                 vacated.push(previous.clone());
             }
-            let full = self.full_path(path.as_bstr())?;
+            let full = self.repo.full_path(path.as_bstr())?;
             match status {
                 b"D " => vacated.push(path.clone()),
                 // What is at the path of a file deleted since it was staged isn't it.
@@ -299,12 +318,12 @@ impl Repo {
             }
             match &file.short_status {
                 b"??" => {
-                    plan.delete.insert(self.full_path(path.as_bstr())?);
+                    plan.delete.insert(self.repo.full_path(path.as_bstr())?);
                 }
                 // Only intended to be added, none of it is staged.
                 [_, b'A'] => {
                     plan.unstage.push(path.clone());
-                    plan.delete.insert(self.full_path(path.as_bstr())?);
+                    plan.delete.insert(self.repo.full_path(path.as_bstr())?);
                 }
                 [_, b' '] => {}
                 _ => plan.restore.push(path.clone()),
@@ -316,8 +335,9 @@ impl Repo {
     /// Discards what `plan` says.
     pub fn carry_out(&self, plan: &DiscardPlan) -> Result<()> {
         // Before what `reset` puts back, which may be a directory in place of one of them.
-        self.working_tree().remove_from_index(&plan.unstage)?;
-        self.git_on_paths(self.writing(["reset", "--"]), &plan.reset)?;
+        self.repo.working_tree().remove_from_index(&plan.unstage)?;
+        self.repo
+            .git_on_paths(self.repo.writing(["reset", "--"]), &plan.reset)?;
         for path in &plan.delete {
             let removed = if is_directory(path) {
                 std::fs::remove_dir_all(path)
@@ -331,14 +351,15 @@ impl Repo {
                 remove_empty_parents(path, directory)?;
             }
         }
-        self.git_on_paths(self.writing(["checkout", "--"]), &plan.restore)?;
+        self.repo
+            .git_on_paths(self.repo.writing(["checkout", "--"]), &plan.restore)?;
         Ok(())
     }
 
     /// Takes the changes that `patch` makes out of the working tree, all of them or, where a file
     /// no longer has them, none. `new` are files it takes out whole, of which the index has only
     /// that they are to be added.
-    pub fn discard_patch(&self, patch: &str, new: &[BString]) -> Result<()> {
+    pub fn patch(&self, patch: &str, new: &[BString]) -> Result<()> {
         // Whatever git's config says, what is put back is what there was.
         let args = [
             "apply",
@@ -347,20 +368,20 @@ impl Repo {
             "--no-ignore-whitespace",
             "-",
         ];
-        self.writing(args).stdout_given(patch)?;
-        self.working_tree().remove_from_index(new)
+        self.repo.writing(args).stdout_given(patch)?;
+        self.repo.working_tree().remove_from_index(new)
     }
 
     /// What deleting `paths` would lose for good.
     pub(crate) fn losses(&self, paths: &BTreeSet<PathBuf>) -> Result<Vec<DiscardLoss>> {
         let git_dirs: BTreeSet<&Path> = paths
             .iter()
-            .flat_map(|path| self.parents(path))
+            .flat_map(|path| self.repo.parents(path))
             .filter(|parent| is_git_dir(parent))
             .collect();
         let mut losses = git_dirs
             .into_iter()
-            .map(|git_dir| DiscardLoss::History(self.shown_path(git_dir)))
+            .map(|git_dir| DiscardLoss::History(self.repo.shown_path(git_dir)))
             .collect();
         for path in paths.iter().filter(|path| is_directory(path)) {
             let holds_files = left_at(path, &|_| false)?.is_some();
@@ -374,8 +395,9 @@ impl Repo {
 
     /// Adds to `losses` what git ignores in `directory`, untracked and listed as a whole.
     fn find_ignored(&self, directory: &Path, losses: &mut Vec<DiscardLoss>) -> Result<()> {
-        let path = self.shown_path(directory);
+        let path = self.repo.shown_path(directory);
         if self
+            .repo
             .working_tree()
             .configured_untracked_files()
             .is_none_or(|files| files == "all")
@@ -388,6 +410,7 @@ impl Repo {
         ]
         .concat();
         let status = self
+            .repo
             .reading(&args)
             .with_env(&[("GIT_LITERAL_PATHSPECS", "1")])
             .stdout()?;
@@ -405,7 +428,7 @@ impl Repo {
     ) -> Result<()> {
         let git_dir = directory.join(".git");
         if is_directory(&git_dir) || is_git_dir(directory) {
-            losses.push(DiscardLoss::History(self.shown_path(directory)));
+            losses.push(DiscardLoss::History(self.repo.shown_path(directory)));
             return Ok(());
         }
         if exists(&git_dir) {
@@ -426,13 +449,14 @@ impl Repo {
         worktree: &Path,
         losses: &mut Vec<DiscardLoss>,
     ) -> Result<()> {
-        let path = self.shown_path(worktree);
-        let [git_dir, common_dir] =
-            repository_in(&self.git, worktree).with_context(|| format!("couldn't check {path}"))?;
+        let path = self.repo.shown_path(worktree);
+        let [git_dir, common_dir] = repository_in(&self.repo.git, worktree)
+            .with_context(|| format!("couldn't check {path}"))?;
         if git_dir != common_dir {
             self.find_prunable_losses(&git_dir, &path, losses)?;
         }
         let changes = self
+            .repo
             .git
             .reading_repository(worktree, CHANGES.map(OsStr::new))
             .stdout()
@@ -459,7 +483,7 @@ impl Repo {
             &COMMITS_ON_NO_BRANCH.map(OsStr::new)[..],
         ]
         .concat();
-        if !self.reading(&args).stdout()?.is_empty() {
+        if !self.repo.reading(&args).stdout()?.is_empty() {
             losses.push(DiscardLoss::Commits(path.into()));
         }
         Ok(())
@@ -472,7 +496,7 @@ impl Repo {
         path: &BStr,
         unstaged: impl Fn(&BString) -> bool,
     ) -> Result<Option<BString>> {
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let inside = [path.as_bytes(), b"/"].concat();
         let inside = index.prefixed_entries(inside.as_bstr()).unwrap_or_default();
         let above = path

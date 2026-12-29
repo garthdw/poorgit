@@ -263,6 +263,7 @@ impl RepoWorkingTree<'_> {
         for path in &committed {
             if let Some(other) = self
                 .repo
+                .discard()
                 .unstaged_with(path, |path| unstaged.contains(path.as_bstr()))?
             {
                 bail!("Unstaging '{path}' would unstage '{other}' too");
