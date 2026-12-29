@@ -452,7 +452,8 @@ mod tests {
         let (dir, repo) = scratch(&[])?;
         let parent = tempfile::tempdir()?;
         let path = parent.path().join("linked");
-        repo.add_worktree(&path.to_string_lossy(), "main", Some("linked"))?;
+        repo.worktrees()
+            .add(&path.to_string_lossy(), "main", Some("linked"))?;
         let linked = open_repo(&path)?;
         linked.start_bisect(None, Some(("main", "bad")))?;
         linked.mark_bisected("main~2", "good")?;

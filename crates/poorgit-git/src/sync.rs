@@ -498,7 +498,8 @@ impl Repo {
             .to_upstream(branch)
             .context("Cannot fast-forward a branch with no upstream")?;
         let worktree = self
-            .worktrees()?
+            .worktrees()
+            .list()?
             .into_iter()
             .find(|worktree| worktree.branch.as_deref() == Some(branch));
         if let Some(worktree) = worktree
@@ -563,7 +564,7 @@ impl Repo {
         if behind.is_empty() {
             return Ok(());
         }
-        let worktrees = self.worktrees()?;
+        let worktrees = self.worktrees().list()?;
         let mut forwards = Vec::new();
         for forward in behind {
             let branch = Some(forward.branch.as_str());

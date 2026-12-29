@@ -30,12 +30,25 @@ pub struct Worktree {
     pub missing: bool,
 }
 
+/// The worktrees, and changing them.
+#[derive(Clone, Copy)]
+pub struct RepoWorktrees<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The main worktree and the linked ones.
+    pub fn worktrees(&self) -> RepoWorktrees<'_> {
+        RepoWorktrees { repo: self }
+    }
+}
+
+impl RepoWorktrees<'_> {
     /// The main worktree, then the linked ones.
-    pub fn worktrees(&self) -> Result<Vec<Worktree>> {
-        let main = self.gix.main_repo()?;
+    pub fn list(&self) -> Result<Vec<Worktree>> {
+        let main = self.repo.gix.main_repo()?;
         let mut repos = vec![(main.workdir().map(PathBuf::from), main, true)];
-        for proxy in self.gix.worktrees()? {
+        for proxy in self.repo.gix.worktrees()? {
             let path = proxy.base()?;
             let repo = proxy.into_repo_with_possibly_inaccessible_worktree()?;
             repos.push((Some(path), repo, false));
@@ -51,7 +64,7 @@ impl Repo {
         repos
             .into_iter()
             .map(|(path, repo, main)| {
-                let (checked_out, head) = match self.worktree_head(&repo)? {
+                let (checked_out, head) = match self.repo.worktree_head(&repo)? {
                     Head::Branch(branch) => (Some(branch), String::new()),
                     Head::Detached(id) => (None, id),
                 };
@@ -61,7 +74,7 @@ impl Repo {
                     .then(|| busy_branch(repo.git_dir()))
                     .flatten();
                 Ok(Worktree {
-                    current: path == self.workdir,
+                    current: path == self.repo.workdir,
                     missing: !path.exists(),
                     name: unique_name(&path, &paths),
                     path,
@@ -76,28 +89,30 @@ impl Repo {
 
     /// Adds a worktree at `path` checking out `base`, or a new branch `branch` made from it,
     /// as lazygit's `WorktreeCommands.New`.
-    pub fn add_worktree(&self, path: &str, base: &str, branch: Option<&str>) -> Result<()> {
+    pub fn add(&self, path: &str, base: &str, branch: Option<&str>) -> Result<()> {
         let mut args = vec!["worktree", "add"];
         if let Some(branch) = branch {
             args.extend(["-b", branch]);
         }
         args.extend([path, base]);
-        self.run_git(&args)
+        self.repo.run_git(&args)
     }
 
     /// Detaches the worktree at `path` at the commit it has checked out, keeping its changes, as
     /// lazygit's `WorktreeCommands.Detach`.
-    pub fn detach_worktree(&self, path: &Path) -> Result<()> {
+    pub fn detach(&self, path: &Path) -> Result<()> {
         let args = ["-C", "checkout", "--detach"].map(OsStr::new);
-        self.run_git(&[args[0], path.as_os_str(), args[1], args[2]])
+        self.repo
+            .run_git(&[args[0], path.as_os_str(), args[1], args[2]])
     }
 
     /// Removes the linked worktree at `path`, losing no more than is `accepted`.
-    pub fn remove_worktree(&self, path: &Path, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn remove(&self, path: &Path, accepted: &[DiscardLoss]) -> Result<()> {
         // git doesn't refuse over ignored files, or commits no branch has.
         self.check_losses(path, accepted)?;
         let remove = ["worktree", "remove"].map(OsStr::new);
         if self
+            .repo
             .writing([&remove[..], &[path.as_os_str()]].concat())
             .stdout()
             .is_err()
@@ -105,14 +120,14 @@ impl Repo {
             // It does over changes, accepted or not, and over a submodule however clean it is.
             self.check_losses(path, accepted)?;
             let force = ["--force".as_ref(), path.as_os_str()];
-            self.run_git(&[&remove[..], &force].concat())?;
+            self.repo.run_git(&[&remove[..], &force].concat())?;
         }
         Ok(())
     }
 
     /// Fails if removing the linked worktree at `path` would lose more than is `accepted`.
     fn check_losses(&self, path: &Path, accepted: &[DiscardLoss]) -> Result<()> {
-        let losses = self.worktree_losses(path)?;
+        let losses = self.losses(path)?;
         if loses_more(&losses, accepted) {
             bail!("{} has changed since it was checked", path.display());
         }
@@ -121,17 +136,17 @@ impl Repo {
 
     /// What removing the linked worktree at `path` would lose for good, its directory being there
     /// or not.
-    pub fn worktree_losses(&self, path: &Path) -> Result<Vec<DiscardLoss>> {
+    pub fn losses(&self, path: &Path) -> Result<Vec<DiscardLoss>> {
         let mut losses = Vec::new();
         if exists(path) {
-            self.discard().find_losses(path, &mut losses)?;
+            self.repo.discard().find_losses(path, &mut losses)?;
             return Ok(losses);
         }
-        for worktree in self.gix.worktrees()? {
+        for worktree in self.repo.gix.worktrees()? {
             if worktree.base()? == path {
-                self.discard().find_prunable_losses(
+                self.repo.discard().find_prunable_losses(
                     worktree.git_dir(),
-                    &self.shown_path(path),
+                    &self.repo.shown_path(path),
                     &mut losses,
                 )?;
             }

@@ -986,13 +986,13 @@ fn finds_what_removing_a_worktree_would_lose() -> Result<()> {
     let at = |name: &str| repo.workdir.join(name);
     std::fs::write(dir.path().join(".git/info/exclude"), ".env\n")?;
     std::fs::write(at("linked/.env"), "secret\n")?;
-    assert_eq!(repo.worktree_losses(&at("linked"))?, []);
-    repo.remove_worktree(&at("linked"), &[])?;
+    assert_eq!(repo.worktrees().losses(&at("linked"))?, []);
+    repo.worktrees().remove(&at("linked"), &[])?;
     assert!(!at("linked").exists());
 
     let commits = DiscardLoss::Commits("alone".into());
     assert_eq!(
-        repo.worktree_losses(&at("alone"))?,
+        repo.worktrees().losses(&at("alone"))?,
         [commits.clone(), DiscardLoss::Changes("alone".into())]
     );
     for found_before in [
@@ -1000,13 +1000,13 @@ fn finds_what_removing_a_worktree_would_lose() -> Result<()> {
         std::slice::from_ref(&commits),
         &[DiscardLoss::Ignored(Vec::new())],
     ] {
-        assert!(repo.remove_worktree(&at("alone"), found_before).is_err());
+        assert!(repo.worktrees().remove(&at("alone"), found_before).is_err());
         assert!(at("alone/new").exists(), "made since they were found");
     }
     std::fs::remove_dir_all(at("alone"))?;
-    let losses = repo.worktree_losses(&at("alone"))?;
+    let losses = repo.worktrees().losses(&at("alone"))?;
     assert_eq!(losses, [commits]);
-    repo.remove_worktree(&at("alone"), &losses)?;
+    repo.worktrees().remove(&at("alone"), &losses)?;
     let worktrees = git(dir.path(), &["worktree", "list"])?;
     assert_eq!(worktrees.lines().count(), 1);
     Ok(())
@@ -1020,12 +1020,12 @@ fn removes_a_worktree_with_a_submodule_checked_out() -> Result<()> {
     ))?;
     let linked = repo.workdir.join("linked");
     assert!(linked.join("lib/x").exists());
-    assert_eq!(repo.worktree_losses(&linked)?, []);
+    assert_eq!(repo.worktrees().losses(&linked)?, []);
     std::fs::write(linked.join("x"), "changed since\n")?;
-    assert!(repo.remove_worktree(&linked, &[]).is_err());
+    assert!(repo.worktrees().remove(&linked, &[]).is_err());
     assert_eq!(read(&dir, "linked/x")?, "changed since\n");
     git(&linked, &["checkout", "-q", "x"])?;
-    repo.remove_worktree(&linked, &[])?;
+    repo.worktrees().remove(&linked, &[])?;
     assert!(!linked.exists());
     Ok(())
 }
@@ -1034,8 +1034,8 @@ fn removes_a_worktree_with_a_submodule_checked_out() -> Result<()> {
 fn removes_a_worktree_with_a_colon_in_its_path() -> Result<()> {
     let (_dir, repo) = repo_after("git worktree add -q a:b/linked")?;
     let linked = repo.workdir.join("a:b/linked");
-    assert_eq!(repo.worktree_losses(&linked)?, []);
-    repo.remove_worktree(&linked, &[])?;
+    assert_eq!(repo.worktrees().losses(&linked)?, []);
+    repo.worktrees().remove(&linked, &[])?;
     assert!(!linked.exists());
     Ok(())
 }

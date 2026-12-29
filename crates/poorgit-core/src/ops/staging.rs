@@ -474,12 +474,12 @@ pub fn discard(
             repo.submodules().deinit(&losses)?;
         }
         DiscardOp::Worktree(path) => {
-            let losses = repo.worktree_losses(path)?;
+            let losses = repo.worktrees().losses(path)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.remove_worktree(path, &losses)?;
+            repo.worktrees().remove(path, &losses)?;
         }
         DiscardOp::Checkout { hash, path } => {
             let path = path.as_bstr();

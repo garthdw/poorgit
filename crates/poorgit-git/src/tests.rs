@@ -726,7 +726,7 @@ fn names_a_branch_a_tag_shares_its_name_with() -> Result<()> {
         scratch.git(&["tag", "main"])?;
         let repo = open_repo(scratch.path())?;
         assert_eq!(repo.head()?, Head::Branch("main".into()));
-        assert_eq!(repo.worktrees()?[0].branch.as_deref(), Some("main"));
+        assert_eq!(repo.worktrees().list()?[0].branch.as_deref(), Some("main"));
     }
     Ok(())
 }
@@ -777,7 +777,8 @@ fn lists_worktrees_and_submodules_in_a_reftable_repository() -> Result<()> {
     let id = git(scratch.path(), &["rev-parse", "--short", "HEAD"])?;
     let repo = open_repo(scratch.path())?;
     let listed: Vec<(Option<String>, String)> = repo
-        .worktrees()?
+        .worktrees()
+        .list()?
         .into_iter()
         .map(|worktree| (worktree.branch, worktree.head))
         .collect();
@@ -3684,9 +3685,11 @@ fn lists_adds_and_removes_worktrees() -> Result<()> {
     let repo = open_repo(clone.path())?;
     let parent = tempfile::tempdir()?;
     let linked = parent.path().join("linked");
-    repo.add_worktree(&linked.to_string_lossy(), "main", Some("topic"))?;
+    repo.worktrees()
+        .add(&linked.to_string_lossy(), "main", Some("topic"))?;
     let listed: Vec<(String, Option<String>, bool, bool)> = repo
-        .worktrees()?
+        .worktrees()
+        .list()?
         .into_iter()
         .map(|worktree| {
             (
@@ -3714,10 +3717,10 @@ fn lists_adds_and_removes_worktrees() -> Result<()> {
             ("linked".into(), Some("topic".into()), false, false),
         ]
     );
-    let from_linked = open_repo(&linked)?.worktrees()?;
+    let from_linked = open_repo(&linked)?.worktrees().list()?;
     assert!(from_linked[1].current && !from_linked[0].current);
-    repo.remove_worktree(&linked.canonicalize()?, &[])?;
-    assert_eq!(repo.worktrees()?.len(), 1);
+    repo.worktrees().remove(&linked.canonicalize()?, &[])?;
+    assert_eq!(repo.worktrees().list()?.len(), 1);
     Ok(())
 }
 
@@ -3727,11 +3730,12 @@ fn detaches_a_worktree_so_its_branch_can_be_deleted() -> Result<()> {
     let repo = open_repo(clone.path())?;
     let parent = tempfile::tempdir()?;
     let linked = parent.path().join("linked");
-    repo.add_worktree(&linked.to_string_lossy(), "main", Some("topic"))?;
+    repo.worktrees()
+        .add(&linked.to_string_lossy(), "main", Some("topic"))?;
     assert!(repo.delete_branches(&["topic".into()]).is_err());
-    repo.detach_worktree(&linked)?;
+    repo.worktrees().detach(&linked)?;
     repo.delete_branches(&["topic".into()])?;
-    let worktrees = repo.worktrees()?;
+    let worktrees = repo.worktrees().list()?;
     let detached = worktrees.iter().find(|worktree| !worktree.main);
     assert!(detached.is_some_and(|worktree| worktree.branch.is_none()));
     Ok(())
@@ -3748,7 +3752,8 @@ fn tells_worktrees_whose_directories_share_a_name_apart() -> Result<()> {
         scratch.git(&["worktree", "add", "-q", "-b", dir, &path.to_string_lossy()])?;
     }
     let names: Vec<String> = open_repo(scratch.path())?
-        .worktrees()?
+        .worktrees()
+        .list()?
         .into_iter()
         .map(|worktree| worktree.name)
         .collect();
@@ -4228,8 +4233,10 @@ fn lists_the_branch_a_worktree_rebases_or_bisects() -> Result<()> {
     let parent = tempfile::tempdir()?;
     let rebasing = parent.path().join("rebasing");
     let bisecting = parent.path().join("bisecting");
-    repo.add_worktree(&rebasing.to_string_lossy(), "main", Some("topic"))?;
-    repo.add_worktree(&bisecting.to_string_lossy(), "main", Some("other"))?;
+    repo.worktrees()
+        .add(&rebasing.to_string_lossy(), "main", Some("topic"))?;
+    repo.worktrees()
+        .add(&bisecting.to_string_lossy(), "main", Some("other"))?;
     std::fs::write(rebasing.join("a"), "topic\n")?;
     git(&rebasing, &["commit", "-q", "-am", "topic"])?;
     // An exec that fails stops the rebase with HEAD detached.
@@ -4240,7 +4247,8 @@ fn lists_the_branch_a_worktree_rebases_or_bisects() -> Result<()> {
     // With commits between bad and good, the bisect checks one out, detaching HEAD.
     git(&bisecting, &["bisect", "start", "HEAD", "HEAD~3"])?;
     let listed: Vec<(String, Option<String>, bool)> = repo
-        .worktrees()?
+        .worktrees()
+        .list()?
         .into_iter()
         .map(|worktree| {
             (
@@ -4257,13 +4265,13 @@ fn lists_the_branch_a_worktree_rebases_or_bisects() -> Result<()> {
             ("rebasing".into(), Some("topic".into()), true),
         ]
     );
-    assert!(!repo.worktrees()?[0].rebasing_or_bisecting);
+    assert!(!repo.worktrees().list()?[0].rebasing_or_bisecting);
 
     // Started with no branch checked out, there is none to go back to.
     git(&bisecting, &["bisect", "reset"])?;
     git(&bisecting, &["checkout", "-q", "--detach"])?;
     git(&bisecting, &["bisect", "start", "HEAD", "HEAD~3"])?;
-    let detached = &repo.worktrees()?[1];
+    let detached = &repo.worktrees().list()?[1];
     assert_eq!(detached.name, "bisecting");
     assert_eq!(detached.branch, None);
     Ok(())

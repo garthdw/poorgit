@@ -250,7 +250,7 @@ impl<'repo> Commits<'repo> {
             read_once(&mut self.branches, || self.repo.branches(refs))?,
             current,
             &self.git.main_branches,
-            read_once(&mut self.worktrees, || self.repo.worktrees())?,
+            read_once(&mut self.worktrees, || self.repo.worktrees().list())?,
         ))
     }
 

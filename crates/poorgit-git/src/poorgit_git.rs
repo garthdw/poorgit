@@ -77,7 +77,7 @@ pub use sync::{
     Stopper, Unpushed,
 };
 pub use watch::Watch;
-pub use worktrees::Worktree;
+pub use worktrees::{RepoWorktrees, Worktree};
 
 pub use losses::RepoLosses;
 

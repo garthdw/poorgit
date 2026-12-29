@@ -513,7 +513,7 @@ impl Session {
                     })
                 }
                 crate::AgentCommand::FindAgents => self.shared.spawn_detached(|shared| {
-                    let worktrees = lock(&shared.head_repo).worktrees();
+                    let worktrees = lock(&shared.head_repo).worktrees().list();
                     let (worktrees, problem) = match worktrees {
                         Ok(worktrees) => (worktrees, None),
                         Err(error) => (Vec::new(), Some(error_text(error))),
@@ -1066,7 +1066,7 @@ impl Shared {
             }
             Change::AddWorktree { path, base, branch } => {
                 let repo = &lock(&self.repo);
-                let result = repo.add_worktree(&path, &base, branch.as_deref());
+                let result = repo.worktrees().add(&path, &base, branch.as_deref());
                 Event::WorktreeAdded {
                     result: result.map_err(error_text),
                     path,

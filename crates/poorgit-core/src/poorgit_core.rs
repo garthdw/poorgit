@@ -307,7 +307,7 @@ pub fn read_snapshot(
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,
             bisect,
-            worktrees: repo.worktrees()?,
+            worktrees: repo.worktrees().list()?,
             submodules: repo.submodules().list()?,
         };
         let files = status
