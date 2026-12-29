@@ -56,12 +56,12 @@ impl BisectOp {
 pub fn bisect(repo: &Repo, op: &BisectOp) -> Result<Option<Bisect>> {
     match op {
         BisectOp::Start { revision, term } => {
-            repo.start_bisect(None, Some((revision, term.as_str())))
+            repo.bisect().start(None, Some((revision, term.as_str())))
         }
-        BisectOp::StartWithTerms(terms) => repo.start_bisect(Some(terms), None),
-        BisectOp::Mark { revision, term } => repo.mark_bisected(revision, term),
-        BisectOp::Skip(revision) => repo.mark_bisected(revision, "skip"),
-        BisectOp::Reset => repo.reset_bisect(),
+        BisectOp::StartWithTerms(terms) => repo.bisect().start(Some(terms), None),
+        BisectOp::Mark { revision, term } => repo.bisect().mark(revision, term),
+        BisectOp::Skip(revision) => repo.bisect().mark(revision, "skip"),
+        BisectOp::Reset => repo.bisect().reset(),
     }?;
-    repo.bisect(&repo.refs()?)
+    repo.bisect().current(&repo.refs()?)
 }

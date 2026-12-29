@@ -103,10 +103,23 @@ pub(crate) fn start_in(git_dir: &Path) -> Option<String> {
     Some(start.trim().to_owned())
 }
 
+/// Finding the commit that broke something.
+#[derive(Clone, Copy)]
+pub struct RepoBisect<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The bisect under way, and starting one.
+    pub fn bisect(&self) -> RepoBisect<'_> {
+        RepoBisect { repo: self }
+    }
+}
+
+impl RepoBisect<'_> {
     /// The bisect under way, with its marks as `refs` has them.
-    pub fn bisect(&self, refs: &Refs) -> Result<Option<Bisect>> {
-        let git_dir = self.gix.git_dir();
+    pub fn current(&self, refs: &Refs) -> Result<Option<Bisect>> {
+        let git_dir = self.repo.gix.git_dir();
         let Some(start) = start_in(git_dir) else {
             return Ok(None);
         };
@@ -154,9 +167,9 @@ impl Repo {
 
         let mut range = vec![new.to_string()];
         range.extend(old.iter().map(|old| format!("^{old}")));
-        let candidates = self.history().rev_list(&range, usize::MAX)?;
+        let candidates = self.repo.history().rev_list(&range, usize::MAX)?;
         let is_open = |commit: &ObjectId| !marked.contains_key(commit);
-        let expected = self.commit_named("BISECT_EXPECTED_REV").ok();
+        let expected = self.repo.commit_named("BISECT_EXPECTED_REV").ok();
         let expected = expected.and_then(|hash| ObjectId::from_hex(hash.as_bytes()).ok());
         // First, as git can want to know of where branches split with no candidate left to test.
         let state = if let Some(commit) = expected.filter(is_open) {
@@ -170,7 +183,7 @@ impl Repo {
                 (candidates.iter())
                     .map(|commit| {
                         let hash = commit.to_string();
-                        let subject = self.history().subject(&hash)?;
+                        let subject = self.repo.history().subject(&hash)?;
                         Ok(FoundCommit { hash, subject })
                     })
                     .collect::<Result<_>>()?,
@@ -183,7 +196,7 @@ impl Repo {
         }
         // The branch may have been deleted since.
         let has_new = match refs.branch_or_commit(&start) {
-            Ok(tip) => (self.gix.merge_base(tip, new)?).is_some_and(|base| base == new),
+            Ok(tip) => (self.repo.gix.merge_base(tip, new)?).is_some_and(|base| base == new),
             Err(_) => false,
         };
         Ok(Some(Bisect {
@@ -196,29 +209,25 @@ impl Repo {
 
     /// Starts a bisect that calls commits by `terms`, or by git's own, and marks `revision` as the
     /// term with it, if any. Leaves none under way if that fails.
-    pub fn start_bisect(
-        &self,
-        terms: Option<&BisectTerms>,
-        mark: Option<(&str, &str)>,
-    ) -> Result<()> {
+    pub fn start(&self, terms: Option<&BisectTerms>, mark: Option<(&str, &str)>) -> Result<()> {
         let mut args = vec!["bisect".to_owned(), "start".to_owned()];
         if let Some(BisectTerms { old, new }) = terms {
             args.extend([format!("--term-old={old}"), format!("--term-new={new}")]);
         }
-        let started = self.run_git(&args).and_then(|()| match mark {
-            Some((revision, term)) => self.mark_bisected(revision, term),
+        let started = self.repo.run_git(&args).and_then(|()| match mark {
+            Some((revision, term)) => self.mark(revision, term),
             None => Ok(()),
         });
-        if started.is_err() && start_in(self.gix.git_dir()).is_some() {
-            self.reset_bisect()?;
+        if started.is_err() && start_in(self.repo.gix.git_dir()).is_some() {
+            self.reset()?;
         }
         started
     }
 
     /// Tells git that `revision` is `term`, one of the bisect's, or that it can't be tested with
     /// `skip`, after which git checks out the next commit to test.
-    pub fn mark_bisected(&self, revision: &str, term: &str) -> Result<()> {
-        let command = self.writing(["bisect", term, revision]);
+    pub fn mark(&self, revision: &str, term: &str) -> Result<()> {
+        let command = self.repo.writing(["bisect", term, revision]);
         let output = command.output()?;
         // It also fails once only skipped commits are left to test, which it says on stdout.
         if !output.stderr.trim().is_empty() {
@@ -228,8 +237,8 @@ impl Repo {
     }
 
     /// Ends the bisect, checking out what was before it.
-    pub fn reset_bisect(&self) -> Result<()> {
-        self.run_git(&["bisect", "reset"])
+    pub fn reset(&self) -> Result<()> {
+        self.repo.run_git(&["bisect", "reset"])
     }
 }
 
@@ -264,7 +273,9 @@ mod tests {
     }
 
     fn under_way(repo: &Repo) -> Result<Bisect> {
-        repo.bisect(&repo.refs()?)?.context("no bisect under way")
+        repo.bisect()
+            .current(&repo.refs()?)?
+            .context("no bisect under way")
     }
 
     /// What is known of each commit of the log that the bisect lists, newest first.
@@ -299,13 +310,14 @@ mod tests {
     fn finds_the_commit_that_brought_the_change() -> Result<()> {
         for init in [&[][..], &["--ref-format=reftable"]] {
             let (_dir, repo) = scratch(init)?;
-            assert_eq!(repo.bisect(&repo.refs()?)?, None);
+            assert_eq!(repo.bisect().current(&repo.refs()?)?, None);
 
-            repo.start_bisect(None, Some(("refs/heads/main", "bad")))?;
+            repo.bisect()
+                .start(None, Some(("refs/heads/main", "bad")))?;
             assert_eq!(under_way(&repo)?.state, BisectState::Started);
             assert_eq!(under_way(&repo)?.log_from, None);
 
-            repo.mark_bisected(&repo.commit_named("main~7")?, "good")?;
+            repo.bisect().mark(&repo.commit_named("main~7")?, "good")?;
             assert_eq!(under_way(&repo)?.log_from.as_deref(), Some("main"));
             assert_eq!(
                 marks(&repo)?,
@@ -321,20 +333,20 @@ mod tests {
                 ]
             );
 
-            repo.mark_bisected(&repo.head_hash()?, "bad")?;
+            repo.bisect().mark(&repo.head_hash()?, "bad")?;
             assert_eq!(
                 marks(&repo)?[4..],
                 ["c4 New off HEAD", "c3 Current", "c2 Candidate", "c1 Old"]
             );
-            repo.mark_bisected(&repo.head_hash()?, "bad")?;
-            repo.mark_bisected(&repo.head_hash()?, "good")?;
+            repo.bisect().mark(&repo.head_hash()?, "bad")?;
+            repo.bisect().mark(&repo.head_hash()?, "good")?;
             assert_eq!(found(&repo)?, ["c3"]);
             let bisect = under_way(&repo)?;
             let first = repo.commit_named("main~5")?;
             assert_eq!(bisect.commit_to_look_at(), Some(first.as_str()));
 
-            repo.reset_bisect()?;
-            assert_eq!(repo.bisect(&repo.refs()?)?, None);
+            repo.bisect().reset()?;
+            assert_eq!(repo.bisect().current(&repo.refs()?)?, None);
             assert_eq!(repo.head()?, Head::Branch("main".into()));
         }
         Ok(())
@@ -343,9 +355,9 @@ mod tests {
     #[test]
     fn gives_all_that_it_could_be_with_only_skipped_commits_left() -> Result<()> {
         let (_dir, repo) = scratch(&[])?;
-        repo.start_bisect(None, Some(("main~4", "bad")))?;
-        repo.mark_bisected("main~6", "good")?;
-        repo.mark_bisected("main~5", "skip")?;
+        repo.bisect().start(None, Some(("main~4", "bad")))?;
+        repo.bisect().mark("main~6", "good")?;
+        repo.bisect().mark("main~5", "skip")?;
         assert_eq!(found(&repo)?, ["c4", "c3"]);
         assert_eq!(
             marks(&repo)?[4..],
@@ -362,16 +374,17 @@ mod tests {
             new: new.into(),
         };
         assert!(
-            repo.start_bisect(Some(&terms("same", "same")), None)
+            repo.bisect()
+                .start(Some(&terms("same", "same")), None)
                 .is_err()
         );
-        assert_eq!(repo.bisect(&repo.refs()?)?, None);
+        assert_eq!(repo.bisect().current(&repo.refs()?)?, None);
 
         let speed = terms("fast-enough", "slow");
-        repo.start_bisect(Some(&speed), None)?;
+        repo.bisect().start(Some(&speed), None)?;
         assert_eq!(under_way(&repo)?.terms, speed);
-        repo.mark_bisected("main", "slow")?;
-        repo.mark_bisected("main~2", "fast-enough")?;
+        repo.bisect().mark("main", "slow")?;
+        repo.bisect().mark("main~2", "fast-enough")?;
         assert_eq!(
             marks(&repo)?[..3],
             ["c8 New off HEAD", "c7 Current", "c6 Old"]
@@ -382,9 +395,9 @@ mod tests {
     #[test]
     fn says_when_the_commit_to_test_could_not_be_checked_out() -> Result<()> {
         let (dir, repo) = scratch(&[])?;
-        repo.start_bisect(None, Some(("main", "bad")))?;
+        repo.bisect().start(None, Some(("main", "bad")))?;
         std::fs::write(dir.path().join("file"), "changed")?;
-        assert!(repo.mark_bisected("main~7", "good").is_err());
+        assert!(repo.bisect().mark("main~7", "good").is_err());
         let to_test = |checked_out| -> Result<BisectState> {
             let commit = repo.commit_named("main~4")?;
             Ok(BisectState::Testing {
@@ -403,15 +416,15 @@ mod tests {
         let (dir, repo) = scratch(&[])?;
         git(dir.path(), &["checkout", "-q", "-b", "fixed", "main~4"])?;
         commit(dir.path(), [9])?;
-        repo.start_bisect(None, Some(("main", "bad")))?;
-        repo.mark_bisected("fixed", "good")?;
+        repo.bisect().start(None, Some(("main", "bad")))?;
+        repo.bisect().mark("fixed", "good")?;
         let base = repo.commit_named("main~4")?;
         let bisect = under_way(&repo)?;
         assert_eq!(bisect.commit_to_look_at(), Some(base.as_str()));
         // `fixed`, checked out before, doesn't have them.
         assert_eq!(bisect.log_from, Some(repo.commit_named("main")?));
 
-        let refused = repo.mark_bisected(&base, "bad").unwrap_err().to_string();
+        let refused = repo.bisect().mark(&base, "bad").unwrap_err().to_string();
         assert!(refused.contains("is bad"), "{refused}");
         assert_eq!(under_way(&repo)?.state, BisectState::Stuck);
         Ok(())
@@ -422,8 +435,8 @@ mod tests {
         let (dir, repo) = scratch(&[])?;
         git(dir.path(), &["checkout", "-q", "-b", "fixed", "main~1"])?;
         commit(dir.path(), [9])?;
-        repo.start_bisect(None, Some(("main", "bad")))?;
-        repo.mark_bisected("fixed", "good")?;
+        repo.bisect().start(None, Some(("main", "bad")))?;
+        repo.bisect().mark("fixed", "good")?;
         let base = repo.commit_named("main~1")?;
         assert_eq!(
             under_way(&repo)?.state,
@@ -432,7 +445,7 @@ mod tests {
                 checked_out: true,
             }
         );
-        repo.mark_bisected(&base, "good")?;
+        repo.bisect().mark(&base, "good")?;
         assert_eq!(found(&repo)?, ["c8"]);
         Ok(())
     }
@@ -440,9 +453,9 @@ mod tests {
     #[test]
     fn finds_a_commit_by_marking_others_than_the_one_to_test() -> Result<()> {
         let (_dir, repo) = scratch(&[])?;
-        repo.start_bisect(None, Some(("main", "bad")))?;
-        repo.mark_bisected("main~7", "good")?;
-        repo.mark_bisected("main~1", "good")?;
+        repo.bisect().start(None, Some(("main", "bad")))?;
+        repo.bisect().mark("main~7", "good")?;
+        repo.bisect().mark("main~1", "good")?;
         assert_eq!(found(&repo)?, ["c8"]);
         Ok(())
     }
@@ -455,14 +468,14 @@ mod tests {
         repo.worktrees()
             .add(&path.to_string_lossy(), "main", Some("linked"))?;
         let linked = open_repo(&path)?;
-        linked.start_bisect(None, Some(("main", "bad")))?;
-        linked.mark_bisected("main~2", "good")?;
+        linked.bisect().start(None, Some(("main", "bad")))?;
+        linked.bisect().mark("main~2", "good")?;
         assert_eq!(
             marks(&linked)?[..3],
             ["c8 New off HEAD", "c7 Current", "c6 Old"]
         );
         let main = open_repo(dir.path())?;
-        assert_eq!(main.bisect(&main.refs()?)?, None);
+        assert_eq!(main.bisect().current(&main.refs()?)?, None);
         Ok(())
     }
 }

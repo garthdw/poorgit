@@ -231,7 +231,7 @@ fn read_filtered_commits(
     limit: Option<usize>,
 ) -> Result<GraphedCommits> {
     let refs = repo.refs()?;
-    let bisect = repo.bisect(&refs)?;
+    let bisect = repo.bisect().current(&refs)?;
     let commits = read_log(repo, &refs, git, Some(filter), bisect.as_ref(), limit)?;
     Ok(GraphedCommits::without_graph(commits))
 }
@@ -279,7 +279,7 @@ pub fn read_snapshot(
             Ok(files)
         });
         let refs = repo.refs()?;
-        let bisect = repo.bisect(&refs)?;
+        let bisect = repo.bisect().current(&refs)?;
         let from = bisect
             .as_ref()
             .and_then(|bisect| bisect.log_from.as_deref());

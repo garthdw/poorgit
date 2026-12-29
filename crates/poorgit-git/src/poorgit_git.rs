@@ -42,7 +42,7 @@ pub mod undo;
 mod watch;
 mod worktrees;
 
-pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
+pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit, RepoBisect};
 pub use branches::{
     Branch, ChangesInTheWay, MainComparison, RepoBranches, Upstream, UpstreamStatus, WouldLose,
     stack_branch_heads, update_ref_branches,
