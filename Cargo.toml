@@ -36,7 +36,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 dirs = "7.0.0"
 emojis = "0.9.1"
 futures = "0.3.34"
-gix = { git = "https://github.com/GitoxideLabs/gitoxide", rev = "08d70db7730e3424fed44ea52744a446133bd4d5", default-features = false, features = ["status", "revision", "async-notify", "sha1", "sha256", "max-performance"] }
+gix = { git = "https://github.com/GitoxideLabs/gitoxide", rev = "7e894a279fc49a6b084e521c6dc37698cc0f47fe", default-features = false, features = ["status", "revision", "async-notify", "sha1", "sha256", "max-performance"] }
 hsluv = "0.3.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 imara-diff = "0.2.0"
