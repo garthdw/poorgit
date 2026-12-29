@@ -84,7 +84,7 @@ pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
 };
-pub use tags::Tag;
+pub use tags::{RepoTags, Tag};
 pub use watch::Watch;
 pub use worktrees::{RepoWorktrees, Worktree};
 

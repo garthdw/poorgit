@@ -161,7 +161,7 @@ pub fn sync(
                     None => Ok(()),
                 };
             }
-            SyncOp::PushTag { remote, tag } => locked.push_tag_command(remote, tag),
+            SyncOp::PushTag { remote, tag } => locked.tags().push_command(remote, tag),
             SyncOp::FetchRemote(remote) => locked.fetch_remote_command(remote),
             SyncOp::DeleteRemoteBranches(branches) => {
                 let deletes = locked.delete_remote_branches_commands(branches);
@@ -245,7 +245,7 @@ pub fn change_tag(
 ) -> Result<(), String> {
     match op {
         TagOp::Create { name, at, message } => {
-            let command = repo.create_tag_command(name, at.as_deref(), message);
+            let command = repo.tags().create_command(name, at.as_deref(), message);
             let in_terminal = !message.trim().is_empty()
                 && signs_in_terminal(git, || repo.signs_tags()).map_err(error_text)?;
             if in_terminal {
@@ -254,7 +254,7 @@ pub fn change_tag(
                 command.run().map_err(error_text)
             }
         }
-        TagOp::Delete(name) => repo.delete_tag(name).map_err(error_text),
+        TagOp::Delete(name) => repo.tags().delete(name).map_err(error_text),
     }
 }
 
@@ -286,7 +286,7 @@ mod tests {
             });
             changed.map_err(anyhow::Error::msg)?;
             if !asked.get() {
-                repo.delete_tag("v1.0")?;
+                repo.tags().delete("v1.0")?;
             }
             anyhow::Ok(asked.get())
         };

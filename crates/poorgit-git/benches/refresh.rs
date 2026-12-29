@@ -63,7 +63,7 @@ fn refresh(c: &mut Criterion) {
     });
     group.bench_function("branches", |b| b.iter(|| repo.branches().list(&refs)));
     group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));
-    group.bench_function("tags", |b| b.iter(|| repo.tags()));
+    group.bench_function("tags", |b| b.iter(|| repo.tags().list()));
     group.bench_function("reflog", |b| b.iter(|| repo.history().reflog("HEAD")));
     group.bench_function("stash", |b| b.iter(|| repo.history().reflog("refs/stash")));
     group.bench_function("worktrees", |b| b.iter(|| repo.worktrees().list()));
@@ -102,7 +102,7 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.pushes_to_current();
     repo.history().reflog("refs/stash")?;
     repo.history().reflog("HEAD")?;
-    repo.tags()?;
+    repo.tags().list()?;
     repo.operation();
     repo.rebased_branch();
     repo.rebasing_commits()?;

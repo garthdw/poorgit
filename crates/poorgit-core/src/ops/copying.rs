@@ -90,7 +90,7 @@ impl TextToCopy {
             Self::CommitSubject(hash) => repo.history().subject(hash)?,
             Self::CommitAuthor(hash) => repo.history().author(hash)?,
             Self::CommitTags(hash) => {
-                let tags = repo.tags_at(hash)?;
+                let tags = repo.tags().at(hash)?;
                 ensure!(!tags.is_empty(), "Commit has no tags");
                 tags
             }

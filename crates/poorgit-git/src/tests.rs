@@ -3380,11 +3380,14 @@ fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
         let (upstream, clone) = cloned_with_a_feature_branch(init_args)?;
         clone.git(&["config", "tag.gpgSign", "true"])?;
         let repo = open_repo(clone.path())?;
-        repo.create_tag_command("light", Some("main"), "").run()?;
-        clone.git(&["config", "tag.gpgSign", "false"])?;
-        repo.create_tag_command("annotated", None, "Release notes\n\nmore")
+        repo.tags()
+            .create_command("light", Some("main"), "")
             .run()?;
-        let tags = repo.tags()?;
+        clone.git(&["config", "tag.gpgSign", "false"])?;
+        repo.tags()
+            .create_command("annotated", None, "Release notes\n\nmore")
+            .run()?;
+        let tags = repo.tags().list()?;
         let listed: Vec<(&str, &str)> = tags
             .iter()
             .map(|tag| (tag.name.as_str(), tag.message.as_str()))
@@ -3406,7 +3409,8 @@ fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
             light.map(|tag| tag.hash.clone()),
             main.map(|branch| branch.hash)
         );
-        repo.push_tag_command("origin", "annotated")
+        repo.tags()
+            .push_command("origin", "annotated")
             .run_with_credentials(|_| None)?;
         let pushed = git_program()
             .command()
@@ -3414,8 +3418,8 @@ fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
             .args(["tag", "--list"])
             .output()?;
         assert!(pushed.stdout.to_str_lossy().contains("annotated"));
-        repo.delete_tag("light")?;
-        assert!(!repo.tags()?.iter().any(|tag| tag.name == "light"));
+        repo.tags().delete("light")?;
+        assert!(!repo.tags().list()?.iter().any(|tag| tag.name == "light"));
     }
     Ok(())
 }

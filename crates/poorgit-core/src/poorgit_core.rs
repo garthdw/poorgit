@@ -302,7 +302,7 @@ pub fn read_snapshot(
             updates_refs: repo.updates_refs(),
             stash: repo.history().reflog("refs/stash")?,
             reflog: repo.history().reflog("HEAD")?,
-            tags: repo.tags()?,
+            tags: repo.tags().list()?,
             stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,
