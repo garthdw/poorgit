@@ -35,7 +35,7 @@ Where commits can be dropped is asked at each move of the pointer, so that is wo
 
 ## Staged changes
 
-`--autostash` puts back only the files on disk. Staged changes come back unstaged, and those that the file on disk is without, such as a line staged and then changed again, would be lost. lazygit loses them; poorgit asks before any rebase that would (`Repo::staged_losses`), whether it is to reword, move, squash, fix up, drop or edit commits, or to move a custom patch. A file staged in part isn't asked about, as all of it is on disk. Neither is what starts no rebase, such as rewording `HEAD` or changing the todos of one under way, nor amending staged changes into a commit, which commits them first.
+`--autostash` puts back only the files on disk. Staged changes come back unstaged, and those that the file on disk is without, such as a line staged and then changed again, would be lost. lazygit loses them; poorgit asks before any rebase that would (`RepoLosses::staged`), whether it is to reword, move, squash, fix up, drop or edit commits, or to move a custom patch. A file staged in part isn't asked about, as all of it is on disk. Neither is what starts no rebase, such as rewording `HEAD` or changing the todos of one under way, nor amending staged changes into a commit, which commits them first.
 
 git also starts every such rebase by checking its base out, which overwrites an ignored file, such as `.env`, that a commit above the base stopped tracking. That is asked about too, as for [discarding from a commit](commit-files.md#discarding), unless the rebase drops every commit that ever had the file. Amending staged changes into an older commit asks about those it deletes from the index but keeps on disk.
 

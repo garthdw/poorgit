@@ -721,11 +721,11 @@ fn finds_what_amending_an_older_commit_would_overwrite() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     let base = Some(hashes[3].as_str());
     git(dir.path(), &["rm", "-q", "--cached", "a"])?;
-    let untracked = repo.amending_losses(base);
+    let untracked = repo.losses().amending(base);
     assert!(untracked.is_err(), "{untracked:?}");
     std::fs::write(dir.path().join(".git/info/exclude"), "a\n")?;
     let ignored = DiscardLoss::Ignored(vec!["a".into()]);
-    assert_eq!(repo.amending_losses(base)?, [ignored]);
+    assert_eq!(repo.losses().amending(base)?, [ignored]);
     isolate();
     repo.amend_into_commit(POORGIT.as_ref(), base, &hashes[2])?;
     assert!(!dir.path().join("a").exists());
@@ -747,10 +747,10 @@ fn overwrites_nothing_by_dropping_all_that_changed_a_file() -> Result<()> {
         )
     };
     let base = Some(hashes[1].as_str());
-    let refused = repo.replay_losses(base, Some(&drop(&[&untracked])));
+    let refused = repo.losses().rebasing(base, Some(&drop(&[&untracked])));
     assert!(refused.is_err(), "{refused:?}");
     let both = drop(&[&untracked, &hashes[0]]);
-    assert_eq!(repo.replay_losses(base, Some(&both))?, []);
+    assert_eq!(repo.losses().rebasing(base, Some(&both))?, []);
     run(repo.rebase_command(POORGIT.as_ref(), base, &both)?)?;
     assert_eq!(std::fs::read_to_string(dir.path().join("d"))?, "d\n");
     Ok(())
@@ -1297,7 +1297,7 @@ fn losses_after(script: &str) -> Result<Vec<DiscardLoss>> {
         .current_dir(dir.path())
         .output()?;
     assert!(output.status.success(), "{output:?}");
-    repo.rebase_losses(
+    repo.losses().taking_back(
         &changed,
         Some(&format!("{changed}^")),
         &["i".into(), "kept".into()],
@@ -1339,7 +1339,9 @@ fn finds_more_ignored_files_than_one_command_takes() -> Result<()> {
     let deleted = commit_all(dir.path(), "deleted")?;
     write_many(dir.path(), &files, "ignored")?;
     write(dir.path(), &[(".git/info/exclude", "many")])?;
-    let losses = repo.rebase_losses(&deleted, Some(&format!("{deleted}^")), &["i".into()])?;
+    let losses =
+        repo.losses()
+            .taking_back(&deleted, Some(&format!("{deleted}^")), &["i".into()])?;
     assert_eq!(losses, [DiscardLoss::Ignored(files)]);
     Ok(())
 }

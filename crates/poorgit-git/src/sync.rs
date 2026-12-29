@@ -288,7 +288,7 @@ impl Repo {
         // git keeps it itself if it conflicted.
         let entries = self.reading(["stash", "list", "--format=%H"]).stdout()?;
         if entries.lines().any(|entry| entry == stashed.as_bytes())
-            || self.only_staged_in(stashed)?.is_empty()
+            || self.losses().only_staged_in(stashed)?.is_empty()
         {
             return Ok(());
         }
@@ -756,7 +756,7 @@ impl Repo {
                          has uncommitted changes"
                     );
                 }
-                for loss in worktree.losses_restoring(&upstream)? {
+                for loss in worktree.losses().restoring(&upstream)? {
                     if let DiscardLoss::Ignored(paths) = loss {
                         bail!(
                             "Cannot fast-forward '{branch}' because it would overwrite {}, which \
@@ -793,7 +793,11 @@ impl Repo {
                 let mut args = Vec::new();
                 if behind {
                     args.extend(["merge", "--ff-only", "--no-overwrite-ignore"]);
-                    args.extend(Repo::open(worktree, &self.git)?.without_losing_staged()?);
+                    args.extend(
+                        Repo::open(worktree, &self.git)?
+                            .losses()
+                            .without_losing_staged()?,
+                    );
                 } else {
                     args.extend(["reset", "--keep"]);
                 }

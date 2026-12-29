@@ -73,7 +73,7 @@ impl Repo {
                     })
         };
 
-        let entries = self.tree_entries_at(hash, path)?;
+        let entries = self.losses().tree_entries_at(hash, path)?;
         if entries.is_empty() {
             let short = crate::short_hash(hash);
             bail!("{path} isn't in {short}, so there is nothing to check out");

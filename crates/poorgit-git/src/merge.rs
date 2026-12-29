@@ -54,7 +54,7 @@ impl Repo {
                 .into_iter()
                 .chain(args.split_whitespace())
                 .chain(variant_args.iter().copied())
-                .chain(self.without_losing_staged()?)
+                .chain(self.losses().without_losing_staged()?)
                 .chain([name.trim_end()]),
         );
         command.env.extend(crate::rebase::english_without_editor());
@@ -131,7 +131,7 @@ impl Repo {
             Vec::new()
         };
         let changes = bases.into_iter().map(|base| (base, tip.clone()));
-        self.losses_applying_to(changes, elsewhere)
+        self.losses().applying_to(changes, elsewhere)
     }
 
     /// The files that merging `tip` writes where it doesn't have them, as `HEAD` renamed their
@@ -145,19 +145,19 @@ impl Repo {
             return Ok(Vec::new());
         }
         match merged.stdout.lines().next() {
-            Some(tree) => self.deleted_between(tree.to_str()?, "HEAD"),
+            Some(tree) => self.losses().deleted_between(tree.to_str()?, "HEAD"),
             None => Ok(Vec::new()),
         }
     }
 
     /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_replaying(hashes, false)
+        self.losses().replaying(hashes, false)
     }
 
     /// What reverting `hashes` would lose for good, as `merge_losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses_replaying(hashes, true)
+        self.losses().replaying(hashes, true)
     }
 
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.

@@ -71,7 +71,7 @@ impl RepoStash<'_> {
         let popped = self.run_apply(&["pop", "--index", "--quiet"], 0);
         // git changes nothing where what was staged doesn't apply.
         if popped.is_err() && !self.repo.working_tree().has_changes_to_tracked_files()? {
-            if self.repo.only_staged_in("stash@{0}")?.is_empty() {
+            if self.repo.losses().only_staged_in("stash@{0}")?.is_empty() {
                 return self.pop(0);
             }
             self.apply(0)?;
@@ -341,7 +341,7 @@ impl RepoStash<'_> {
     /// put back untracked files over others.
     pub fn losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
         let entry = stash_ref(index);
-        self.repo.losses_applying([(format!("{entry}^1"), entry)])
+        self.repo.losses().applying([(format!("{entry}^1"), entry)])
     }
 }
 

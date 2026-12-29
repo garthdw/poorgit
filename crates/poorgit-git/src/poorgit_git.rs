@@ -79,5 +79,7 @@ pub use sync::{
 pub use watch::Watch;
 pub use worktrees::Worktree;
 
+pub use losses::RepoLosses;
+
 #[cfg(test)]
 mod tests;

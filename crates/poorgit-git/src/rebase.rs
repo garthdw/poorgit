@@ -311,9 +311,9 @@ impl Repo {
                 bail!("there are no commits above the marked base commit to rebase");
             }
         }
-        let mut written = self.deleted_between(&rebase.branch, "HEAD")?;
-        written.extend(self.deleted_since(Some(rebase.base()))?);
-        self.losses_stashing(written)
+        let mut written = self.losses().deleted_between(&rebase.branch, "HEAD")?;
+        written.extend(self.losses().deleted_since(Some(rebase.base()))?);
+        self.losses().stashing(written)
     }
 
     /// What resumes a rebase a lock stopped partway through.
@@ -575,13 +575,13 @@ impl Repo {
                 None => Vec::new(),
             },
             (Operation::ApplyPatches, OperationStep::Abort) => {
-                self.losses_restoring("ORIG_HEAD")?
+                self.losses().restoring("ORIG_HEAD")?
             }
             (Operation::CherryPick | Operation::Revert, OperationStep::Abort) => {
                 let from = self.sequencer_head();
-                self.losses_restoring(from.as_deref().unwrap_or("HEAD"))?
+                self.losses().restoring(from.as_deref().unwrap_or("HEAD"))?
             }
-            _ => self.losses_restoring("HEAD")?,
+            _ => self.losses().restoring("HEAD")?,
         };
         let left = match (operation, step) {
             (_, OperationStep::Abort) => Vec::new(),
@@ -604,8 +604,8 @@ impl Repo {
                 _ => {}
             }
         }
-        losses.extend(self.losses_replaying(&picked, false)?);
-        losses.extend(self.losses_replaying(&reverted, true)?);
+        losses.extend(self.losses().replaying(&picked, false)?);
+        losses.extend(self.losses().replaying(&reverted, true)?);
         Ok(losses)
     }
 

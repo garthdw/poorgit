@@ -427,9 +427,11 @@ impl<'run> Runner<'run> {
     {
         let Self { repo, git, .. } = self;
         let commits = &mut Commits::new(repo, git);
-        let replaying = |base: &Option<String>| repo.replay_losses(base.as_deref(), None);
+        let replaying = |base: &Option<String>| repo.losses().rebasing(base.as_deref(), None);
         let editing = |stop: RebaseStop| -> Result<Plan<'op>> {
-            let losses = repo.replay_losses(stop.base.as_deref(), Some(&stop.edit))?;
+            let losses = repo
+                .losses()
+                .rebasing(stop.base.as_deref(), Some(&stop.edit))?;
             Ok(Plan::new(losses, move || self.start(&stop)))
         };
         Ok(match op {
@@ -520,7 +522,7 @@ impl<'run> Runner<'run> {
                 base: Some(base),
             } => {
                 let unpushed = repo.unpushed(Some(base))?;
-                let losses = repo.losses_checking_out(base)?;
+                let losses = repo.losses().checking_out(base)?;
                 Plan::new(losses.clone(), move || {
                     let message = format!("Auto-stashing changes for creating new branch {name}");
                     stashed_around(repo, &message, || {
@@ -584,7 +586,9 @@ impl<'run> Runner<'run> {
             }
             RebaseOp::DiscardFromCommit { hash, paths } => {
                 let stop = commits.stop_at(hash)?;
-                let losses = repo.rebase_losses(hash, stop.base.as_deref(), paths)?;
+                let losses = repo
+                    .losses()
+                    .taking_back(hash, stop.base.as_deref(), paths)?;
                 Plan::new(losses, move || {
                     self.run_patch_steps(PatchStep::discarding_files(hash, &stop, paths))
                 })
@@ -672,7 +676,7 @@ impl<'run> Runner<'run> {
             }),
             RebaseOp::AmendTo(hash) => {
                 let base = commits.base_of(hash)?;
-                Plan::new(repo.amending_losses(base.as_deref())?, move || {
+                Plan::new(repo.losses().amending(base.as_deref())?, move || {
                     let editor = self.sequence_editor()?;
                     ended(repo, repo.amend_into_commit(editor, base.as_deref(), hash))
                 })
@@ -686,7 +690,7 @@ impl<'run> Runner<'run> {
             RebaseOp::CreateFixup(hash) => {
                 let into_branch = commits.fixup_into_branch(hash)?;
                 let losses = match &into_branch {
-                    Some(IntoBranch { base, .. }) => repo.amending_losses(base.as_deref())?,
+                    Some(IntoBranch { base, .. }) => repo.losses().amending(base.as_deref())?,
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
@@ -704,7 +708,7 @@ impl<'run> Runner<'run> {
                 let into_branch = commits.fixup_into_branch(hash)?;
                 let losses = match &into_branch {
                     Some(IntoBranch { base, .. }) if with_changes => {
-                        repo.amending_losses(base.as_deref())?
+                        repo.losses().amending(base.as_deref())?
                     }
                     Some(IntoBranch { base, .. }) => replaying(base)?,
                     None => Vec::new(),

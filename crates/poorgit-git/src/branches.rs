@@ -40,7 +40,7 @@ impl Repo {
         accepted: &[DiscardLoss],
     ) -> Result<()> {
         let overwrites =
-            !accepted.is_empty() && !loses_more(&self.losses_checking_out(to)?, accepted);
+            !accepted.is_empty() && !loses_more(&self.losses().checking_out(to)?, accepted);
         let ignored = if overwrites {
             "--overwrite-ignore"
         } else {
@@ -60,7 +60,7 @@ impl Repo {
             .iter()
             .any(|reason| said.contains(reason))
         {
-            let losses = self.losses_checking_out(to)?;
+            let losses = self.losses().checking_out(to)?;
             if !losses.is_empty() {
                 return Err(WouldLose(losses).into());
             }

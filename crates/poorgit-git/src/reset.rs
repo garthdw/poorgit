@@ -287,8 +287,9 @@ impl RepoReset<'_> {
         }
         let written = self
             .repo
+            .losses()
             .deleted(&[&["diff"], &DELETED[..], &[to, "--"]].concat())?;
-        let places = self.repo.in_the_way(&written)?;
+        let places = self.repo.losses().in_the_way(&written)?;
         for place in &places {
             if let Some(repository) = self.repository_at(&self.repo.full_path(place.as_bstr())?)? {
                 bail!(

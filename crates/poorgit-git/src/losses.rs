@@ -13,7 +13,7 @@ use crate::paths::{exists, in_worktree, is_directory, is_within, nul_separated};
 use crate::{DiscardLoss, Repo, TodoCommand, TodoEdit};
 
 /// What has a git command that prints a diff list the files it deletes or replaces, for
-/// `Repo::deleted`.
+/// `RepoLosses::deleted`.
 pub(crate) const DELETED: [&str; 4] = ["--raw", "-z", "--no-renames", "--diff-filter=DT"];
 
 /// Lists the ignored files at the paths that follow.
@@ -51,27 +51,40 @@ fn written(diff: &[u8]) -> Vec<Written> {
     written
 }
 
+/// What operations would lose for good.
+#[derive(Clone, Copy)]
+pub struct RepoLosses<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// What operations would lose for good.
+    pub fn losses(&self) -> RepoLosses<'_> {
+        RepoLosses { repo: self }
+    }
+}
+
+impl RepoLosses<'_> {
     /// What a rebase onto `base`, or from the root, that takes the files at `paths` back to what
     /// they were before commit `hash`, would lose for good.
-    pub fn rebase_losses(
+    pub fn taking_back(
         &self,
         hash: &str,
         base: Option<&str>,
         paths: &[BString],
     ) -> Result<Vec<DiscardLoss>> {
         let mut written = self.deleted_since(base)?;
-        if let Some(parent) = self.first_parent(hash)? {
+        if let Some(parent) = self.repo.first_parent(hash)? {
             let chosen: BTreeSet<&BString> = paths.iter().collect();
             let taken_back = self.deleted_between(&parent, hash)?.into_iter();
             written.extend(taken_back.filter(|written| chosen.contains(&written.path)));
         }
-        self.losses_stashing(written)
+        self.stashing(written)
     }
 
     /// What a rebase of the commits above `base`, or of all of them, with its todos changed by
     /// `edit`, would lose for good.
-    pub fn replay_losses(
+    pub fn rebasing(
         &self,
         base: Option<&str>,
         edit: Option<&TodoEdit>,
@@ -90,58 +103,61 @@ impl Repo {
                 written.push(deleted);
             }
         }
-        self.losses_stashing(written)
+        self.stashing(written)
     }
 
     /// What amending a commit with what is staged, by a rebase onto `base` or from the root, would
     /// lose for good.
-    pub fn amending_losses(&self, base: Option<&str>) -> Result<Vec<DiscardLoss>> {
+    pub fn amending(&self, base: Option<&str>) -> Result<Vec<DiscardLoss>> {
         let mut written = self.deleted_since(base)?;
         let staged = [&["diff", "--cached"], &DELETED[..], &["HEAD", "--"]].concat();
         written.extend(self.deleted(&staged)?);
-        self.losses_writing(written)
+        self.writing(written)
     }
 
     /// What a rebase that stashes changes around it, and writes `written`, would lose for good.
-    pub(crate) fn losses_stashing(&self, written: Vec<Written>) -> Result<Vec<DiscardLoss>> {
-        let mut losses = self.losses_writing(written)?;
-        losses.extend(self.staged_losses()?);
+    pub(crate) fn stashing(&self, written: Vec<Written>) -> Result<Vec<DiscardLoss>> {
+        let mut losses = self.writing(written)?;
+        losses.extend(self.staged()?);
         // git does a hard reset once it has stashed changes.
-        if self.working_tree().has_changes_to_tracked_files()? {
-            losses.extend(loss(DiscardLoss::Overwritten, self.reset().hidden_edits()?));
+        if self.repo.working_tree().has_changes_to_tracked_files()? {
+            losses.extend(loss(
+                DiscardLoss::Overwritten,
+                self.repo.reset().hidden_edits()?,
+            ));
         }
         Ok(losses)
     }
 
     /// What checking out commit `to` in place of `HEAD` would lose for good of the ignored files in
     /// its way. git refuses to lose other untracked ones.
-    pub fn losses_checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+    pub fn checking_out(&self, to: &str) -> Result<Vec<DiscardLoss>> {
         // What an unborn branch has in the way is left to git's error.
-        if !self.has_commits()? {
+        if !self.repo.has_commits()? {
             return Ok(Vec::new());
         }
         let written = self.deleted_between(to, "HEAD")?;
-        self.ignored_losses(&self.in_the_way(&written)?)
+        self.ignored(&self.in_the_way(&written)?)
     }
 
     /// What taking the index and working tree back to commit `to`, as `git reset --merge` does, would
     /// lose for good of the ignored files in the way.
-    pub(crate) fn losses_restoring(&self, to: &str) -> Result<Vec<DiscardLoss>> {
+    pub(crate) fn restoring(&self, to: &str) -> Result<Vec<DiscardLoss>> {
         let staged = [&["diff", "--cached"], &DELETED[..], &[to, "--"]].concat();
-        self.ignored_losses(&self.in_the_way(&self.deleted(&staged)?)?)
+        self.ignored(&self.in_the_way(&self.deleted(&staged)?)?)
     }
 
     /// What applying `changes`, each from one commit to another, to `HEAD` would lose for good of
     /// the ignored files in the way. A conflict over a file that `HEAD` deleted writes it too.
-    pub(crate) fn losses_applying(
+    pub(crate) fn applying(
         &self,
         changes: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Vec<DiscardLoss>> {
-        self.losses_applying_to(changes, Vec::new())
+        self.applying_to(changes, Vec::new())
     }
 
     /// As `losses_applying`, with what else is `written`.
-    pub(crate) fn losses_applying_to(
+    pub(crate) fn applying_to(
         &self,
         changes: impl IntoIterator<Item = (String, String)>,
         mut written: Vec<Written>,
@@ -151,16 +167,12 @@ impl Repo {
             let diff = ["diff-tree", "-r", "--diff-filter=M"];
             written.extend(self.deleted(&[&diff[..], &DELETED[..], &[&to, &from, "--"]].concat())?);
         }
-        self.ignored_losses(&self.in_the_way(&written)?)
+        self.ignored(&self.in_the_way(&written)?)
     }
 
     /// What replaying commits on `HEAD`, or where `reverse`, reverting them, would lose for good, as
     /// `losses_applying`. A merge's changes are those from its first parent.
-    pub(crate) fn losses_replaying(
-        &self,
-        hashes: &[String],
-        reverse: bool,
-    ) -> Result<Vec<DiscardLoss>> {
+    pub(crate) fn replaying(&self, hashes: &[String], reverse: bool) -> Result<Vec<DiscardLoss>> {
         if hashes.is_empty() {
             return Ok(Vec::new());
         }
@@ -169,31 +181,34 @@ impl Repo {
         // Backwards, for what a commit has where there is a submodule.
         let backwards: &[&str] = if reverse { &[] } else { &["-R"] };
         let log = [&log[..], &each, &["--diff-filter=M"], &DELETED, backwards].concat();
-        let written = written(&self.reading(&log).stdout_given(&hashes.join("\n"))?);
-        self.ignored_losses(&self.in_the_way(&written)?)
+        let written = written(&self.repo.reading(&log).stdout_given(&hashes.join("\n"))?);
+        self.ignored(&self.in_the_way(&written)?)
     }
 
     /// The staged changes that git would lose by stashing the changes itself, as `--autostash` has
     /// it, since it puts back only the files on disk: those that the file on disk is without.
-    pub fn staged_losses(&self) -> Result<Vec<DiscardLoss>> {
-        if !self.has_commits()? {
+    pub fn staged(&self) -> Result<Vec<DiscardLoss>> {
+        if !self.repo.has_commits()? {
             return Ok(Vec::new());
         }
         let staged = ["diff", "--cached", "--name-status", "-z", "--no-renames"];
         let diff = self
+            .repo
             .reading([&staged[..], &["HEAD", "--"]].concat())
             .stdout()?;
         let mut fields = nul_separated(&diff);
         let mut staged = BTreeSet::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
             // git puts a new file that was deleted since back as it was staged.
-            if status != b"A" || exists(&self.full_path(path.as_bstr())?) {
+            if status != b"A" || exists(&self.repo.full_path(path.as_bstr())?) {
                 staged.insert(path.as_bstr());
             }
         }
         let paths: Vec<&BStr> = staged.iter().copied().collect();
         // Those staged to be deleted but kept on disk, which git refuses to stash if not ignored.
-        let ignored = self.git_on_paths(self.reading(LIST_IGNORED), &paths)?;
+        let ignored = self
+            .repo
+            .git_on_paths(self.repo.reading(LIST_IGNORED), &paths)?;
         let mut lost: BTreeSet<String> = nul_separated(&ignored)
             .filter(|path| staged.contains(path.as_bstr()))
             .map(|path| path.to_str_lossy().into_owned())
@@ -206,7 +221,10 @@ impl Repo {
     pub(crate) fn only_staged_in(&self, stash: &str) -> Result<Vec<String>> {
         let [head, index] = ["^1", "^2"].map(|parent| format!("{stash}{parent}"));
         let staged = ["diff", "--name-only", "-z", "--no-renames", &head, &index];
-        let staged = self.reading([&staged[..], &["--"]].concat()).stdout()?;
+        let staged = self
+            .repo
+            .reading([&staged[..], &["--"]].concat())
+            .stdout()?;
         let paths: Vec<&BStr> = nul_separated(&staged).map(BStr::new).collect();
         self.only_staged(
             [&[&head, &index], &[&index, stash], &[&head, stash]],
@@ -217,7 +235,7 @@ impl Repo {
     /// What has a merge stash no changes itself, as `merge.autoStash` may have it do, where that
     /// would lose staged ones: git refuses if it can't go on over them.
     pub(crate) fn without_losing_staged(&self) -> Result<Option<&'static str>> {
-        let loses = !self.staged_losses()?.is_empty();
+        let loses = !self.staged()?.is_empty();
         Ok(loses.then_some("--no-autostash"))
     }
 
@@ -241,7 +259,7 @@ impl Repo {
     /// The files that `diff`, a git command given `DELETED`, says are deleted or replaced, for git
     /// to write again.
     pub(crate) fn deleted(&self, diff: &[&str]) -> Result<Vec<Written>> {
-        Ok(written(&self.reading(diff).stdout()?))
+        Ok(written(&self.repo.reading(diff).stdout()?))
     }
 
     /// The files and directories git would overwrite or delete to write `written`.
@@ -253,8 +271,8 @@ impl Repo {
             is_stashed,
         } in written
         {
-            let full = self.full_path(path.as_bstr())?;
-            let place = self.file_above(&full).unwrap_or(&full);
+            let full = self.repo.full_path(path.as_bstr())?;
+            let place = self.repo.file_above(&full).unwrap_or(&full);
             let is_kept = if is_directory(place) {
                 // git leaves the directory of a submodule alone.
                 *is_submodule
@@ -262,7 +280,7 @@ impl Repo {
                 *is_stashed && place == full
             };
             if exists(place) && !is_kept {
-                in_the_way.extend(in_worktree(place, &self.workdir).map(BStr::to_owned));
+                in_the_way.extend(in_worktree(place, &self.repo.workdir).map(BStr::to_owned));
             }
         }
         Ok(in_the_way.into_iter().collect())
@@ -276,7 +294,7 @@ impl Repo {
         base: Option<&str>,
         path: &BStr,
     ) -> Result<bool> {
-        if !exists(&self.full_path(path)?) {
+        if !exists(&self.repo.full_path(path)?) {
             return Ok(false);
         }
         let log = ["log", "--format=%H", "--no-show-signature"];
@@ -284,13 +302,15 @@ impl Repo {
         if let Some(base) = base {
             let in_base = match gix::ObjectId::from_hex(base.as_bytes()) {
                 Ok(id) => self
+                    .repo
                     .gix
                     .find_commit(id)?
                     .tree()?
                     .lookup_entry_by_path(gix::path::from_bstr(path)?)?
                     .is_some(),
                 Err(_) => !self
-                    .git_on_paths(self.reading(["ls-tree", base, "--"]), &[path])?
+                    .repo
+                    .git_on_paths(self.repo.reading(["ls-tree", base, "--"]), &[path])?
                     .is_empty(),
             };
             if in_base {
@@ -299,7 +319,7 @@ impl Repo {
             log.extend(["--not", base]);
         }
         log.push("--");
-        let changed = self.git_on_paths(self.reading(&log), &[path])?;
+        let changed = self.repo.git_on_paths(self.repo.reading(&log), &[path])?;
         Ok(changed
             .to_str()?
             .lines()
@@ -330,7 +350,7 @@ impl Repo {
         }
 
         let id = gix::ObjectId::from_hex(hash.as_bytes())?;
-        let tree = self.gix.find_commit(id)?.tree()?;
+        let tree = self.repo.gix.find_commit(id)?.tree()?;
         let mut out = Vec::new();
         if path == b".".as_bstr() {
             collect(tree, b"".as_bstr(), &mut out)?;
@@ -352,7 +372,7 @@ impl Repo {
     /// taken the place of a directory, or a directory that of a file. Fails for an untracked file
     /// that isn't ignored, which git refuses to overwrite only while no `.gitignore` it goes
     /// through ignores it.
-    fn losses_writing(&self, mut written: Vec<Written>) -> Result<Vec<DiscardLoss>> {
+    fn writing(&self, mut written: Vec<Written>) -> Result<Vec<DiscardLoss>> {
         let uncommitted = [&["diff"], &DELETED[..], &["HEAD", "--"]].concat();
         let uncommitted = self.deleted(&uncommitted)?.into_iter();
         written.extend(uncommitted.map(|written| Written {
@@ -361,8 +381,12 @@ impl Repo {
         }));
         let in_the_way = self.in_the_way(&written)?;
         let refused = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
-        if let Some(path) =
-            nul_separated(&self.git_on_paths(self.reading(refused), &in_the_way)?).next()
+        if let Some(path) = nul_separated(
+            &self
+                .repo
+                .git_on_paths(self.repo.reading(refused), &in_the_way)?,
+        )
+        .next()
         {
             bail!(
                 "{} is untracked, and the rebase would overwrite it. You need to move, commit or \
@@ -370,19 +394,26 @@ impl Repo {
                 path.as_bstr()
             );
         }
-        self.ignored_losses(&in_the_way)
+        self.ignored(&in_the_way)
     }
 
     /// What would be lost for good of the ignored files, and submodules, at `in_the_way`.
-    fn ignored_losses(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
-        let lost = self.git_on_paths(self.reading(LIST_IGNORED), in_the_way)?;
+    fn ignored(&self, in_the_way: &[BString]) -> Result<Vec<DiscardLoss>> {
+        let lost = self
+            .repo
+            .git_on_paths(self.repo.reading(LIST_IGNORED), in_the_way)?;
         let lost: BTreeSet<&[u8]> = nul_separated(&lost).collect();
         let mut lost_paths = lost
             .iter()
-            .map(|path| Ok(self.workdir.join(gix::path::from_bstr(path.as_bstr())?)))
+            .map(|path| {
+                Ok(self
+                    .repo
+                    .workdir
+                    .join(gix::path::from_bstr(path.as_bstr())?))
+            })
             .collect::<Result<BTreeSet<PathBuf>>>()?;
         // git deletes a submodule, or files in it, along with what isn't committed there.
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         for entry in index.entries() {
             let submodule = entry.path(&index);
             if entry.mode == Mode::COMMIT
@@ -390,10 +421,10 @@ impl Repo {
                     is_within(place.as_bstr(), submodule) || is_within(submodule, place.as_bstr())
                 })
             {
-                lost_paths.insert(self.full_path(submodule)?);
+                lost_paths.insert(self.repo.full_path(submodule)?);
             }
         }
-        let mut losses = self.discard().losses(&lost_paths)?;
+        let mut losses = self.repo.discard().losses(&lost_paths)?;
         // Those that end so are repositories.
         let files = lost.iter().filter(|path| !path.ends_with(b"/"));
         let files = files.map(|path| path.to_str_lossy());
@@ -438,8 +469,9 @@ impl Repo {
     ) -> Result<BTreeMap<BString, Option<u64>>> {
         let diff = ["diff", "--raw", "--no-abbrev", "--numstat", "-z"];
         let options = ["--no-renames", "--ignore-submodules=dirty", MYERS];
-        let diff = self.git_on_paths(
-            self.reading([&diff[..], &options, from_to, &["--"]].concat()),
+        let diff = self.repo.git_on_paths(
+            self.repo
+                .reading([&diff[..], &options, from_to, &["--"]].concat()),
             paths,
         )?;
         let mut sizes = BTreeMap::new();
@@ -486,7 +518,8 @@ impl Repo {
         let options = ["--no-ext-diff", "--no-textconv", "--no-renames"];
         let diff = [&diff[..], &options, from_to, &["--"]].concat();
         let changed = self
-            .git_on_paths(self.reading(&diff), &[path])?
+            .repo
+            .git_on_paths(self.repo.reading(&diff), &[path])?
             .lines()
             .skip_while(|line| !line.starts_with(b"@@"))
             .filter(|line| line.starts_with(b"+") || line.starts_with(b"-"))
@@ -499,9 +532,9 @@ impl Repo {
     fn are_text(&self, path: &BStr, blobs: &[&[u8]]) -> Result<bool> {
         for hash in blobs {
             let hash = gix::ObjectId::from_hex(hash)?;
-            let full = self.full_path(path)?;
+            let full = self.repo.full_path(path)?;
             let content = if !hash.is_null() {
-                self.gix.find_object(hash)?.detach().data
+                self.repo.gix.find_object(hash)?.detach().data
             } else if full.is_file() {
                 std::fs::read(full)?
             } else {
