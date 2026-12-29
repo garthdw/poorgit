@@ -73,13 +73,13 @@ export class Fixture {
 
   /** Has `gh` answer as at first, and forgets what it was asked. */
   reset(): void {
-    fs.copyFileSync(this.initial, this.answers);
+    this.replaceAnswers(fs.readFileSync(this.initial, "utf8"));
     fs.writeFileSync(this.requests, "");
   }
 
   /** Has the pull request get a commit that changes `count` again. */
   pushCommit(): void {
-    fs.copyFileSync(this.moved, this.answers);
+    this.replaceAnswers(fs.readFileSync(this.moved, "utf8"));
   }
 
   /** What was asked of `gh` that has `text` in it. */
@@ -91,7 +91,14 @@ export class Fixture {
   /** Has `gh` give `answer` from now on. */
   answer(answer: Answer): void {
     const answers: Answer[] = JSON.parse(fs.readFileSync(this.answers, "utf8"));
-    fs.writeFileSync(this.answers, JSON.stringify([answer, ...answers]));
+    this.replaceAnswers(JSON.stringify([answer, ...answers]));
+  }
+
+  /** In one step, as a `gh` that a refresh started may be reading them. */
+  private replaceAnswers(answers: string): void {
+    const replacement = `${this.answers}.new`;
+    fs.writeFileSync(replacement, answers);
+    fs.renameSync(replacement, this.answers);
   }
 
   private get gh(): string {
