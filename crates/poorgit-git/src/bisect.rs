@@ -7,7 +7,8 @@ use anyhow::Result;
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
 
-use crate::{Refs, Repo, check_output};
+use crate::command::check_output;
+use crate::{Refs, Repo};
 
 /// The bisect under way.
 #[derive(Debug, Clone, PartialEq, Eq)]

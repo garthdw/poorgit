@@ -6,9 +6,9 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 
 use std::path::Path;
 
+use crate::command::{ENGLISH, with_temporary_index};
 use crate::{
-    CommitChanges, DiffOptions, ENGLISH, Operation, OperationStep, Ran, Repo, TodoEdit, short_hash,
-    with_temporary_index,
+    CommitChanges, DiffOptions, Operation, OperationStep, Ran, Repo, TodoEdit, short_hash,
 };
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
@@ -275,7 +275,7 @@ impl Repo {
                     &paths,
                     &options.plain(),
                 )?;
-                crate::only_files(&mut command, &paths)?;
+                crate::command::only_files(&mut command, &paths)?;
                 let output = command.stdout()?;
                 String::from_utf8(output)
                     .context("can't build a patch from a diff that isn't UTF-8")

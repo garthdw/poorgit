@@ -1,0 +1,312 @@
+use std::collections::HashSet;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use gix::bstr::{BStr, ByteSlice};
+
+use crate::command::{check_output, display_args, failure_output, with_temporary_index};
+use crate::{DiscardLoss, Head, Repo, Reset, ResetMode, discard};
+
+/// Which changes a stash takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashKind {
+    /// Those to tracked files.
+    Tracked,
+    /// Those to tracked files, leaving the staged ones in place too.
+    KeepIndex,
+    /// Every one, untracked files included.
+    IncludeUntracked,
+    /// Every one, untracked files included, leaving the index and working tree as they are.
+    Snapshot,
+    /// The staged ones.
+    Staged,
+    /// Those to tracked files that aren't staged.
+    Unstaged,
+}
+
+impl Repo {
+    /// Runs `change` with the changes to tracked files stashed as `message`, if there are any,
+    /// and applies them again after, even if it fails.
+    pub fn with_auto_stash(
+        &self,
+        message: &str,
+        change: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if !self.has_changes_to_tracked_files()? {
+            return change();
+        }
+        self.stash_tracked(message)?;
+        let changed = change();
+        let Err(kept) = self.unstash(message) else {
+            return changed;
+        };
+        match changed {
+            Ok(()) => Err(kept),
+            Err(error) => bail!("{error:#}\n\n{kept}"),
+        }
+    }
+
+    /// Pops the newest stash entry, `message`, with what was staged staged again if it still
+    /// applies.
+    pub fn unstash(&self, message: &str) -> Result<()> {
+        self.pop_with_index().map_err(|error| {
+            anyhow!("Your changes are still in the stash, as \"{message}\": {error:#}")
+        })
+    }
+
+    fn pop_with_index(&self) -> Result<()> {
+        let popped = self.apply_stash(&["pop", "--index", "--quiet"], 0);
+        // git changes nothing where what was staged doesn't apply.
+        if popped.is_err() && !self.has_changes_to_tracked_files()? {
+            if self.only_staged_in("stash@{0}")?.is_empty() {
+                return self.stash_pop(0);
+            }
+            self.stash_apply(0)?;
+            bail!("The files are as they were, but what was staged couldn't be staged again");
+        }
+        popped
+    }
+
+    /// Stashes the changes to tracked files as `message`, failing where that would lose anything.
+    pub fn stash_tracked(&self, message: &str) -> Result<()> {
+        // git does a hard reset once it has stashed them.
+        self.check_overwrites_nothing("HEAD")?;
+        if self.operation_ended_by(ResetMode::Hard).is_some() {
+            bail!(
+                "stashing your changes would end what is under way. You need to finish or abort \
+                 it first."
+            );
+        }
+        self.stash_push(StashKind::Tracked, message)
+    }
+
+    /// What stashing the changes `kind` takes would lose for good: git does a hard reset once it has
+    /// stashed them.
+    pub fn stash_push_losses(&self, kind: StashKind) -> Result<Vec<DiscardLoss>> {
+        match kind {
+            StashKind::Snapshot | StashKind::Unstaged => return Ok(Vec::new()),
+            StashKind::Staged => {
+                return Ok(Vec::from_iter(self.operation_ended_by(ResetMode::Mixed)));
+            }
+            StashKind::Tracked | StashKind::KeepIndex | StashKind::IncludeUntracked => {}
+        }
+        let takes_untracked = kind == StashKind::IncludeUntracked;
+        let resets = takes_untracked || self.has_changes_to_tracked_files()?;
+        if !resets {
+            return Ok(Vec::new());
+        }
+        let mut overwritten = self.overwritten_by_reset("HEAD")?;
+        if takes_untracked {
+            let untracked = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
+            let untracked = self.git_on_paths(self.reading(untracked), &overwritten)?;
+            let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
+            overwritten.retain(|path| !stashed.contains(path.as_slice()));
+        }
+        let mut losses = Vec::from_iter(self.operation_ended_by(ResetMode::Hard));
+        losses.extend(discard::loss(DiscardLoss::Overwritten, &overwritten));
+        Ok(losses)
+    }
+
+    /// Stashes the changes `kind` takes, with `message` if there is one.
+    pub fn stash_push(&self, kind: StashKind, message: &str) -> Result<()> {
+        let mut args = vec!["stash", "push"];
+        args.extend(match kind {
+            StashKind::Tracked => None,
+            StashKind::KeepIndex => Some("--keep-index"),
+            StashKind::IncludeUntracked => Some("--include-untracked"),
+            StashKind::Snapshot => return self.stash_snapshot(message),
+            StashKind::Staged => return self.stash_staged(message),
+            StashKind::Unstaged => return self.stash_unstaged(message),
+        });
+        if !message.trim().is_empty() {
+            args.extend(["-m", message]);
+        }
+        self.run_git(&args)
+    }
+
+    /// Stores a stash entry as `git stash push --include-untracked` would make it. `git stash
+    /// create` leaves the files alone, but can't take untracked ones, so they are added to what
+    /// it makes.
+    fn stash_snapshot(&self, message: &str) -> Result<()> {
+        let untracked = self
+            .reading(["ls-files", "-z", "--others", "--exclude-standard"])
+            .stdout()?;
+        // Those that end so are repositories, which git doesn't stash either.
+        let untracked: Vec<&BStr> = discard::nul_separated(&untracked)
+            .filter(|path| !path.ends_with(b"/"))
+            .map(BStr::new)
+            .collect();
+        let tracked = self.writing(["stash", "create"]).line()?;
+        let (tree, index) = if tracked.is_empty() {
+            if untracked.is_empty() {
+                bail!("There are no changes to stash");
+            }
+            ("HEAD^{tree}".to_owned(), "HEAD^{tree}".to_owned())
+        } else {
+            (
+                format!("{tracked}^{{tree}}"),
+                format!("{tracked}^2^{{tree}}"),
+            )
+        };
+        let untracked_tree = if untracked.is_empty() {
+            None
+        } else {
+            let tree = with_temporary_index(|env| {
+                self.git_on_paths(
+                    self.writing(["add", "--sparse", "--"]).with_env(env),
+                    &untracked,
+                )?;
+                self.writing(["write-tree"]).with_env(env).stdout()
+            })?;
+            Some(tree.to_str_lossy().trim().to_owned())
+        };
+        self.store_stash("HEAD", &tree, &index, untracked_tree.as_deref(), message)
+    }
+
+    /// Stashes the staged changes, as `git stash push --staged` does, but leaving no entry where
+    /// they can't be told from the unstaged ones.
+    fn stash_staged(&self, message: &str) -> Result<()> {
+        let plan = self.plan_reset(&Reset::Staged)?;
+        let index = self.writing(["write-tree"]).line()?;
+        self.store_stash("HEAD", &index, &index, None, message)?;
+        let Err(error) = self.carry_out_reset(&plan) else {
+            return Ok(());
+        };
+        // The index still has them all.
+        self.stash_drop(0)?;
+        Err(error)
+    }
+
+    /// Stashes the unstaged changes to tracked files. Unlike lazygit, which commits the staged ones
+    /// meanwhile, it moves no branch and runs no hooks: the entry's base is a commit of the index.
+    fn stash_unstaged(&self, message: &str) -> Result<()> {
+        let plan = self.plan_reset(&Reset::Unstaged)?;
+        if plan.losses().is_empty() {
+            bail!("There are no unstaged changes to stash");
+        }
+        let changes = self.writing(["stash", "create"]).line()?;
+        let index = self.writing(["write-tree"]).line()?;
+        let base = self.commit_tree(&index, &["HEAD"], "staged changes")?;
+        let tree = format!("{changes}^{{tree}}");
+        self.store_stash(&base, &tree, &index, None, message)?;
+        // Some of the files may be restored by then, so the entry stays.
+        self.carry_out_reset(&plan)
+            .context("The changes are in the stash, but couldn't be taken out of the files")
+    }
+
+    /// Stores a stash entry of the changes from commit `base` to `tree`, laid out and named as
+    /// git's own are, with the trees of the index and of any untracked files.
+    fn store_stash(
+        &self,
+        base: &str,
+        tree: &str,
+        index: &str,
+        untracked: Option<&str>,
+        message: &str,
+    ) -> Result<()> {
+        let branch = match self.head()? {
+            Head::Branch(name) => name,
+            Head::Detached(_) => "(no branch)".into(),
+        };
+        let at = self
+            .reading(["log", "-1", "--no-show-signature", "--format=%h %s"])
+            .line()?;
+        let at = format!("{branch}: {at}");
+        let message = match message.trim() {
+            "" => format!("WIP on {at}"),
+            message => format!("On {branch}: {message}"),
+        };
+        let index = self.commit_tree(index, &[base], &format!("index on {at}"))?;
+        let untracked = untracked
+            .map(|tree| self.commit_tree(tree, &[], &format!("untracked files on {at}")))
+            .transpose()?;
+        let mut parents = vec![base, &index];
+        parents.extend(untracked.as_deref());
+        let stash = self.commit_tree(tree, &parents, &message)?;
+        self.run_git(&["stash", "store", "-m", &message, &stash])
+    }
+
+    /// Makes a commit that nothing leads to yet.
+    fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+        let parents = parents.iter().flat_map(|parent| ["-p", *parent]);
+        let args = ["commit-tree", tree, "-m", message].into_iter();
+        self.writing(args.chain(parents).collect::<Vec<_>>()).line()
+    }
+
+    /// The index of the stash entry of commit `hash`, which changes as others come and go.
+    pub fn stash_index(&self, hash: &str) -> Result<usize> {
+        self.reflog("refs/stash")?
+            .iter()
+            .position(|entry| entry.hash == hash)
+            .context("That stash entry is no longer there")
+    }
+
+    /// Applies stash entry `index`, keeping it.
+    pub fn stash_apply(&self, index: usize) -> Result<()> {
+        self.apply_stash(&["apply", "--quiet"], index)
+    }
+
+    /// Applies stash entry `index` and drops it.
+    pub fn stash_pop(&self, index: usize) -> Result<()> {
+        self.apply_stash(&["pop", "--quiet"], index)
+    }
+
+    pub fn stash_drop(&self, index: usize) -> Result<()> {
+        self.run_git(&["stash", "drop", &stash_ref(index)])
+    }
+
+    /// Gives stash entry `index` a new message, as lazygit does: dropped, then stored again with
+    /// it, which makes it the newest.
+    pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
+        let hash = self.reading(["rev-parse", &stash_ref(index)]).line()?;
+        self.stash_drop(index)?;
+        let mut args = vec!["stash", "store"];
+        let message = message.trim();
+        if !message.is_empty() {
+            args.extend(["-m", message]);
+        }
+        args.push(&hash);
+        self.run_git(&args)
+    }
+
+    fn apply_stash(&self, subcommand: &[&str], index: usize) -> Result<()> {
+        let stash = stash_ref(index);
+        let args = [&["stash"], subcommand, &[stash.as_str()]].concat();
+        let output = self.writing(&args).output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // `--quiet` drops git's `CONFLICT` lines along with its trailing `git status`.
+        if output.status.code() == Some(1) {
+            let conflicted = self.conflicted_paths()?;
+            if !conflicted.is_empty() {
+                let mut lines: Vec<String> = conflicted
+                    .into_iter()
+                    .map(|path| format!("CONFLICT: {path}"))
+                    .collect();
+                let said = failure_output(&output);
+                if !said.is_empty() {
+                    lines.push(said.to_str_lossy().into_owned());
+                }
+                bail!("git {} failed: {}", display_args(&args), lines.join("\n"));
+            }
+        }
+        check_output(&args, output)?;
+        Ok(())
+    }
+
+    fn conflicted_paths(&self) -> Result<Vec<String>> {
+        let index = self.repo.open_index()?;
+        let mut paths: Vec<String> = index
+            .entries()
+            .iter()
+            .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+            .map(|entry| entry.path(&index).to_str_lossy().into_owned())
+            .collect();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+pub(crate) fn stash_ref(index: usize) -> String {
+    format!("refs/stash@{{{index}}}")
+}

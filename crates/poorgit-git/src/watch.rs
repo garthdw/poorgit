@@ -51,7 +51,7 @@ impl Watch {
             let (monitor, outcome) = self
                 .monitor
                 .with_blocking(|monitor, workdir| {
-                    monitor.service(Instant::now(), || crate::discover(workdir))
+                    monitor.service(Instant::now(), || crate::repo::discover(workdir))
                 })
                 .await?;
             self.monitor = monitor;

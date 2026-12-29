@@ -9,9 +9,9 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Stage};
 
-use crate::{
-    File, GitCommand, Operation, PATHS_SIZE_LIMIT, Repo, repository_in, size_in_arguments,
-};
+use crate::command::{PATHS_SIZE_LIMIT, size_in_arguments};
+use crate::repo::repository_in;
+use crate::{File, GitCommand, Operation, Repo};
 
 /// The changes to discard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

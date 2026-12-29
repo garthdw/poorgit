@@ -13,12 +13,10 @@ use gix::bstr::{BString, ByteSlice as _};
 use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
+use crate::command::{ENGLISH, check_output};
 use crate::discard::nul_separated;
 use crate::history::RefMap;
-use crate::{
-    Commands, DiscardLoss, ENGLISH, GitCommand, Head, Refs, Repo, check_output, command_log,
-    short_ref_name,
-};
+use crate::{Commands, DiscardLoss, GitCommand, Head, Refs, Repo, command_log, short_ref_name};
 
 /// What git, or ssh under it, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,7 +463,7 @@ impl Repo {
         if output.status.code() == Some(1) {
             return Ok(None);
         }
-        let stdout = crate::check_output(&args, output)?;
+        let stdout = check_output(&args, output)?;
         Ok(stdout.lines().next().and_then(|line| {
             let setting = line.split_str(" ").next()?.to_str().ok()?;
             let remote = setting.strip_prefix("remote.")?.strip_suffix(key)?;
@@ -868,6 +866,27 @@ impl Repo {
             ])
             .stdout()?;
         Ok(!status.trim().is_empty())
+    }
+
+    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
+        self.run_git(&["remote", "add", name, url])
+    }
+
+    pub fn remove_remote(&self, name: &str) -> Result<()> {
+        self.run_git(&["remote", "remove", name])
+    }
+
+    /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
+    pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
+        if name != new_name {
+            self.run_git(&["remote", "rename", name, new_name])?;
+        }
+        self.run_git(&["remote", "set-url", new_name, url])
+    }
+
+    /// `git fetch` of `remote` alone.
+    pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
+        self.writing(["fetch", "--no-write-fetch-head", remote])
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
-use crate::display_args;
+use crate::command::display_args;
 
 /// What goes in the command log.
 #[derive(Debug, Clone, PartialEq, Eq)]
