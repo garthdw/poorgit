@@ -154,7 +154,7 @@ impl Repo {
 
         let mut range = vec![new.to_string()];
         range.extend(old.iter().map(|old| format!("^{old}")));
-        let candidates = self.rev_list(&range, usize::MAX)?;
+        let candidates = self.history().rev_list(&range, usize::MAX)?;
         let is_open = |commit: &ObjectId| !marked.contains_key(commit);
         let expected = self.commit_named("BISECT_EXPECTED_REV").ok();
         let expected = expected.and_then(|hash| ObjectId::from_hex(hash.as_bytes()).ok());
@@ -170,7 +170,7 @@ impl Repo {
                 (candidates.iter())
                     .map(|commit| {
                         let hash = commit.to_string();
-                        let subject = self.commit_subject(&hash)?;
+                        let subject = self.history().subject(&hash)?;
                         Ok(FoundCommit { hash, subject })
                     })
                     .collect::<Result<_>>()?,
@@ -274,7 +274,7 @@ mod tests {
             from: bisect.log_from.as_deref(),
             ..LogOptions::default()
         };
-        let commits: Vec<Commit> = repo.log(&repo.refs()?, options, 300, &[])?;
+        let commits: Vec<Commit> = repo.history().log(&repo.refs()?, options, 300, &[])?;
         Ok(commits
             .iter()
             .map(|commit| {

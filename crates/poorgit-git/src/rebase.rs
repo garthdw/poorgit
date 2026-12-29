@@ -301,7 +301,7 @@ impl Repo {
         // `--autostash` has git rebase over a merge or the like, and forget it.
         self.check_nothing_under_way()?;
         if let Some(marked) = &rebase.marked_base {
-            if self.is_in_head(marked)? != Some(true) {
+            if self.history().is_in_head(marked)? != Some(true) {
                 bail!(
                     "{} is marked as the base commit, and isn't in the checked-out branch",
                     crate::short_hash(marked)
@@ -510,7 +510,9 @@ impl Repo {
         if ran == Ran::Conflicts {
             return Ok(ran);
         }
-        self.reword_head_command(summary, description).run()?;
+        self.commits()
+            .reword_head_command(summary, description)
+            .run()?;
         self.run_to_conflicts(self.operation_command(Operation::Rebase, OperationStep::Continue))
     }
 
@@ -518,7 +520,7 @@ impl Repo {
     /// lazygit's `AmendTo`: a fixup commit is moved down to its commit and melded in. `editor` is
     /// poorgit's executable.
     pub fn amend_into_commit(&self, editor: &Path, base: Option<&str>, hash: &str) -> Result<Ran> {
-        self.fixup_commit_command(hash).run()?;
+        self.commits().fixup_command(hash).run()?;
         let edit = TodoEdit::MoveFixupDown {
             original: hash.to_owned(),
             fixup: self.head_hash()?,
@@ -778,9 +780,11 @@ impl Repo {
             .take_while(|word| *word != "#")
         {
             // git labels the commits it rebases, and names the others by their hash.
-            let mut merged = self.is_in_head(&format!("refs/rewritten/{label}"))?;
+            let mut merged = self
+                .history()
+                .is_in_head(&format!("refs/rewritten/{label}"))?;
             if merged.is_none() {
-                merged = self.is_in_head(label)?;
+                merged = self.history().is_in_head(label)?;
             }
             if merged == Some(false) {
                 let commit = self.todo_commit(&merge, CommitStatus::Rebasing)?;

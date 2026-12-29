@@ -43,23 +43,29 @@ fn refresh(c: &mut Criterion) {
     });
     group.bench_function("refs", |b| b.iter(|| repo.refs()));
     group.bench_function("commits", |b| {
-        b.iter(|| repo.commits(&refs, COMMIT_LIMIT, &main_branches()))
+        b.iter(|| {
+            repo.history()
+                .commits(&refs, COMMIT_LIMIT, &main_branches())
+        })
     });
     group.bench_function("all_commits", |b| {
-        b.iter(|| repo.commits(&refs, usize::MAX, &main_branches()))
+        b.iter(|| repo.history().commits(&refs, usize::MAX, &main_branches()))
     });
     group.bench_function("whole_graph", |b| {
         let options = LogOptions {
             whole_graph: true,
             ..LogOptions::default()
         };
-        b.iter(|| repo.log(&refs, options, usize::MAX, &main_branches()))
+        b.iter(|| {
+            repo.history()
+                .log(&refs, options, usize::MAX, &main_branches())
+        })
     });
-    group.bench_function("branches", |b| b.iter(|| repo.branches(&refs)));
-    group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));
-    group.bench_function("tags", |b| b.iter(|| repo.tags()));
-    group.bench_function("reflog", |b| b.iter(|| repo.reflog("HEAD")));
-    group.bench_function("stash", |b| b.iter(|| repo.reflog("refs/stash")));
+    group.bench_function("branches", |b| b.iter(|| repo.branches().list(&refs)));
+    group.bench_function("remotes", |b| b.iter(|| repo.remotes().list(&refs)));
+    group.bench_function("tags", |b| b.iter(|| repo.tags().list()));
+    group.bench_function("reflog", |b| b.iter(|| repo.history().reflog("HEAD")));
+    group.bench_function("stash", |b| b.iter(|| repo.history().reflog("refs/stash")));
     group.bench_function("worktrees", |b| b.iter(|| repo.worktrees().list()));
     group.bench_function("submodules", |b| b.iter(|| repo.submodules().list()));
     group.bench_function("reopen", |b| b.iter(|| repo.reopen()));
@@ -89,13 +95,14 @@ fn refresh(c: &mut Criterion) {
 fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.head()?;
     let refs = repo.refs()?;
-    repo.commits(&refs, COMMIT_LIMIT, &main_branches())?;
-    repo.branches(&refs)?;
-    repo.remotes(&refs)?;
-    repo.pushes_to_current();
-    repo.reflog("refs/stash")?;
-    repo.reflog("HEAD")?;
-    repo.tags()?;
+    repo.history()
+        .commits(&refs, COMMIT_LIMIT, &main_branches())?;
+    repo.branches().list(&refs)?;
+    repo.remotes().list(&refs)?;
+    repo.sync().pushes_to_current();
+    repo.history().reflog("refs/stash")?;
+    repo.history().reflog("HEAD")?;
+    repo.tags().list()?;
     repo.operation();
     repo.rebased_branch();
     repo.rebasing_commits()?;

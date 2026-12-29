@@ -20,7 +20,7 @@ fn render(c: &mut Criterion) {
     };
     let setup = || -> anyhow::Result<_> {
         let repo = Repo::open(&path, &GitProgram::find())?;
-        let commits = repo.commits(&repo.refs()?, SPAN + 1, &[])?;
+        let commits = repo.history().commits(&repo.refs()?, SPAN + 1, &[])?;
         let (Some(newest), Some(oldest)) = (commits.first(), commits.last()) else {
             anyhow::bail!("the repository has too few commits");
         };

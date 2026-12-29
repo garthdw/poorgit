@@ -353,7 +353,9 @@ impl Session {
             }
             Command::FindBaseBranch(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
-                let result = repo.base_branch(&reference, &shared.git().main_branches);
+                let result = repo
+                    .branches()
+                    .base_of(&reference, &shared.git().main_branches);
                 Event::BaseBranchFound {
                     result: result.map_err(error_text),
                     branch,
@@ -361,14 +363,16 @@ impl Session {
             }),
             Command::PlanMoveCommits(branch) => self.shared.run(move |shared, repo| {
                 let reference = format!("refs/heads/{branch}");
-                let base_branch = repo.base_branch(&reference, &shared.git().main_branches);
+                let base_branch = repo
+                    .branches()
+                    .base_of(&reference, &shared.git().main_branches);
                 Event::MoveCommitsPlanned {
                     base_branch: base_branch.map_err(error_text),
                     branch,
                 }
             }),
             Command::CheckMarkedBase(hash) => self.shared.run(move |_, repo| {
-                let in_branch = repo.is_in_head(&hash).map_err(error_text);
+                let in_branch = repo.history().is_in_head(&hash).map_err(error_text);
                 Event::MarkedBaseChecked {
                     in_branch: in_branch.map(|in_branch| in_branch == Some(true)),
                     hash,
@@ -422,7 +426,7 @@ impl Session {
             }
             Command::TerminalFinished(result) => answer(&self.terminal_answer, result),
             Command::LoadCommitMessage { id, hash } => self.shared.run(move |_, repo| {
-                let result = repo.commit_message(&hash).map_err(error_text);
+                let result = repo.history().message(&hash).map_err(error_text);
                 Event::CommitMessageLoaded { id, hash, result }
             }),
             Command::OrderFiles { from, to } => self.shared.spawn_detached(move |shared| {
@@ -443,17 +447,21 @@ impl Session {
             Command::LoadCommitFiles { id, hash, since } => self.shared.run(move |shared, repo| {
                 let rename_threshold = shared.git().rename_similarity_threshold;
                 let changes = match &since {
-                    Some(since) => repo.changes_between(Some(since), &hash, rename_threshold),
-                    None => repo.commit_files(&hash, rename_threshold),
+                    Some(since) => {
+                        repo.history()
+                            .changes_between(Some(since), &hash, rename_threshold)
+                    }
+                    None => repo.history().files(&hash, rename_threshold),
                 };
                 let result = changes
-                    .and_then(|changes| repo.mark_generated(&hash, changes))
+                    .and_then(|changes| repo.history().mark_generated(&hash, changes))
                     .map_err(error_text);
                 Event::CommitFilesLoaded { id, hash, result }
             }),
             Command::LoadCommitLineCounts(hash) => self.shared.run(move |shared, repo| {
                 let result = repo
-                    .commit_line_counts(&hash, shared.git().rename_similarity_threshold)
+                    .history()
+                    .line_counts(&hash, shared.git().rename_similarity_threshold)
                     .map_err(error_text);
                 Event::CommitLineCountsLoaded { hash, result }
             }),
@@ -473,8 +481,10 @@ impl Session {
                 }
             }),
             Command::FindFixupBase => self.shared.run(|shared, repo| {
-                let found = (repo.refs())
-                    .and_then(|refs| repo.fixup_base(&refs, &shared.git().main_branches));
+                let found = (repo.refs()).and_then(|refs| {
+                    repo.history()
+                        .fixup_base(&refs, &shared.git().main_branches)
+                });
                 Event::FixupBaseFound(found.map_err(error_text))
             }),
             Command::Render {
@@ -689,8 +699,11 @@ impl Session {
                 let threshold = shared.git().rename_similarity_threshold;
                 let (from, to) = &range;
                 let files = (shared.reviews())
-                    .and_then(|_| repo.changes_between(from.as_deref(), to, threshold))
-                    .and_then(|changes| repo.mark_generated(to, changes))
+                    .and_then(|_| {
+                        repo.history()
+                            .changes_between(from.as_deref(), to, threshold)
+                    })
+                    .and_then(|changes| repo.history().mark_generated(to, changes))
                     .map(|changes| changes.files)
                     .map_err(error_text);
                 Event::Review(Re::ReviewFilesLoaded { range, files })
@@ -707,7 +720,8 @@ impl Session {
                         shared.ask_for_credential(credential)
                     })?;
                     let repo = lock(&shared.head_repo).clone();
-                    repo.diff_start(&commits.base, &merge_base, &since)
+                    repo.history()
+                        .diff_start(&commits.base, &merge_base, &since)
                 };
                 Event::Review(Re::ReviewStartFound {
                     start: find().map_err(error_text),
@@ -1359,7 +1373,7 @@ impl Shared {
             config::AutoForwardBranches::OnlyMainBranches => Some(&git.main_branches[..]),
             config::AutoForwardBranches::AllBranches => None,
         };
-        lock(&self.repo).forward_behind(names, || {
+        lock(&self.repo).sync().forward_behind(names, || {
             (self.on_event)(Event::Started("Auto-forward branches"));
         })
     }
@@ -1372,7 +1386,9 @@ impl Shared {
         let shared = self.clone();
         // A thread of its own, unlike tokio's blocking pool, which quitting would wait for.
         std::thread::spawn(move || {
-            let command = lock(&shared.repo).fetch_command(lock(&shared.git).fetch_all);
+            let command = lock(&shared.repo)
+                .sync()
+                .fetch_command(lock(&shared.git).fetch_all);
             if shared.background_fetch.run(command, &stopper) {
                 // After one that failed, offline say, theirs would fail too, and be logged each time.
                 #[cfg(feature = "pull-requests")]

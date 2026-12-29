@@ -17,7 +17,8 @@ fn graph(c: &mut Criterion) {
     };
     let read = || -> anyhow::Result<Vec<Commit>> {
         let repo = Repo::open(&path, &GitProgram::find())?;
-        repo.commits(&repo.refs()?, usize::MAX, &["main".into()])
+        repo.history()
+            .commits(&repo.refs()?, usize::MAX, &["main".into()])
     };
     let commits = match read() {
         Ok(commits) => commits,

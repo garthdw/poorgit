@@ -203,7 +203,7 @@ mod tests {
         let holding = hold_the_index(dir.path(), Duration::from_millis(20))?;
         repo.working_tree().stage_file(b"file".into())?;
         released(holding)?;
-        let mut commit = repo.commit_command("file", "", false);
+        let mut commit = repo.commits().create_command("file", "", false);
         commit
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn gives_up_on_other_errors_and_after_its_attempts() -> Result<()> {
         let (_dir, repo) = repo()?;
-        let command = repo.commit_command("x", "", false);
+        let command = repo.commits().create_command("x", "", false);
         let said = |result: &Result<()>| result.as_ref().err().map(ToString::to_string);
         let mut attempts = 0;
         let result: Result<()> = retrying(

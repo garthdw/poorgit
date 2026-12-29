@@ -184,11 +184,11 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
         BranchOp::Checkout(op) => {
             checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
         }
-        BranchOp::Rename { from, to } => Ok(repo.rename_branch(from, to)?),
+        BranchOp::Rename { from, to } => Ok(repo.branches().rename(from, to)?),
         BranchOp::SetUpstream { branch, upstream } => {
-            Ok(repo.set_upstream(Some(branch), upstream)?)
+            Ok(repo.sync().set_upstream(Some(branch), upstream)?)
         }
-        BranchOp::UnsetUpstream(branch) => Ok(repo.unset_upstream(branch)?),
+        BranchOp::UnsetUpstream(branch) => Ok(repo.sync().unset_upstream(branch)?),
         BranchOp::Delete(deletion) => delete_branches(repo, deletion),
     }
 }
@@ -196,11 +196,13 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
 /// Checks out as `op` says, unless that would lose more than is `accepted`.
 fn checkout(repo: &Repo, op: &CheckoutOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
     match op {
-        CheckoutOp::Checkout(name) => repo.checkout(name, accepted),
-        CheckoutOp::ForceCheckout(name) => repo.force_checkout(name, accepted),
-        CheckoutOp::CheckoutPrevious => repo.checkout_previous(accepted),
-        CheckoutOp::CheckoutRemote(name) => repo.checkout_remote_branch(name, accepted),
-        CheckoutOp::Create { name, base } => repo.create_branch(name, base.as_deref(), accepted),
+        CheckoutOp::Checkout(name) => repo.branches().checkout(name, accepted),
+        CheckoutOp::ForceCheckout(name) => repo.branches().force_checkout(name, accepted),
+        CheckoutOp::CheckoutPrevious => repo.branches().checkout_previous(accepted),
+        CheckoutOp::CheckoutRemote(name) => repo.branches().checkout_remote(name, accepted),
+        CheckoutOp::Create { name, base } => {
+            repo.branches().create(name, base.as_deref(), accepted)
+        }
     }
 }
 
@@ -231,7 +233,7 @@ pub fn delete_branches(repo: &Repo, deletion: &BranchDeletion) -> Result<(), Bra
             }
         }
     }
-    Ok(repo.delete_branches(&deletion.names)?)
+    Ok(repo.branches().delete(&deletion.names)?)
 }
 
 /// What removing the worktrees the branches are checked out in would lose, unless deleting them
@@ -242,7 +244,7 @@ pub fn check_deletion(
 ) -> Result<Vec<DiscardLoss>, BranchFailure> {
     if !deletion.force {
         for name in &deletion.names {
-            if !repo.is_merged(name)? {
+            if !repo.branches().is_merged(name)? {
                 return Err(BranchFailure::NotMerged);
             }
         }
@@ -309,14 +311,19 @@ pub fn compare(
     branch: &str,
 ) -> anyhow::Result<Option<BranchComparison>> {
     let reference = format!("refs/heads/{branch}");
-    let Some(comparison) = repo.compare_with_main(&reference, &git.main_branches)? else {
+    let Some(comparison) = repo
+        .branches()
+        .compare_with_main(&reference, &git.main_branches)?
+    else {
         return Ok(None);
     };
     let threshold = git.rename_similarity_threshold;
     let (base, tip) = (&comparison.merge_base, &comparison.tip);
     Ok(Some(BranchComparison {
-        changes: repo.changes_between(Some(base), tip, threshold)?,
-        line_counts: repo.line_counts_between(base, tip, &[], threshold, false)?,
+        changes: repo.history().changes_between(Some(base), tip, threshold)?,
+        line_counts: repo
+            .history()
+            .line_counts_between(base, tip, &[], threshold, false)?,
         comparison,
     }))
 }
@@ -332,8 +339,14 @@ pub fn read_commits(
     let read = |reference, hidden| {
         let limit = limit.unwrap_or(usize::MAX);
         let options = log_options(git, of.filter.as_ref(), None);
-        let commits =
-            repo.ref_commits(&refs, reference, hidden, options, limit, &git.main_branches)?;
+        let commits = repo.history().commits_of(
+            &refs,
+            reference,
+            hidden,
+            options,
+            limit,
+            &git.main_branches,
+        )?;
         anyhow::Ok(match of.filter {
             Some(_) => GraphedCommits::without_graph(commits),
             None => commits.into(),

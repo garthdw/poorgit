@@ -42,6 +42,7 @@ fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
     })?;
     let repo = open_repo(dir.path())?;
     let hashes = repo
+        .history()
         .commits(&repo.refs()?, 10, &[])?
         .into_iter()
         .map(|commit| commit.hash)
@@ -52,7 +53,7 @@ fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
 fn subjects(dir: &Path) -> Result<String> {
     let repo = open_repo(dir)?;
     let mut out = String::new();
-    for commit in repo.commits(&repo.refs()?, 100, &[])? {
+    for commit in repo.history().commits(&repo.refs()?, 100, &[])? {
         out.push_str(&commit.subject);
         out.push('\n');
     }
@@ -186,6 +187,7 @@ fn independent_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
     })?;
     let repo = open_repo(dir.path())?;
     let hashes = repo
+        .history()
         .commits(&repo.refs()?, 10, &[])?
         .into_iter()
         .map(|commit| commit.hash)
@@ -254,7 +256,7 @@ fn sets_the_author_of_a_range_of_commits_by_stopping_at_each() -> Result<()> {
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &stop_at_each)?)?;
     let author = AuthorChange::Set("Someone <someone@example.com>".into());
     for hash in &range {
-        run(repo.amend_attribute_command(hash, &author)?)?;
+        run(repo.commits().amend_attribute_command(hash, &author)?)?;
         run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
     }
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
@@ -270,8 +272,10 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     std::fs::write(dir.path().join("c"), "c fixed\n")?;
     git(dir.path(), &["add", "c"])?;
-    run(repo.fixup_commit_command(&hashes[1]))?;
-    run(repo.amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
+    run(repo.commits().fixup_command(&hashes[1]))?;
+    run(repo
+        .commits()
+        .amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
     assert_eq!(subjects(dir.path())?, "amend! b\nfixup! c\nd\nc\nb\na\n");
     run(repo.autosquash_command(Some(&hashes[3])))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");
@@ -280,7 +284,7 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
         "b reworded\n\nwhy\n\n"
     );
     assert_eq!(git(dir.path(), &["show", "HEAD~1:c"])?, "c fixed\n");
-    assert_eq!(repo.commit_message(&hashes[0])?, "d");
+    assert_eq!(repo.history().message(&hashes[0])?, "d");
     Ok(())
 }
 
@@ -297,7 +301,7 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
         .map(|commit| commit.subject)
         .collect();
     assert_eq!(todos, ["d", "c", "refs/heads/lower"]);
-    run(repo.reword_head_command("b reworded", ""))?;
+    run(repo.commits().reword_head_command("b reworded", ""))?;
     let lower = ["refs/heads/lower".to_owned()];
     run(repo.delete_update_ref_todos_command(POORGIT.as_ref(), &lower, &[])?)?;
     assert_eq!(repo.rebasing_commits()?.len(), 2);
@@ -1132,6 +1136,7 @@ fn changed_in_every_way() -> Result<(tempfile::TempDir, Repo, String)> {
     })?;
     let repo = open_repo(dir.path())?;
     let changed = repo
+        .history()
         .commits(&repo.refs()?, 2, &[])?
         .into_iter()
         .nth(1)
@@ -1210,6 +1215,7 @@ fn discards_changes_of_the_first_commit_and_of_a_merge() -> Result<()> {
 fn records_what_a_commit_became_by_discarding() -> Result<()> {
     let (_dir, repo, changed) = changed_in_every_way()?;
     let root = repo
+        .history()
         .commits(&repo.refs()?, 9, &[])?
         .last()
         .context("no root")?
@@ -1221,10 +1227,10 @@ fn records_what_a_commit_became_by_discarding() -> Result<()> {
     };
     for (hash, stop, position) in [(&changed, stop_at(&changed), 1), (&root, from_root, 2)] {
         discard_at(&repo, hash, &stop, &["i"])?;
-        let commits = repo.commits(&repo.refs()?, 9, &[])?;
+        let commits = repo.history().commits(&repo.refs()?, 9, &[])?;
         let became = &commits.get(position).context("gone")?.hash;
         assert_ne!(became, hash);
-        let reflog = repo.reflog("HEAD")?;
+        let reflog = repo.history().reflog("HEAD")?;
         assert_eq!(amended_versions(&reflog, hash), [hash, became]);
     }
     Ok(())
@@ -1736,10 +1742,10 @@ fn undoes_and_redoes_a_rebase_onto_a_branch() -> Result<()> {
         let before = repo.head_hash()?;
         assert_eq!(rebase_onto(&repo, &onto_main())?, Ran::Done);
         let after = repo.head_hash()?;
-        let step = undo::undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
+        let step = undo::undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
         repo.take_undo_step(&step, false)?;
         assert_eq!(repo.head_hash()?, before, "{script}");
-        let step = undo::redo(&repo.reflog("HEAD")?).context("nothing to redo")?;
+        let step = undo::redo(&repo.history().reflog("HEAD")?).context("nothing to redo")?;
         repo.take_undo_step(&step, true)?;
         assert_eq!(repo.head_hash()?, after, "{script}");
         assert_eq!(git(dir.path(), &["status", "--porcelain"])?, "");

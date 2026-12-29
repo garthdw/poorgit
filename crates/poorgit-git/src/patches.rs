@@ -2,14 +2,12 @@
 //! `PatchCommands`.
 
 use anyhow::{Context as _, Result, bail};
-use gix::bstr::{BStr, BString, ByteSlice as _};
+use gix::bstr::{BString, ByteSlice as _};
 
 use std::path::Path;
 
 use crate::command::{ENGLISH, with_temporary_index};
-use crate::{
-    CommitChanges, DiffOptions, Operation, OperationStep, Ran, Repo, TodoEdit, short_hash,
-};
+use crate::{Operation, OperationStep, Ran, Repo, TodoEdit, short_hash};
 
 /// A step of moving a custom patch between commits, as lazygit's `PatchCommands` take them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,71 +235,6 @@ pub enum PatchText {
 }
 
 impl Repo {
-    /// The diffs of the files at `paths` in commit `hash`, from its first parent or from
-    /// nothing for a root commit, as git prints them for patches to be built from. A file the
-    /// commit renamed is diffed along with its previous path, so that git diffs it as the rename
-    /// the commit's diffs show, whose lines a patch is built from. A path the commit doesn't
-    /// change, such as a stash entry's untracked file, is an error.
-    pub fn commit_plain_diffs(
-        &self,
-        hash: &str,
-        paths: &[&BStr],
-        options: &DiffOptions,
-    ) -> Result<Vec<String>> {
-        let changes = self.commit_files(hash, options.rename_threshold)?;
-        self.plain_diffs_of(&changes, hash, paths, options)
-    }
-
-    /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
-    /// `commit_plain_diffs` gives those of one commit.
-    pub fn range_plain_diffs(
-        &self,
-        base: Option<&str>,
-        hash: &str,
-        paths: &[&BStr],
-        options: &DiffOptions,
-    ) -> Result<Vec<String>> {
-        let changes = self.changes_between(base, hash, options.rename_threshold)?;
-        self.plain_diffs_of(&changes, hash, paths, options)
-    }
-
-    fn plain_diffs_of(
-        &self,
-        changes: &CommitChanges,
-        hash: &str,
-        paths: &[&BStr],
-        options: &DiffOptions,
-    ) -> Result<Vec<String>> {
-        paths
-            .iter()
-            .map(|&path| {
-                let file = changes
-                    .files
-                    .iter()
-                    .find(|file| file.path == path)
-                    .with_context(|| {
-                        let from = changes
-                            .parent
-                            .as_deref()
-                            .map_or("nothing", crate::short_hash);
-                        let to = crate::short_hash(hash);
-                        format!("{path} isn't among the files changed from {from} to {to}")
-                    })?;
-                let paths: Vec<&BStr> = file.paths().collect();
-                let mut command = self.commands().commit_diff_command(
-                    hash,
-                    changes.parent.as_deref(),
-                    &paths,
-                    &options.plain(),
-                )?;
-                crate::command::only_files(&mut command, &paths)?;
-                let output = command.stdout()?;
-                String::from_utf8(output)
-                    .context("can't build a patch from a diff that isn't UTF-8")
-            })
-            .collect()
-    }
-
     /// Applies `patch` to the index and the working tree, three-way so that what doesn't apply
     /// cleanly leaves conflicts, or with `reverse` takes it out of them. In English, to tell
     /// conflicts from a patch that can't be applied.
@@ -315,28 +248,13 @@ impl Repo {
         Ok(())
     }
 
-    /// The diff from `HEAD` to commit `hash`, to apply as a patch.
-    pub fn diff_head_to(&self, hash: &str) -> Result<String> {
-        let range = format!("HEAD..{hash}");
-        let output = self
-            .reading([
-                "-c",
-                "diff.noprefix=false",
-                "diff",
-                "--no-ext-diff",
-                "--no-color",
-                range.as_ref(),
-            ])
-            .stdout()?;
-        String::from_utf8(output).context("can't move a patch whose diff isn't UTF-8")
-    }
-
     /// A copy of commit `hash`, of the same tree, author and message, whose parent is its own
     /// parent with `patch` applied, made without touching the index or working tree, as
     /// lazygit's `copyCommitWithPatchInParent`. A rebase picking it rather than the commit
     /// doesn't have to tell that the patch, applied before it, is in it already.
     pub fn copy_commit_with_patch_in_parent(&self, hash: &str, patch: &str) -> Result<String> {
         let parent = self
+            .history()
             .first_parent(hash)?
             .with_context(|| format!("{hash} has no parent to apply the patch to"))?;
         let tree = self.changed_tree(&parent, &["apply", "--cached", "-"], patch)?;
@@ -462,13 +380,16 @@ impl Repo {
                     return Err(error);
                 }
             }
-            PatchStep::AmendHead => self.amend_command().run()?,
+            PatchStep::AmendHead => self.commits().amend_command().run()?,
             PatchStep::Commit {
                 summary,
                 description,
-            } => self.commit_command(summary, description, false).run()?,
+            } => self
+                .commits()
+                .create_command(summary, description, false)
+                .run()?,
             PatchStep::TakeDiffTo(hash) => {
-                let diff = self.diff_head_to(hash)?;
+                let diff = self.diffs().head_to(hash)?;
                 for step in later {
                     if let PatchStep::Apply { patch, .. } = step
                         && *patch == PatchText::Taken
@@ -490,7 +411,7 @@ impl Repo {
                     _ => self.run_to_conflicts(self.operation_command(Operation::Rebase, go_on)),
                 };
             }
-            PatchStep::TakeBack { hash, paths } => self.take_back(hash, paths)?,
+            PatchStep::TakeBack { hash, paths } => self.commit_files().take_back(hash, paths)?,
             PatchStep::ChangeCommit { hash, onto } => {
                 if !self.rebase_reached(hash) {
                     bail!("the rebase isn't at the commit the patch is being moved into");
@@ -546,6 +467,7 @@ fn with_header(object: &str, name: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DiffOptions;
     use crate::DiffSide;
     use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
@@ -581,16 +503,20 @@ mod tests {
             order: None,
         };
         let diff = repo
-            .commit_plain_diffs(&head, &[b"a".as_bstr()], &options)?
+            .diffs()
+            .plain_of_commit(&head, &[b"a".as_bstr()], &options)?
             .concat();
         assert!(diff.ends_with("@@ -1 +1,2 @@\n one\n+two\n"), "{diff}");
         repo.apply_patch(&diff, true)?;
         assert_eq!(std::fs::read_to_string(dir.path().join("a"))?, "one\n");
-        let staged = repo.plain_diff(&[b"a".as_bstr()], DiffSide::Staged, &options)?;
+        let staged = repo
+            .diffs()
+            .plain(&[b"a".as_bstr()], DiffSide::Staged, &options)?;
         assert!(staged.contains("-two"), "into the index too");
         git(&["commit", "-q", "--amend", "--no-edit", "--allow-empty"])?;
         assert!(
-            repo.diff_head_to(&head)?
+            repo.diffs()
+                .head_to(&head)?
                 .ends_with("@@ -1 +1,2 @@\n one\n+two\n")
         );
         let copy = repo.copy_commit_with_patch_in_parent(&head, &diff)?;
@@ -620,11 +546,15 @@ mod tests {
             order: None,
         };
         let head = repo.head_hash()?;
-        let diffs = repo.commit_plain_diffs(&head, &[b"b".as_bstr()], &options)?;
+        let diffs = repo
+            .diffs()
+            .plain_of_commit(&head, &[b"b".as_bstr()], &options)?;
         let diff = diffs.concat();
         assert!(diff.contains("rename from a\nrename to b\n"), "{diff}");
         assert!(diff.ends_with(" four\n+five\n"), "{diff}");
-        let unchanged = repo.commit_plain_diffs(&head, &[b"c".as_bstr()], &options);
+        let unchanged = repo
+            .diffs()
+            .plain_of_commit(&head, &[b"c".as_bstr()], &options);
         assert!(
             unchanged.is_err_and(|error| error.to_string().starts_with("c isn't among the files")),
             "a path the commit doesn't change"
@@ -632,7 +562,7 @@ mod tests {
         std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\nsix\n")?;
         git(&["commit", "-q", "-am", "three"])?;
         let first = git(&["rev-parse", "HEAD~2"])?;
-        let range = repo.range_plain_diffs(
+        let range = repo.diffs().plain_of_range(
             Some(first.trim()),
             &repo.head_hash()?,
             &[b"b".as_bstr()],

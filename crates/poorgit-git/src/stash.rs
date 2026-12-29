@@ -265,6 +265,7 @@ impl RepoStash<'_> {
     /// The index of the stash entry of commit `hash`, which changes as others come and go.
     pub fn index_of(&self, hash: &str) -> Result<usize> {
         self.repo
+            .history()
             .reflog("refs/stash")?
             .iter()
             .position(|entry| entry.hash == hash)

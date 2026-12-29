@@ -243,7 +243,7 @@ async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<(
         made(&mut events).await?,
         Event::BaseRemoteSet(Ok(()))
     ));
-    let marked = open_repo(dir.path())?.remote_with_setting("fake-base")?;
+    let marked = open_repo(dir.path())?.remotes().with_setting("fake-base")?;
     assert_eq!(marked.as_deref(), Some("origin"));
 
     let found: PullRequests = [("main".into(), pr)].into_iter().collect();

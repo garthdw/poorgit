@@ -14,8 +14,8 @@ use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::command::{ENGLISH, check_output};
-use crate::history::RefMap;
 use crate::paths::nul_separated;
+use crate::refs::RefMap;
 use crate::{Commands, DiscardLoss, GitCommand, Head, Refs, Repo, command_log, short_ref_name};
 
 /// What git, or ssh under it, asks for.
@@ -222,7 +222,20 @@ impl PromptWatcher {
     }
 }
 
+/// Fetching, pulling, pushing, and bringing branches to their upstreams.
+#[derive(Clone, Copy)]
+pub struct RepoSync<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Syncing with the remotes.
+    pub fn sync(&self) -> RepoSync<'_> {
+        RepoSync { repo: self }
+    }
+}
+
+impl RepoSync<'_> {
     /// `git fetch`, of every remote if `all`, as lazygit's `fetchCommandBuilder`.
     pub fn fetch_command(&self, all: bool) -> GitCommand {
         let mut args = vec!["fetch"];
@@ -230,7 +243,7 @@ impl Repo {
             args.push("--all");
         }
         args.push("--no-write-fetch-head");
-        self.writing(&args)
+        self.repo.writing(&args)
     }
 
     /// `git pull` that doesn't stop for a merge message or a rebase's todo list, from `upstream`
@@ -249,7 +262,7 @@ impl Repo {
         if let Some(upstream) = upstream {
             args.extend(["--set-upstream", &upstream.remote, &upstream.branch]);
         }
-        self.writing(args)
+        self.repo.writing(args)
     }
 
     /// How a pull went, given what it printed: `Diverged` if it has to be told more. Fails too
@@ -280,20 +293,24 @@ impl Repo {
         };
         // Empty for a submodule's, which isn't in this repository.
         let find = ["rev-parse", "--verify", "--quiet", hash];
-        let stashed = self.reading(find).output()?.stdout;
+        let stashed = self.repo.reading(find).output()?.stdout;
         let stashed = stashed.to_str()?.trim();
         if stashed.is_empty() {
             return Ok(());
         }
         // git keeps it itself if it conflicted.
-        let entries = self.reading(["stash", "list", "--format=%H"]).stdout()?;
+        let entries = self
+            .repo
+            .reading(["stash", "list", "--format=%H"])
+            .stdout()?;
         if entries.lines().any(|entry| entry == stashed.as_bytes())
-            || self.losses().only_staged_in(stashed)?.is_empty()
+            || self.repo.losses().only_staged_in(stashed)?.is_empty()
         {
             return Ok(());
         }
         let message = "Staged before pulling";
-        self.run_git(&["stash", "store", "-m", message, stashed])?;
+        self.repo
+            .run_git(&["stash", "store", "-m", message, stashed])?;
         bail!("Some staged changes are now only in the stash, as '{message}'.")
     }
 
@@ -305,7 +322,7 @@ impl Repo {
         lease: Option<&RemoteTip>,
         target: &PushTarget,
     ) -> Result<Push> {
-        let checked_out = self.head()? == Head::Branch(branch.to_owned());
+        let checked_out = self.repo.head()? == Head::Branch(branch.to_owned());
         // As lazygit's `PushCmdObj`.
         let mut args = vec!["push".to_owned()];
         // Without the commit, git would lease whatever was fetched last, which a fetch since the
@@ -349,10 +366,10 @@ impl Repo {
             ]);
         }
         Ok(Push {
-            command: self.writing(args),
+            command: self.repo.writing(args),
             find_tip: to.or_else(|| Some(lease?.of.clone())).map(|to| {
                 let args = ["ls-remote", &to.remote, &to.branch];
-                let command = self.reading(args);
+                let command = self.repo.reading(args);
                 (to, command)
             }),
         })
@@ -361,11 +378,11 @@ impl Repo {
     /// The branch that `push.default: current` pushes `branch` to, by its full name on its remote.
     fn pushed_current(&self, branch: &str) -> Option<NewUpstream> {
         let direction = gix::remote::Direction::Push;
-        let remote = self.gix.branch_remote_name(branch, direction);
+        let remote = self.repo.gix.branch_remote_name(branch, direction);
         Some(NewUpstream {
             remote: match remote {
                 Some(remote) => remote.as_bstr().to_string(),
-                None => self.gix.remote_default_name(direction)?.to_string(),
+                None => self.repo.gix.remote_default_name(direction)?.to_string(),
             },
             branch: format!("refs/heads/{branch}"),
         })
@@ -376,7 +393,10 @@ impl Repo {
     fn pushed_upstream(&self, branch: &str, checked_out: bool) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let name = name.as_bytes().as_bstr();
-        if checked_out && (self.upstream(name).is_some() || !self.pushes_to_upstream(branch)?) {
+        if checked_out
+            && (self.repo.branches().upstream(name).is_some()
+                || !self.pushes_to_upstream(branch)?)
+        {
             return None;
         }
         self.push_destination(branch)
@@ -388,11 +408,11 @@ impl Repo {
     fn push_destination(&self, branch: &str) -> Option<NewUpstream> {
         let name = format!("refs/heads/{branch}");
         let direction = gix::remote::Direction::Push;
-        let to = self.gix.branch_remote_name(branch, direction)?;
+        let to = self.repo.gix.branch_remote_name(branch, direction)?;
         Some(NewUpstream {
             remote: to.as_bstr().to_string(),
             branch: if self.pushes_to_upstream(branch)? {
-                self.tracked(name.as_bytes().as_bstr())?.1
+                self.repo.branches().tracked(name.as_bytes().as_bstr())?.1
             } else {
                 name
             },
@@ -401,7 +421,7 @@ impl Repo {
 
     /// Whether `branch` is pushed to its upstream, or `None` where it has no remote.
     fn pushes_to_upstream(&self, branch: &str) -> Option<bool> {
-        let remote = |direction| self.gix.branch_remote_name(branch, direction);
+        let remote = |direction| self.repo.gix.branch_remote_name(branch, direction);
         let from = remote(gix::remote::Direction::Fetch)?;
         let to = remote(gix::remote::Direction::Push)?;
         Some(from == to && !self.pushes_to_current())
@@ -412,10 +432,15 @@ impl Repo {
     /// `origin/main` tracks it, and isn't meant to be pushed to it.
     fn refused_upstream(&self, branch: &str) -> Option<String> {
         let name = format!("refs/heads/{branch}");
-        let upstream = self.upstream(name.as_bytes().as_bstr())?.to_string();
-        let (_, there) = self.tracked(name.as_bytes().as_bstr())?;
+        let upstream = self
+            .repo
+            .branches()
+            .upstream(name.as_bytes().as_bstr())?
+            .to_string();
+        let (_, there) = self.repo.branches().tracked(name.as_bytes().as_bstr())?;
         // `tracking` is git's old name for it.
         let allowed = self
+            .repo
             .gix
             .config_snapshot()
             .string("push.default")
@@ -432,7 +457,9 @@ impl Repo {
         }
         let of = self.push_destination(branch)?;
         let stored = if self.pushes_to_upstream(branch)? {
-            self.upstream(format!("refs/heads/{branch}").as_bytes().as_bstr())?
+            self.repo
+                .branches()
+                .upstream(format!("refs/heads/{branch}").as_bytes().as_bstr())?
         } else {
             format!("refs/remotes/{}/{branch}", of.remote).into()
         };
@@ -445,46 +472,19 @@ impl Repo {
         let upstream = format!("--set-upstream-to=refs/remotes/{}", upstream.name());
         let mut args = vec!["branch", &upstream];
         args.extend(branch);
-        self.run_git(&args)
+        self.repo.run_git(&args)
     }
 
     /// Leaves local branch `branch` without an upstream.
     pub fn unset_upstream(&self, branch: &str) -> Result<()> {
-        self.run_git(&["branch", "--unset-upstream", branch])
-    }
-
-    /// The first remote with the setting `key`, `remote.<name>.<key>`, of this repository. git
-    /// reads it, as another program may have set it since the repository was opened.
-    pub fn remote_with_setting(&self, key: &str) -> Result<Option<String>> {
-        let pattern = format!(r"^remote\..*\.{key}$");
-        let args = ["config", "--local", "--get-regexp", &pattern];
-        let output = self.reading(args).output()?;
-        // git exits with 1 when no key matches.
-        if output.status.code() == Some(1) {
-            return Ok(None);
-        }
-        let stdout = check_output(&args, output)?;
-        Ok(stdout.lines().next().and_then(|line| {
-            let setting = line.split_str(" ").next()?.to_str().ok()?;
-            let remote = setting.strip_prefix("remote.")?.strip_suffix(key)?;
-            Some(remote.strip_suffix('.')?.to_owned())
-        }))
-    }
-
-    /// Gives `remote` the setting `key`, and takes it from any other remote.
-    pub fn move_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
-        while let Some(marked) = self.remote_with_setting(key)? {
-            let key = format!("remote.{marked}.{key}");
-            self.run_git(&["config", "--local", "--unset-all", &key])?;
-        }
-        let key = format!("remote.{remote}.{key}");
-        self.run_git(&["config", "--local", &key, value])
+        self.repo.run_git(&["branch", "--unset-upstream", branch])
     }
 
     /// Whether `git push` goes to a branch of the same name without an upstream, as
     /// `push.default: current` has it.
     pub fn pushes_to_current(&self) -> bool {
-        self.gix
+        self.repo
+            .gix
             .config_snapshot()
             .string("push.default")
             .is_some_and(|default| default == "current")
@@ -495,9 +495,10 @@ impl Repo {
     /// or bisected in a worktree, whose detached `HEAD` the update would move instead.
     pub fn plan_fast_forward(&self, branch: &str) -> Result<FastForward> {
         let to_upstream = self
-            .to_upstream(branch)
+            .plan_to_upstream(branch)
             .context("Cannot fast-forward a branch with no upstream")?;
         let worktree = self
+            .repo
             .worktrees()
             .list()?
             .into_iter()
@@ -519,8 +520,8 @@ impl Repo {
     }
 
     /// Bringing `branch`, checked out in no worktree, to its upstream, if it has one.
-    fn to_upstream(&self, branch: &str) -> Option<FastForward> {
-        let config = self.gix.config_snapshot();
+    fn plan_to_upstream(&self, branch: &str) -> Option<FastForward> {
+        let config = self.repo.gix.config_snapshot();
         let setting = |key: &str| {
             let value = config.string(format!("branch.{branch}.{key}").as_str())?;
             Some(value.to_str_lossy().into_owned())
@@ -542,20 +543,20 @@ impl Repo {
     /// user didn't ask for it, so it leaves alone the branch checked out here, and any in another
     /// worktree that has changes or can't be moved.
     pub fn forward_behind(&self, names: Option<&[String]>, started: impl FnOnce()) -> Result<()> {
-        let refs = self.refs()?;
+        let refs = self.repo.refs()?;
         let mut behind = Vec::new();
         for branch in refs.local_branches() {
             if names.is_some_and(|names| !names.iter().any(|name| name == branch)) {
                 continue;
             }
-            let Some(to_upstream) = self.to_upstream(branch) else {
+            let Some(to_upstream) = self.plan_to_upstream(branch) else {
                 continue;
             };
             let tip = refs.commit(&format!("refs/heads/{branch}"));
             let upstream = refs.commit(&to_upstream.upstream_ref());
             if let (Some(tip), Some(upstream)) = (tip, upstream)
                 && tip != upstream
-                && self.gix.is_ancestor(tip, upstream)?
+                && self.repo.gix.is_ancestor(tip, upstream)?
             {
                 behind.push(to_upstream);
             }
@@ -564,7 +565,7 @@ impl Repo {
         if behind.is_empty() {
             return Ok(());
         }
-        let worktrees = self.worktrees().list()?;
+        let worktrees = self.repo.worktrees().list()?;
         let mut forwards = Vec::new();
         for forward in behind {
             let branch = Some(forward.branch.as_str());
@@ -573,7 +574,7 @@ impl Repo {
                 && (worktree.current
                     || worktree.rebasing_or_bisecting
                     || worktree.missing
-                    || Repo::open(&worktree.path, &self.git)?
+                    || Repo::open(&worktree.path, &self.repo.git)?
                         .working_tree()
                         .has_changes_to_tracked_files()?)
             {
@@ -599,18 +600,19 @@ impl Repo {
     /// The commits of the checked-out branch that its upstream doesn't have, to move to a branch off
     /// `base`, if given, which may have some of them. A merge stands for the commits it merged.
     pub fn unpushed(&self, base: Option<&str>) -> Result<Unpushed> {
-        let Head::Branch(branch) = self.head()? else {
+        let Head::Branch(branch) = self.repo.head()? else {
             bail!("Cannot move commits from a detached head");
         };
         let upstream = format!("{branch}@{{upstream}}^{{commit}}");
         let upstream = self
+            .repo
             .reading(["rev-parse", "--verify", "--quiet", &upstream])
             .line();
-        let (Ok(upstream), Some(head)) = (upstream, self.head_id()?) else {
+        let (Ok(upstream), Some(head)) = (upstream, self.repo.head_id()?) else {
             bail!("Cannot move commits from a branch that has no upstream branch");
         };
         let upstream = ObjectId::from_hex(upstream.as_bytes())?;
-        if !self.gix.is_ancestor(upstream, head)? {
+        if !self.repo.gix.is_ancestor(upstream, head)? {
             bail!("Cannot move commits from a branch that is behind its upstream branch");
         }
         let excluded: Vec<String> = [Some(upstream.to_string()), base.map(str::to_owned)]
@@ -621,7 +623,7 @@ impl Repo {
         let mut args = vec!["rev-list", "--first-parent", "--reverse", "HEAD"];
         args.extend(excluded.iter().map(String::as_str));
         args.push("--");
-        let hashes = self.reading(&args).stdout()?;
+        let hashes = self.repo.reading(&args).stdout()?;
         ensure!(
             head != upstream && (base.is_none() || !hashes.trim().is_empty()),
             "There are no unpushed commits to move to a new branch"
@@ -649,11 +651,17 @@ impl Repo {
     ) -> Result<()> {
         match base {
             Some(base) => {
-                self.run_checkout(&["--no-track", "-b", name, base, "--"], base, accepted)?;
+                self.repo.branches().run_checkout(
+                    &["--no-track", "-b", name, base, "--"],
+                    base,
+                    accepted,
+                )?;
             }
-            None => self.run_git(&["checkout", "--no-track", "-b", name, "--"])?,
+            None => self
+                .repo
+                .run_git(&["checkout", "--no-track", "-b", name, "--"])?,
         }
-        self.run_git(&[
+        self.repo.run_git(&[
             "update-ref",
             "-m",
             &format!("poorgit: move commits to {name}"),
@@ -687,23 +695,7 @@ impl Repo {
                         )
                     });
                 let args = ["fetch", "--no-write-fetch-head", remote].map(String::from);
-                self.writing(args.into_iter().chain(refspecs))
-            })
-            .collect()
-    }
-
-    /// `git push --delete` of `branches`, a command for each remote.
-    pub fn delete_remote_branches_commands(&self, branches: &[NewUpstream]) -> Vec<GitCommand> {
-        let remotes = distinct(branches.iter().map(|branch| branch.remote.as_str()));
-        remotes
-            .iter()
-            .map(|remote| {
-                let refs = branches
-                    .iter()
-                    .filter(|branch| branch.remote == *remote)
-                    .map(|branch| format!("refs/heads/{}", branch.branch));
-                let args = ["push", remote, "--delete"].map(String::from);
-                self.writing(args.into_iter().chain(refs))
+                self.repo.writing(args.into_iter().chain(refspecs))
             })
             .collect()
     }
@@ -714,7 +706,7 @@ impl Repo {
     /// checked before any moves, so that one refused leaves the others alone too; one failing
     /// to move doesn't stop the rest.
     pub fn fast_forward(&self, fast_forwards: &[FastForward]) -> Result<()> {
-        let refs = self.refs()?;
+        let refs = self.repo.refs()?;
         let behind = fast_forwards
             .iter()
             .map(|fast_forward| self.check_fast_forward(fast_forward, &refs))
@@ -739,7 +731,7 @@ impl Repo {
         let branch_ref = format!("refs/heads/{branch}");
         let upstream = fast_forward.upstream_ref();
         let behind = match (refs.commit(&branch_ref), refs.commit(&upstream)) {
-            (Some(branch), Some(upstream)) => self.gix.is_ancestor(branch, upstream)?,
+            (Some(branch), Some(upstream)) => self.repo.gix.is_ancestor(branch, upstream)?,
             _ => false,
         };
         if !behind {
@@ -750,7 +742,7 @@ impl Repo {
                 );
             }
             if let Some(worktree) = worktree {
-                let worktree = Repo::open(worktree, &self.git)?;
+                let worktree = Repo::open(worktree, &self.repo.git)?;
                 if worktree.working_tree().has_changes_to_tracked_files()? {
                     bail!(
                         "Cannot fast-forward '{branch}' because the worktree it is checked out in \
@@ -778,16 +770,17 @@ impl Repo {
         match &fast_forward.worktree {
             // A branch checked out nowhere is nothing but a ref to move.
             None => {
-                let old = self.ref_id(&branch_ref)?;
-                self.writing([
-                    "update-ref",
-                    "-m",
-                    "poorgit: update to upstream branch",
-                    &branch_ref,
-                    &upstream,
-                    &old,
-                ])
-                .stdout()?;
+                let old = self.repo.ref_id(&branch_ref)?;
+                self.repo
+                    .writing([
+                        "update-ref",
+                        "-m",
+                        "poorgit: update to upstream branch",
+                        &branch_ref,
+                        &upstream,
+                        &old,
+                    ])
+                    .stdout()?;
             }
             // One checked out moves its worktree's files with it.
             Some(worktree) => {
@@ -795,7 +788,7 @@ impl Repo {
                 if behind {
                     args.extend(["merge", "--ff-only", "--no-overwrite-ignore"]);
                     args.extend(
-                        Repo::open(worktree, &self.git)?
+                        Repo::open(worktree, &self.repo.git)?
                             .losses()
                             .without_losing_staged()?,
                     );
@@ -803,7 +796,7 @@ impl Repo {
                     args.extend(["reset", "--keep"]);
                 }
                 args.push(&upstream);
-                self.git.writing(worktree, args).run()?;
+                self.repo.git.writing(worktree, args).run()?;
             }
         }
         Ok(())
@@ -827,13 +820,14 @@ impl Repo {
                 .map(|value| format!("^{value}")),
         );
         args.push("--".into());
-        Ok(!self.reading(&args).stdout()?.trim().is_empty())
+        Ok(!self.repo.reading(&args).stdout()?.trim().is_empty())
     }
 
     /// The values `reference` had before its current one, as far back as its reflog goes, as
     /// lazygit's `previousUpstreamValues`; none without a reflog.
     fn previous_values(&self, reference: &str) -> Vec<String> {
         let Ok(log) = self
+            .repo
             .reading(["reflog", "show", "--format=%H", reference])
             .stdout()
         else {
@@ -848,6 +842,7 @@ impl Repo {
         // The value before the oldest entry can only be named by counting back to it, and is
         // missing where that entry created the ref.
         if let Ok(before) = self
+            .repo
             .reading([
                 "rev-parse",
                 "-q",
@@ -860,30 +855,9 @@ impl Repo {
         }
         values
     }
-
-    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
-        self.run_git(&["remote", "add", name, url])
-    }
-
-    pub fn remove_remote(&self, name: &str) -> Result<()> {
-        self.run_git(&["remote", "remove", name])
-    }
-
-    /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
-    pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
-        if name != new_name {
-            self.run_git(&["remote", "rename", name, new_name])?;
-        }
-        self.run_git(&["remote", "set-url", new_name, url])
-    }
-
-    /// `git fetch` of `remote` alone.
-    pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
-        self.writing(["fetch", "--no-write-fetch-head", remote])
-    }
 }
 
-/// The commits of a branch that its upstream doesn't have, as `Repo::unpushed` found them.
+/// The commits of a branch that its upstream doesn't have, as `RepoSync::unpushed` found them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unpushed {
     /// Oldest first.
@@ -893,7 +867,7 @@ pub struct Unpushed {
     upstream: String,
 }
 
-/// A local branch to bring to its upstream, as `Repo::plan_fast_forward` found it.
+/// A local branch to bring to its upstream, as `RepoSync::plan_fast_forward` found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FastForward {
     pub branch: String,
@@ -1088,7 +1062,7 @@ impl Commands {
 }
 
 /// `remotes` without repeats, in the order they first come.
-fn distinct<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+pub(crate) fn distinct<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut distinct = Vec::new();
     for remote in remotes {
         if !distinct.contains(&remote) {
@@ -1149,7 +1123,7 @@ mod tests {
             fast_forward("c", "origin"),
         ];
         assert_eq!(
-            args(&repo.fetch_upstreams_commands(&plans)),
+            args(&repo.sync().fetch_upstreams_commands(&plans)),
             [
                 "fetch --no-write-fetch-head origin +refs/heads/a:refs/remotes/origin/a \
                  +refs/heads/c:refs/remotes/origin/c",
@@ -1174,7 +1148,7 @@ mod tests {
             upstream("origin", "c"),
         ];
         assert_eq!(
-            args(&repo.delete_remote_branches_commands(&branches)),
+            args(&repo.remotes().delete_branches_commands(&branches)),
             [
                 "push origin --delete refs/heads/a refs/heads/c",
                 "push fork --delete refs/heads/b",
@@ -1204,16 +1178,18 @@ mod tests {
         let dir = tempfile::tempdir()?;
         crate::test_support::git(dir.path(), &["init", "-q"])?;
         let repo = open_repo(dir.path())?;
-        assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
-        repo.move_remote_setting("my.upstream", "gh-resolved", "base")?;
+        assert_eq!(repo.remotes().with_setting("gh-resolved")?, None);
+        repo.remotes()
+            .move_setting("my.upstream", "gh-resolved", "base")?;
         assert_eq!(
-            repo.remote_with_setting("gh-resolved")?,
+            repo.remotes().with_setting("gh-resolved")?,
             Some("my.upstream".into())
         );
-        assert_eq!(repo.remote_with_setting("resolved")?, None);
-        repo.move_remote_setting("origin", "gh-resolved", "base")?;
+        assert_eq!(repo.remotes().with_setting("resolved")?, None);
+        repo.remotes()
+            .move_setting("origin", "gh-resolved", "base")?;
         assert_eq!(
-            repo.remote_with_setting("gh-resolved")?,
+            repo.remotes().with_setting("gh-resolved")?,
             Some("origin".into()),
             "only the last one marked"
         );

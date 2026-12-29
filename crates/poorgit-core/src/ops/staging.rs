@@ -227,7 +227,7 @@ fn find_lines<'a>(
     files
         .iter()
         .map(|SelectedLines { file, lines }| {
-            let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
+            let diff = repo.diffs().plain(&file.paths(), file.side, &options)?;
             let path = file.path.to_str().with_context(|| {
                 format!(
                     "can't make a patch of lines of {}, whose path isn't UTF-8",
@@ -380,7 +380,7 @@ pub fn stage_entities(
                 let patch = run_entity_patch_command(&command, repo.workdir())?;
                 // A patch of every change the file has on this side is the file staged as a
                 // whole, which applying it is not for a new, deleted or renamed file.
-                let diff = repo.plain_diff(&file.paths(), file.side, &options)?;
+                let diff = repo.diffs().plain(&file.paths(), file.side, &options)?;
                 if poorgit_diff::makes_every_change(&patch.patch, &diff, unstage) {
                     stage_whole_file(repo, file)?;
                 } else {
@@ -483,12 +483,14 @@ pub fn discard(
         }
         DiscardOp::Checkout { hash, path } => {
             let path = path.as_bstr();
-            let losses = repo.checkout_losses(hash, path, git.rename_similarity_threshold)?;
+            let losses =
+                repo.commit_files()
+                    .checkout_losses(hash, path, git.rename_similarity_threshold)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.checkout_files(hash, path)?;
+            repo.commit_files().checkout(hash, path)?;
         }
         DiscardOp::Reset(reset) => {
             let plan = repo.reset().plan(reset)?;

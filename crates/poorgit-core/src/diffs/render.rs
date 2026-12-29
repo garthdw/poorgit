@@ -772,8 +772,13 @@ impl Diffs {
         let (from, to) = &diff.range;
         let from = from.clone().unwrap_or_else(|| repo.empty_tree());
         let threshold = diff.rename_threshold;
-        let mut counts =
-            repo.line_counts_between(&from, to, &[], threshold, diff.ignore_whitespace)?;
+        let mut counts = repo.history().line_counts_between(
+            &from,
+            to,
+            &[],
+            threshold,
+            diff.ignore_whitespace,
+        )?;
         if diff.hides_generated {
             let changed = self.changed_in(diff.range.clone(), threshold)?;
             for file in changed.files.iter().filter(|file| file.is_generated) {
@@ -785,8 +790,10 @@ impl Diffs {
 
     fn changed_between(&self, (from, to): &DiffRange, threshold: u32) -> Result<Changed> {
         let repo = lock(&self.repo).clone();
-        let changes = repo.changes_between(from.as_deref(), to, threshold)?;
-        let files = repo.mark_generated(to, changes)?.files;
+        let changes = repo
+            .history()
+            .changes_between(from.as_deref(), to, threshold)?;
+        let files = repo.history().mark_generated(to, changes)?.files;
         let generated: Vec<_> = (files.iter())
             .filter(|file| file.is_generated)
             .flat_map(File::paths)
@@ -795,7 +802,8 @@ impl Diffs {
             BTreeMap::new()
         } else {
             let from = from.clone().unwrap_or_else(|| repo.empty_tree());
-            repo.line_counts_between(&from, to, &generated, threshold, false)?
+            repo.history()
+                .line_counts_between(&from, to, &generated, threshold, false)?
         };
         Ok(Changed { files, generated })
     }

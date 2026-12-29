@@ -2,12 +2,13 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use gix::bstr::ByteSlice;
 
 use crate::command_log::CommandLog;
 use crate::history::DecodedCommits;
 use crate::{Commands, GitCommand, GitProgram};
+use gix::ObjectId;
 
 #[derive(Clone)]
 pub struct Repo {
@@ -264,6 +265,41 @@ impl Repo {
     pub(crate) fn run_git(&self, args: &[impl AsRef<OsStr>]) -> Result<()> {
         self.writing(args).stdout()?;
         Ok(())
+    }
+
+    /// The commit `HEAD` is at, in full.
+    pub fn head_hash(&self) -> Result<String> {
+        let id = self.head_id()?.context("there are no commits yet")?;
+        Ok(id.to_string())
+    }
+
+    /// Fails if `HEAD` has moved from the commit `head`, if any, that something was planned on.
+    pub fn check_head_is_still(&self, head: Option<&str>) -> Result<()> {
+        if head.is_some() {
+            let now = self.head_id()?.map(|id| id.to_string());
+            ensure!(
+                now.as_deref() == head,
+                "HEAD has moved since you chose this, so nothing was done. Look at the commits \
+                 again before you retry."
+            );
+        }
+        Ok(())
+    }
+
+    /// The tree with no files, which a root commit's changes are from.
+    pub fn empty_tree(&self) -> String {
+        self.gix.object_hash().empty_tree().to_string()
+    }
+
+    /// The commit checked out, or the empty tree if there are no commits yet.
+    pub fn head_or_empty_tree(&self) -> Result<String> {
+        let head = self.head_id()?;
+        Ok(head.map_or_else(|| self.empty_tree(), |id| id.to_string()))
+    }
+
+    /// The commit whose whole hash is `hash`.
+    pub(crate) fn find_commit(&self, hash: &str) -> Result<gix::Commit<'_>> {
+        Ok(self.gix.find_commit(ObjectId::from_hex(hash.as_bytes())?)?)
     }
 }
 

@@ -38,7 +38,7 @@ impl Repo {
     ) -> Result<GitCommand> {
         // Git takes a tag of the same name for the branch, and puts the name it is given in the
         // message.
-        let (full_name, _) = self.find_branch(branch)?;
+        let (full_name, _) = self.branches().find(branch)?;
         let name = self
             .reading(["rev-parse", "--abbrev-ref=strict", &full_name])
             .stdout()?;
@@ -109,7 +109,7 @@ impl Repo {
     /// What merging `branch` into the checked-out branch, squashed or not, would lose for good of
     /// the ignored files in its way, which git overwrites.
     pub fn merge_losses(&self, branch: &str) -> Result<Vec<DiscardLoss>> {
-        let (_, tip) = self.find_branch(branch)?;
+        let (_, tip) = self.branches().find(branch)?;
         self.losses_merging(tip)
     }
 
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn says_whether_merges_fast_forward() -> Result<()> {
         let (dir, repo) = with_topic(false)?;
-        assert!(repo.can_fast_forward_to("topic")?);
+        assert!(repo.branches().can_fast_forward_to("topic")?);
         assert_eq!(
             repo.fast_forward_preference(""),
             FastForwardPreference::Either
@@ -251,9 +251,13 @@ mod tests {
             FastForwardPreference::NonFastForward
         );
         git(dir.path(), &["checkout", "-q", "--orphan", "unborn"])?;
-        assert!(open_repo(dir.path())?.can_fast_forward_to("topic")?);
+        assert!(
+            open_repo(dir.path())?
+                .branches()
+                .can_fast_forward_to("topic")?
+        );
         let (_dir, diverged) = with_topic(true)?;
-        assert!(!diverged.can_fast_forward_to("topic")?);
+        assert!(!diverged.branches().can_fast_forward_to("topic")?);
         Ok(())
     }
 
@@ -311,14 +315,14 @@ mod tests {
                 let path = dir.path();
                 git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
                 git(path, &["config", "pull.rebase", rebases])?;
-                let mut pull = repo.pull_command(None, None);
+                let mut pull = repo.sync().pull_command(None, None);
                 pull.env
                     .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
                 // While it asks for credentials, say.
                 std::fs::write(path.join(name), "staged\n")?;
                 git(path, &["add", name])?;
                 std::fs::write(path.join(name), on_disk)?;
-                let pulled = repo.pulled(pull.run_with_credentials(|_| None));
+                let pulled = repo.sync().pulled(pull.run_with_credentials(|_| None));
                 assert_eq!(pulled.is_err(), is_lost, "{pulled:?}");
                 git(path, &["merge-base", "--is-ancestor", "topic", "HEAD"])?;
                 if name == "other" {
@@ -468,10 +472,10 @@ mod tests {
             git(path, &["commit", "-q", "-m", "main"])?;
             git(path, &["branch", "-q", "--set-upstream-to=topic"])?;
             let pull = |reconcile| {
-                let mut pull = repo.pull_command(None, reconcile);
+                let mut pull = repo.sync().pull_command(None, reconcile);
                 pull.env
                     .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
-                repo.pulled(pull.run_with_credentials(|_| None))
+                repo.sync().pulled(pull.run_with_credentials(|_| None))
             };
             let refused = pull(None).err().context("pulled without being told how")?;
             assert!(refused.is::<Diverged>(), "{refused:#}");

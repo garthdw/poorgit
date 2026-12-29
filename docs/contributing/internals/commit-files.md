@@ -29,7 +29,7 @@ Uncommitted changes don't wait: they are in the order that `OrderUncommittedFile
 
 ## Generated files
 
-`Repo::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
+`RepoHistory::mark_generated` says which files are generated, by the `linguist-generated` attribute, or by name for lockfiles without it. It reads the attributes from an index made of the commit's tree, as a pull request's commit is seldom checked out. On a repository of 6,000 files that takes 6 ms, however many of them changed.
 
 A `DiffRequest` between commits with `hides_generated` leaves those files out. The session finds them (`Diffs::hidden_in`), gives git the paths of the others, and writes a notice of those left out above the diff, as it does a log's header. The text of `hides_generated` ends the notice's first line, as only the frontend knows its keys. The files of the last range are kept, so moving through them reads them once.
 
@@ -39,7 +39,7 @@ A `DiffRequest` between commits with `hides_generated` leaves those files out. T
 
 ## Checking out
 
-`c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `Repo::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
+`c` (`commitFiles.checkoutCommitFile`) has the selected file be as it is in the commit, in the index too, or every file the commit has in the selected directory, whether or not it changes them, as `git checkout <commit> -- <path>`. As in lazygit it is refused where there are changes to them. `RepoCommitFiles::checkout_losses` also finds what git would overwrite without a word, which lazygit doesn't: untracked and ignored files, and changes to files that are assume-unchanged or skip-worktree. Those are asked about first, as discarding asks ([files.md](files.md)). Where a directory has taken the place of a file, or a file that of a directory, it is refused unless git has a copy of all it would delete. A submodule's commit is checked out in the index alone.
 
 ## Discarding
 

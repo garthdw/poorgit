@@ -41,11 +41,11 @@ git also starts every such rebase by checking its base out, which overwrites an 
 
 What a rebase would lose is checked in one place, `Runner::plan` in `poorgit-core`'s `rebase.rs`, before anything is changed, and accepted through `Change::Rebase`. The same plan then runs, so it is what was accepted. Nothing is done once confirmed if `HEAD` has moved since. A message typed for what isn't done, whether refused, declined or failed, comes back in its popup (`App::reopen_message`).
 
-git's `merge.autoStash` and `rebase.autoStash` have merges, pulls and fast-forwards lose staged changes likewise. Where they would, poorgit runs merges and fast-forwards with `--no-autostash`: git then goes on without touching the changes, or refuses. A pull can be given more to stash while it fetches or asks for credentials, so that is seen to once it ends (`Repo::pulled`): what git stashed is kept in the stash if some of it was only staged, and an alert says so.
+git's `merge.autoStash` and `rebase.autoStash` have merges, pulls and fast-forwards lose staged changes likewise. Where they would, poorgit runs merges and fast-forwards with `--no-autostash`: git then goes on without touching the changes, or refuses. A pull can be given more to stash while it fetches or asks for credentials, so that is seen to once it ends (`RepoSync::pulled`): what git stashed is kept in the stash if some of it was only staged, and an alert says so.
 
 ## Onto another branch
 
-`r` on a local or remote branch offers lazygit's `RebaseOntoRef`, for the checked-out branch or a detached `HEAD`: a simple rebase onto it, an interactive one, which stops before the first todo and shows the todos in the commits panel, and a rebase onto the base branch. That is the first of `git.mainBranches` that has the newest commit the branch shares with any of them (`Repo::base_branch`).
+`r` on a local or remote branch offers lazygit's `RebaseOntoRef`, for the checked-out branch or a detached `HEAD`: a simple rebase onto it, an interactive one, which stops before the first todo and shows the todos in the commits panel, and a rebase onto the base branch. That is the first of `git.mainBranches` that has the newest commit the branch shares with any of them (`RepoBranches::base_of`).
 
 `B` on a commit marks it as the base: the next of these rebases leaves it behind with those below it, as `git rebase --onto`. The footer says so until it is reset, by `B` again, escape or a click, or the commit is no longer in the branch. A mark follows its commit to what it is amended to. A conflict, too, unmarks it.
 
@@ -75,7 +75,7 @@ Where git signs commits (`commit.gpgSign`) and `git.overrideGpg` is off, the act
 
 ## Finding the commit to fix up
 
-`Repo::fixup_base` finds the commit that the uncommitted changes belong to, as lazygit's `HandleFindBaseCommitForFixupPress`: the one that `git blame` says last changed the lines they take out. It looks at the staged changes, or at every change to a tracked file where none is staged. Changes that only add lines are looked at only if there are no others, and go by the newer of the commits of the lines around them.
+`RepoHistory::fixup_base` finds the commit that the uncommitted changes belong to, as lazygit's `HandleFindBaseCommitForFixupPress`: the one that `git blame` says last changed the lines they take out. It looks at the staged changes, or at every change to a tracked file where none is staged. Changes that only add lines are looked at only if there are no others, and go by the newer of the commits of the lines around them.
 
 Commits on a main branch don't count. If several others are left, the error lists them, without the `fixup!` commits of the oldest. lazygit looks for the commits among those its panel has read, so it may say that one isn't in view; poorgit reads the branch's commits itself, though the TUI too can only select one its panel has read.
 

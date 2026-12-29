@@ -213,7 +213,7 @@ fn read_log(
         commits.extend(repo.sequencer_commits()?);
         commits.extend(repo.rebasing_commits()?);
     }
-    commits.extend(repo.log(
+    commits.extend(repo.history().log(
         refs,
         log_options(git, filter, from),
         limit.unwrap_or(usize::MAX),
@@ -285,7 +285,7 @@ pub fn read_snapshot(
             .and_then(|bisect| bisect.log_from.as_deref());
         let look_at = bisect.as_ref().and_then(Bisect::commit_to_look_at);
         let above = match (from.zip(look_at), commit_limit) {
-            (Some((from, commit)), Some(_)) => repo.commits_above(&refs, from, commit)?,
+            (Some((from, commit)), Some(_)) => repo.history().commits_above(&refs, from, commit)?,
             _ => 0,
         };
         let commit_limit = commit_limit.map(|limit| limit + above);
@@ -296,13 +296,13 @@ pub fn read_snapshot(
             files: Vec::new(),
             commits: GraphedCommits::default(),
             commit_limit,
-            branches: repo.branches(&refs)?,
-            remotes: repo.remotes(&refs)?,
-            pushes_to_current: repo.pushes_to_current(),
+            branches: repo.branches().list(&refs)?,
+            remotes: repo.remotes().list(&refs)?,
+            pushes_to_current: repo.sync().pushes_to_current(),
             updates_refs: repo.updates_refs(),
-            stash: repo.reflog("refs/stash")?,
-            reflog: repo.reflog("HEAD")?,
-            tags: repo.tags()?,
+            stash: repo.history().reflog("refs/stash")?,
+            reflog: repo.history().reflog("HEAD")?,
+            tags: repo.tags().list()?,
             stop,
             rebased_branch: repo.rebased_branch(),
             aborted_merge: repo.aborted_merge()?,

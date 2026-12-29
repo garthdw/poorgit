@@ -143,7 +143,7 @@ impl Reviews {
         let remotes = hosted_remotes(&mut lock(head_repo), &self.forges, &self.services)?;
         self.forges.fetch_from_base(
             remotes,
-            |key| lock(repo).remote_with_setting(key),
+            |key| lock(repo).remotes().with_setting(key),
             |forge, base| {
                 if !self.has_loaded.swap(true, Ordering::Relaxed)
                     && let Some(cached) = self.cached(workdir, base)

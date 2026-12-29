@@ -299,7 +299,7 @@ pub fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>
 /// How `branch` would merge into the checked-out one.
 pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergePlan> {
     Ok(MergePlan {
-        can_fast_forward: repo.can_fast_forward_to(branch)?,
+        can_fast_forward: repo.branches().can_fast_forward_to(branch)?,
         preference: repo.fast_forward_preference(&git.merging.args),
     })
 }
@@ -307,7 +307,7 @@ pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergeP
 /// The main branch the checked-out one is based on, after checking that `branch` exists.
 pub fn plan_rebase(repo: &Repo, git: &config::Git, branch: &str) -> Result<Option<String>> {
     repo.refs()?.ensure_has(branch)?;
-    repo.base_branch("HEAD", &git.main_branches)
+    repo.branches().base_of("HEAD", &git.main_branches)
 }
 
 /// What an op comes to, worked out once, so that what runs is what the user accepted the losses of.
@@ -514,19 +514,22 @@ impl<'run> Runner<'run> {
                 })
             }
             RebaseOp::MoveCommits { name, base: None } => {
-                let unpushed = repo.unpushed(None)?;
-                Plan::losing_nothing(move || Ok(repo.leave_unpushed(&unpushed, name, None, &[])?))
+                let unpushed = repo.sync().unpushed(None)?;
+                Plan::losing_nothing(move || {
+                    Ok(repo.sync().leave_unpushed(&unpushed, name, None, &[])?)
+                })
             }
             RebaseOp::MoveCommits {
                 name,
                 base: Some(base),
             } => {
-                let unpushed = repo.unpushed(Some(base))?;
+                let unpushed = repo.sync().unpushed(Some(base))?;
                 let losses = repo.losses().checking_out(base)?;
                 Plan::new(losses.clone(), move || {
                     let message = format!("Auto-stashing changes for creating new branch {name}");
                     stashed_around(repo, &message, || {
-                        repo.leave_unpushed(&unpushed, name, Some(base), &losses)?;
+                        repo.sync()
+                            .leave_unpushed(&unpushed, name, Some(base), &losses)?;
                         run_through(repo, repo.cherry_pick_command(&unpushed.hashes)?)
                     })
                 })
@@ -600,7 +603,9 @@ impl<'run> Runner<'run> {
                     Some(stop) => Plan::new(replaying(&stop.base)?, move || {
                         self.start(&stop)?;
                         for hash in hashes {
-                            repo.amend_attribute_command(hash, attribute)?.run()?;
+                            repo.commits()
+                                .amend_attribute_command(hash, attribute)?
+                                .run()?;
                             continue_operation(repo, Operation::Rebase)?;
                         }
                         Ok(())
@@ -608,7 +613,9 @@ impl<'run> Runner<'run> {
                     .committing_partway(),
                     None => Plan::losing_nothing(move || {
                         for hash in hashes {
-                            repo.amend_attribute_command(hash, attribute)?.run()?;
+                            repo.commits()
+                                .amend_attribute_command(hash, attribute)?
+                                .run()?;
                         }
                         Ok(())
                     }),
@@ -628,7 +635,7 @@ impl<'run> Runner<'run> {
                 })
                 .committing_partway(),
                 None => Plan::losing_nothing(move || {
-                    let command = repo.reword_head_command(summary, description);
+                    let command = repo.commits().reword_head_command(summary, description);
                     if signs_in_terminal(git, || repo.signs_commits())? {
                         self.run_in_terminal(command)
                     } else {
@@ -638,7 +645,10 @@ impl<'run> Runner<'run> {
             },
             RebaseOp::RewordInEditor { hash, message } if commits.is_head(hash)? => {
                 Plan::losing_nothing(move || {
-                    self.run_in_terminal(repo.reword_head_in_editor_command(message.as_deref()))
+                    self.run_in_terminal(
+                        repo.commits()
+                            .reword_head_in_editor_command(message.as_deref()),
+                    )
                 })
             }
             RebaseOp::RewordInEditor {
@@ -648,7 +658,7 @@ impl<'run> Runner<'run> {
                 let stop = commits.stop_at(hash)?;
                 Plan::new(replaying(&stop.base)?, move || {
                     self.start(&stop)?;
-                    let command = repo.reword_head_in_editor_command(Some(message));
+                    let command = repo.commits().reword_head_in_editor_command(Some(message));
                     let reworded = self.run_in_terminal(command);
                     // The commit keeps its message where the editor gave none, and the rebase
                     // isn't left for the user to finish.
@@ -694,7 +704,7 @@ impl<'run> Runner<'run> {
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
-                    repo.fixup_commit_command(hash).run()?;
+                    repo.commits().fixup_command(hash).run()?;
                     self.move_into_branch(into_branch)
                 })
             }
@@ -714,7 +724,8 @@ impl<'run> Runner<'run> {
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
-                    repo.amend_commit_command(hash, summary, description, with_changes)?
+                    repo.commits()
+                        .amend_commit_command(hash, summary, description, with_changes)?
                         .run()?;
                     self.move_into_branch(into_branch)
                 })
@@ -821,7 +832,8 @@ fn custom_patch_diffs(repo: &Repo, git: &config::Git, patch: &CustomPatch) -> Re
         .files()
         .map(|path| path.as_bytes().as_bstr())
         .collect();
-    repo.commit_plain_diffs(&patch.commit, &paths, &diff_options(None, git))
+    repo.diffs()
+        .plain_of_commit(&patch.commit, &paths, &diff_options(None, git))
 }
 
 /// The custom patch's text, for `git apply`, or with `reverse`, `git apply --reverse`: each of

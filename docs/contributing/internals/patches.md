@@ -15,7 +15,7 @@ In a commit's files (enter on a commit, a branch's commit, a reflog entry or a s
 
 A patch is of one commit: toggling another commit's changes asks to discard it first.
 
-`poorgit_diff::CustomPatch` holds it as, per file, every change line but those toggled out, or only those toggled in, so that a whole file needs no reading of its diff. Each file's part is built from its diff in the commit by the same builder that stages lines ([architecture.md](../architecture.md)), reversed for `git apply --reverse`. A file the commit renamed is diffed along with its previous path, which `Repo::commit_plain_diffs` looks up in the commit once for the whole patch, so that its lines are numbered as in the rename the commit's diffs show, wherever they were taken from.
+`poorgit_diff::CustomPatch` holds it as, per file, every change line but those toggled out, or only those toggled in, so that a whole file needs no reading of its diff. Each file's part is built from its diff in the commit by the same builder that stages lines ([architecture.md](../architecture.md)), reversed for `git apply --reverse`. A file the commit renamed is diffed along with its previous path, which `RepoDiffs::plain_of_commit` looks up in the commit once for the whole patch, so that its lines are numbered as in the rename the commit's diffs show, wherever they were taken from.
 
 ## Using it
 

@@ -31,7 +31,7 @@ git refuses to check out a branch another worktree has checked out, so space on 
 
 `c` checks out a branch, tag or commit by name, as lazygit's `checkoutByName`. A name that starts with a remote's, such as `origin/main`, is that remote branch, checked out as the local branch of its name if there is one, as space on a remote branch does, or else as a new one tracking it. A name that names nothing offers to create a branch of that name off the selected one; poorgit asks git whether the name resolves, where lazygit reads git's English error. `-` checks out what was checked out before: by its name if it was a local branch, else detached, as `git checkout -`.
 
-A force checkout discards every change to tracked files (`Repo::force_checkout`). lazygit asks before each one; poorgit lists what it would lose, as other checkouts do, and goes ahead if that is nothing.
+A force checkout discards every change to tracked files (`RepoBranches::force_checkout`). lazygit asks before each one; poorgit lists what it would lose, as other checkouts do, and goes ahead if that is nothing.
 
 ## Moving commits to a new branch
 
@@ -41,7 +41,7 @@ lazygit resets the old branch hard while it is still checked out, stashing chang
 
 ## Deleting
 
-`d` offers lazygit's menu: delete the selected branches (`c`), their remote branches (`r`) or both (`b`). Deleting them asks only as lazygit's "Force delete branch", if any has commits that neither `HEAD` nor its upstream has (`Repo::is_merged`). The checked-out branch can't be deleted, alone or in a range, though its remote branch can.
+`d` offers lazygit's menu: delete the selected branches (`c`), their remote branches (`r`) or both (`b`). Deleting them asks only as lazygit's "Force delete branch", if any has commits that neither `HEAD` nor its upstream has (`RepoBranches::is_merged`). The checked-out branch can't be deleted, alone or in a range, though its remote branch can.
 
 Deleting remote branches asks first, then pushes `--delete` to each remote, a command for each, asking for credentials as fetching and pushing do. It is refused unless every branch has an upstream on a remote that isn't gone. Unlike lazygit, an upstream that is another local branch doesn't count: pushing `--delete` to `.` would delete that local branch. Deleting both asks first, then checks the local branches as deleting them does, asking again before anything is deleted, then deletes the remote branches, so that the local ones are kept if that fails, and then the local ones. `d` in a remote's branches deletes the selected ones from it.
 
@@ -51,4 +51,4 @@ A branch checked out in another worktree can't be deleted as it is, so deleting 
 
 `f` brings the selected branches to their upstreams, as lazygit's `FastForwardBranches`: one fetch for each remote, then each branch is checked before any moves, so that one that can't be brought there leaves the others alone too. One that fails to move, as a worktree's changes can make it, doesn't stop the rest; their errors are shown together. An ignored file in the way of a branch that is checked out makes it fail too: git refuses when told to where the branch is behind, and poorgit looks for one first where the upstream was rewritten, as `git reset --keep` overwrites it. A range in which any branch has no upstream, one not stored locally, or only commits to push is refused as a whole.
 
-After each fetch, `Repo::forward_behind` does this unasked for the branches that `git.autoForwardBranches` says, as lazygit's `AutoForwardBranches`: only those with nothing of their own, and none checked out here, or in a worktree with changes.
+After each fetch, `RepoSync::forward_behind` does this unasked for the branches that `git.autoForwardBranches` says, as lazygit's `AutoForwardBranches`: only those with nothing of their own, and none checked out here, or in a worktree with changes.

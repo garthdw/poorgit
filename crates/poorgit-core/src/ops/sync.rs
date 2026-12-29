@@ -129,7 +129,7 @@ pub fn sync(
     let command = {
         let locked = lock(repo);
         match op {
-            SyncOp::Fetch => locked.fetch_command(fetch_all),
+            SyncOp::Fetch => locked.sync().fetch_command(fetch_all),
             SyncOp::Pull {
                 branch,
                 upstream,
@@ -142,11 +142,11 @@ pub fn sync(
                 }
                 match upstream {
                     Some(upstream) if locked.has_commits()? => {
-                        locked.set_upstream(None, upstream)?;
-                        locked.pull_command(None, *reconcile)
+                        locked.sync().set_upstream(None, upstream)?;
+                        locked.sync().pull_command(None, *reconcile)
                     }
                     // git gives no upstream to a branch without commits but by pulling.
-                    upstream => locked.pull_command(upstream.as_ref(), *reconcile),
+                    upstream => locked.sync().pull_command(upstream.as_ref(), *reconcile),
                 }
             }
             SyncOp::Push {
@@ -154,17 +154,17 @@ pub fn sync(
                 lease,
                 target,
             } => {
-                let push = locked.push(branch, lease.as_ref(), target)?;
+                let push = locked.sync().push(branch, lease.as_ref(), target)?;
                 drop(locked);
                 return match push.run(stopper, ask)? {
                     Some(tip) => Err(SyncFailure::Rejected(tip)),
                     None => Ok(()),
                 };
             }
-            SyncOp::PushTag { remote, tag } => locked.push_tag_command(remote, tag),
-            SyncOp::FetchRemote(remote) => locked.fetch_remote_command(remote),
+            SyncOp::PushTag { remote, tag } => locked.tags().push_command(remote, tag),
+            SyncOp::FetchRemote(remote) => locked.remotes().fetch_command(remote),
             SyncOp::DeleteRemoteBranches(branches) => {
-                let deletes = locked.delete_remote_branches_commands(branches);
+                let deletes = locked.remotes().delete_branches_commands(branches);
                 drop(locked);
                 for delete in deletes {
                     delete.run_with_credentials(&mut ask)?;
@@ -173,7 +173,9 @@ pub fn sync(
             }
             SyncOp::DeleteBranches(deletion) => {
                 check_deletion(&locked, deletion).map_err(SyncFailure::Deleting)?;
-                let deletes = locked.delete_remote_branches_commands(&deletion.upstreams);
+                let deletes = locked
+                    .remotes()
+                    .delete_branches_commands(&deletion.upstreams);
                 drop(locked);
                 for delete in deletes {
                     delete.run_with_credentials(&mut ask)?;
@@ -194,7 +196,7 @@ pub fn sync(
     };
     let printed = command.run_stoppable(stopper, ask);
     if let SyncOp::Pull { .. } = op {
-        return Ok(lock(repo).pulled(printed)?);
+        return Ok(lock(repo).sync().pulled(printed)?);
     }
     printed?;
     Ok(())
@@ -211,27 +213,27 @@ fn fast_forward(
         let repo = lock(repo);
         let plans = branches
             .iter()
-            .map(|branch| repo.plan_fast_forward(branch))
+            .map(|branch| repo.sync().plan_fast_forward(branch))
             .collect::<Result<Vec<_>>>()?;
-        let fetches = repo.fetch_upstreams_commands(&plans);
+        let fetches = repo.sync().fetch_upstreams_commands(&plans);
         (plans, fetches)
     };
     for fetch in fetches {
         fetch.run_with_credentials(&mut ask)?;
     }
-    Ok(lock(repo).fast_forward(&plans)?)
+    Ok(lock(repo).sync().fast_forward(&plans)?)
 }
 
 /// Applies `op` to `repo`'s remotes.
 pub fn change_remote(repo: &Repo, op: &RemoteOp) -> Result<()> {
     match op {
-        RemoteOp::Add { name, url } => repo.add_remote(name, url),
+        RemoteOp::Add { name, url } => repo.remotes().add(name, url),
         RemoteOp::Edit {
             name,
             new_name,
             url,
-        } => repo.edit_remote(name, new_name, url),
-        RemoteOp::Remove(name) => repo.remove_remote(name),
+        } => repo.remotes().edit(name, new_name, url),
+        RemoteOp::Remove(name) => repo.remotes().remove(name),
     }
 }
 
@@ -245,7 +247,7 @@ pub fn change_tag(
 ) -> Result<(), String> {
     match op {
         TagOp::Create { name, at, message } => {
-            let command = repo.create_tag_command(name, at.as_deref(), message);
+            let command = repo.tags().create_command(name, at.as_deref(), message);
             let in_terminal = !message.trim().is_empty()
                 && signs_in_terminal(git, || repo.signs_tags()).map_err(error_text)?;
             if in_terminal {
@@ -254,7 +256,7 @@ pub fn change_tag(
                 command.run().map_err(error_text)
             }
         }
-        TagOp::Delete(name) => repo.delete_tag(name).map_err(error_text),
+        TagOp::Delete(name) => repo.tags().delete(name).map_err(error_text),
     }
 }
 
@@ -286,7 +288,7 @@ mod tests {
             });
             changed.map_err(anyhow::Error::msg)?;
             if !asked.get() {
-                repo.delete_tag("v1.0")?;
+                repo.tags().delete("v1.0")?;
             }
             anyhow::Ok(asked.get())
         };

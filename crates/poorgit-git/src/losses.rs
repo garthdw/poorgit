@@ -74,7 +74,7 @@ impl RepoLosses<'_> {
         paths: &[BString],
     ) -> Result<Vec<DiscardLoss>> {
         let mut written = self.deleted_since(base)?;
-        if let Some(parent) = self.repo.first_parent(hash)? {
+        if let Some(parent) = self.repo.history().first_parent(hash)? {
             let chosen: BTreeSet<&BString> = paths.iter().collect();
             let taken_back = self.deleted_between(&parent, hash)?.into_iter();
             written.extend(taken_back.filter(|written| chosen.contains(&written.path)));
