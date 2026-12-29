@@ -110,7 +110,7 @@ impl RepoSubmodules<'_> {
         )
     }
 
-    /// As `update_submodule_command` of each submodule that is initialised, or `recursively` of
+    /// As `update_command` of each submodule that is initialised, or `recursively` of
     /// all, those inside others too.
     pub fn update_all_command(&self, recursively: bool) -> GitCommand {
         let update = ["submodule", "update", "--init", "--recursive"];
@@ -131,7 +131,7 @@ impl RepoSubmodules<'_> {
         Ok(())
     }
 
-    /// What `remove_submodule` would lose for good.
+    /// What `remove` would lose for good.
     pub fn losses(&self, name: &str) -> Result<Vec<DiscardLoss>> {
         let path = self.find(name)?.path;
         let mut losses = Vec::new();
@@ -200,7 +200,7 @@ impl RepoSubmodules<'_> {
         Ok(())
     }
 
-    /// What `deinit_submodules` would lose for good.
+    /// What `deinit` would lose for good.
     pub fn deinit_losses(&self) -> Result<Vec<DiscardLoss>> {
         let mut losses = Vec::new();
         for submodule in self.list()? {

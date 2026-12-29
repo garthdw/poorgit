@@ -57,6 +57,7 @@ pub use history::{
     amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
 };
 pub use lock_errors::LockRecovery;
+pub use losses::RepoLosses;
 pub use merge::{FastForwardPreference, MergeVariant};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{
@@ -78,8 +79,6 @@ pub use sync::{
 };
 pub use watch::Watch;
 pub use worktrees::{RepoWorktrees, Worktree};
-
-pub use losses::RepoLosses;
 
 #[cfg(test)]
 mod tests;

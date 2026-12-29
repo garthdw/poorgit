@@ -323,7 +323,7 @@ impl RepoReset<'_> {
     }
 
     /// What a hard reset to `to` would lose for good besides the changes that git shows, as
-    /// `overwritten_by_reset`.
+    /// `overwritten`.
     pub(crate) fn hard_losses(&self, to: &str) -> Result<Vec<DiscardLoss>> {
         let overwritten = self.overwritten(to)?;
         Ok(Vec::from_iter(loss(DiscardLoss::Overwritten, &overwritten)))

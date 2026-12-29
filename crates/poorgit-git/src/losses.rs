@@ -156,7 +156,7 @@ impl RepoLosses<'_> {
         self.applying_to(changes, Vec::new())
     }
 
-    /// As `losses_applying`, with what else is `written`.
+    /// As `applying`, with what else is `written`.
     pub(crate) fn applying_to(
         &self,
         changes: impl IntoIterator<Item = (String, String)>,
@@ -171,7 +171,7 @@ impl RepoLosses<'_> {
     }
 
     /// What replaying commits on `HEAD`, or where `reverse`, reverting them, would lose for good, as
-    /// `losses_applying`. A merge's changes are those from its first parent.
+    /// `applying`. A merge's changes are those from its first parent.
     pub(crate) fn replaying(&self, hashes: &[String], reverse: bool) -> Result<Vec<DiscardLoss>> {
         if hashes.is_empty() {
             return Ok(Vec::new());
