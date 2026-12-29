@@ -16,7 +16,6 @@ crossterm.workspace = true
 emojis.workspace = true
 futures.workspace = true
 image.workspace = true
-libghostty-vt.workspace = true
 osc1717e.workspace = true
 poorgit-agents.workspace = true
 poorgit-config.workspace = true

@@ -3145,7 +3145,6 @@ name = "poorgit-bridge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libghostty-vt",
  "poorgit-agents",
  "poorgit-config",
  "poorgit-core",
@@ -3373,7 +3372,6 @@ dependencies = [
  "futures",
  "image",
  "insta",
- "libghostty-vt",
  "osc1717e",
  "poorgit-agents",
  "poorgit-config",
