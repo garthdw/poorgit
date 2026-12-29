@@ -1104,6 +1104,7 @@ fn shown_output(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
 
     fn args(commands: &[GitCommand]) -> Vec<String> {
@@ -1129,7 +1130,7 @@ mod tests {
         };
         let dir = tempfile::tempdir()?;
         gix::init(dir.path())?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let plans = [
             fast_forward("a", "origin"),
             fast_forward("b", "fork"),
@@ -1154,7 +1155,7 @@ mod tests {
         };
         let dir = tempfile::tempdir()?;
         gix::init(dir.path())?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let branches = [
             upstream("origin", "a"),
             upstream("fork", "b"),
@@ -1190,7 +1191,7 @@ mod tests {
     fn finds_the_remote_with_a_setting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         crate::test_support::git(dir.path(), &["init", "-q"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
         repo.move_remote_setting("my.upstream", "gh-resolved", "base")?;
         assert_eq!(

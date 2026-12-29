@@ -371,7 +371,7 @@ fn stopping_at<Hash: Into<String>>(hashes: impl IntoIterator<Item = Hash>) -> To
 
 #[cfg(test)]
 mod tests {
-    use poorgit_git::test_support::{git, repo_with_commits};
+    use poorgit_git::test_support::{git, open_repo, repo_with_commits};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -399,7 +399,7 @@ mod tests {
                 git(path, &["commit", "-q", "--allow-empty", "-m", subject])?;
             }
             git(path, &["branch", "lower", "HEAD~2"])?;
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             Ok(Self {
                 dir,
                 repo,
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn plans_on_commits_further_down_than_a_frontend_loads() -> Result<()> {
         let dir = repo_with_commits(COMMIT_LIMIT + 1)?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let git_config = config::Git::default();
         let below = |commits: usize| git(dir.path(), &["rev-parse", &format!("HEAD~{commits}")]);
         let (last_loaded, root) = (below(COMMIT_LIMIT - 1)?, below(COMMIT_LIMIT)?);

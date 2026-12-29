@@ -53,7 +53,7 @@ pub mod test_support {
     use anyhow::{Context as _, Result, ensure};
     use poorgit_platform::command;
 
-    use crate::{Branch, Commit, CommitStatus, git_program};
+    use crate::{Branch, Commit, CommitStatus, Repo, git_program};
 
     pub const ISOLATED: [(&str, &str); 6] = [
         (
@@ -180,8 +180,13 @@ pub mod test_support {
         Ok(copy)
     }
 
+    /// The repository at `path`.
+    pub fn open_repo(path: &Path) -> Result<Repo> {
+        Repo::open(path)
+    }
+
     /// A repository with `file1` committed as `before`, then changed to `after`.
-    pub fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, crate::Repo)> {
+    pub fn repo_with(before: &str, after: &str) -> Result<(tempfile::TempDir, Repo)> {
         let key = format!("repo_with:{before}");
         let dir = seed_repo(&key, |path| {
             git(path, &["init", "-q", "-b", "main"])?;
@@ -191,7 +196,7 @@ pub mod test_support {
             Ok(())
         })?;
         std::fs::write(dir.path().join("file1"), after)?;
-        let repo = crate::Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 

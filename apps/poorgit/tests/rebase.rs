@@ -10,8 +10,8 @@ use poorgit_git::{
     PatchStep, PatchText, Ran, RebaseOnto, RebaseStop, Repo, TodoChange, TodoCommand, TodoEdit,
     amended_versions, stopped_for_conflicts,
     test_support::{
-        ISOLATED, check_each, git, isolate, more_paths_than_one_command_takes, seed_repo,
-        write_executable,
+        ISOLATED, check_each, git, isolate, more_paths_than_one_command_takes, open_repo,
+        seed_repo, write_executable,
     },
     undo,
 };
@@ -40,7 +40,7 @@ fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
         }
         Ok(())
     })?;
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     let hashes = repo
         .commits(&repo.refs()?, 10, &[])?
         .into_iter()
@@ -50,7 +50,7 @@ fn four_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
 }
 
 fn subjects(dir: &Path) -> Result<String> {
-    let repo = Repo::open(dir)?;
+    let repo = open_repo(dir)?;
     let mut out = String::new();
     for commit in repo.commits(&repo.refs()?, 100, &[])? {
         out.push_str(&commit.subject);
@@ -184,7 +184,7 @@ fn independent_commits() -> Result<(tempfile::TempDir, Repo, Vec<String>)> {
         }
         Ok(())
     })?;
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     let hashes = repo
         .commits(&repo.refs()?, 10, &[])?
         .into_iter()
@@ -223,7 +223,7 @@ fn moves_a_commit_into_the_end_of_a_stacked_branch() -> Result<()> {
     git(dir.path(), &["config", "rebase.updateRefs", "true"])?;
     git(dir.path(), &["branch", "lower", &hashes[2]])?;
     assert!(!repo.updates_refs(), "read as the repository is opened");
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     assert!(repo.updates_refs());
     // `c`, just above `lower`'s head `b`, joins `lower`, which then points at it.
     let edit = TodoEdit::MoveCommits {
@@ -575,7 +575,7 @@ impl Rewritten {
             git(path, &["commit", "-q", "-m", "base"])?;
             Ok(())
         })?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok(Self { dir, repo })
     }
 
@@ -1102,7 +1102,7 @@ fn write(dir: &Path, files: &[(&str, &str)]) -> Result<()> {
 fn commit_all(dir: &Path, name: &str) -> Result<String> {
     git(dir, &["add", "."])?;
     git(dir, &["commit", "-q", "--allow-empty", "-m", name])?;
-    Repo::open(dir)?.head_hash()
+    open_repo(dir)?.head_hash()
 }
 
 /// A repository whose second commit, given, changes `[id]` and `i`, deletes `gone`, adds `new`,
@@ -1130,7 +1130,7 @@ fn changed_in_every_way() -> Result<(tempfile::TempDir, Repo, String)> {
         commit_all(path, "later")?;
         Ok(())
     })?;
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     let changed = repo
         .commits(&repo.refs()?, 2, &[])?
         .into_iter()
@@ -1464,7 +1464,7 @@ fn beside_main(script: &str) -> Result<(tempfile::TempDir, Repo)> {
         .current_dir(dir.path())
         .output()?;
     assert!(output.status.success(), "{script}: {output:?}");
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     Ok((dir, repo))
 }
 

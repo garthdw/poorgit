@@ -232,7 +232,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::{git, isolate, repo_with_commits};
+    use crate::test_support::{git, isolate, open_repo, repo_with_commits};
 
     /// A repository with submodule `lib`, checked out at `deps/lib`, and the one it is cloned from.
     fn repo_with_a_submodule() -> Result<(tempfile::TempDir, tempfile::TempDir, Repo)> {
@@ -240,7 +240,7 @@ mod tests {
         let upstream = repo_with_commits(2)?;
         let dir = repo_with_commits(1)?;
         let url = upstream.path().to_string_lossy().into_owned();
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         repo.add_submodule_command("lib", "deps/lib", &url)
             .run_with_credentials(|_| None)?;
         git(dir.path(), &["commit", "-q", "-m", "lib"])?;
@@ -294,7 +294,7 @@ mod tests {
         let (dir, _upstream, repo) = repo_with_a_submodule()?;
         repo.set_submodule_url("lib", "../elsewhere")?;
         // Opened again for git's config as it is now, with the URL made absolute.
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         assert_eq!(repo.submodules()?[0].url, "../elsewhere");
         let losses = repo.submodule_losses("lib")?;
         assert!(repo.remove_submodule("lib", &losses).is_err());

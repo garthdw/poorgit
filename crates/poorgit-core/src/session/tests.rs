@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use poorgit_diff::{ChangeLine, CustomPatch};
 use poorgit_git::bstr::BString;
-use poorgit_git::test_support::{git, isolate, repo_with_commits, seed_repo};
+use poorgit_git::test_support::{git, isolate, open_repo, repo_with_commits, seed_repo};
 use poorgit_git::{
     DiffSide, DiscardLoss, File, Head, LineCounts, MergeStrategy, Reset, ResetMode, undo,
 };
@@ -97,7 +97,7 @@ fn open_with(
 ) -> Result<(Session, UnboundedReceiver<Event>)> {
     isolate();
     let (events, received) = mpsc::unbounded_channel();
-    let session = Session::open(Repo::open(path)?, settings, fetched, move |event| {
+    let session = Session::open(open_repo(path)?, settings, fetched, move |event| {
         before(&event);
         if events.send(event).is_err() {
             // The test is over.

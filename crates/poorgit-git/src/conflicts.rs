@@ -340,7 +340,7 @@ pub(crate) fn is_binary(content: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{git, git_command};
+    use crate::test_support::{git, git_command, open_repo};
     use pretty_assertions::assert_eq;
     use std::os::unix::fs::PermissionsExt;
 
@@ -404,7 +404,7 @@ mod tests {
         }
         // The merge fails, for its conflicts.
         git_command(path).args(["merge", "-q", "topic"]).output()?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -455,7 +455,7 @@ mod tests {
             git(path, &["commit", "-q", "-m", content.trim()])?;
         }
         git_command(path).args(["merge", "-q", "topic"]).output()?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         repo.merge_file(b"new".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(std::fs::read_to_string(path.join("new"))?, "ours\ntheirs\n");
         Ok(())
@@ -479,7 +479,7 @@ mod tests {
             git(path, &["commit", "-q", "-am", "two"])?;
             assert!(git(path, &["merge", "topic"]).is_err());
             assert_eq!(git(path, &["status", "--short"])?, "UD a\n");
-            Repo::open(path)?.resolve_whole(b"a".as_bstr(), resolution)?;
+            open_repo(path)?.resolve_whole(b"a".as_bstr(), resolution)?;
             assert_eq!(git(path, &["status", "--short"])?, status);
             assert_eq!(path.join("a").exists(), resolution == Resolution::Keep);
         }
@@ -518,7 +518,7 @@ mod tests {
         std::fs::write(path.join("mode"), "same\n")?;
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -588,7 +588,7 @@ mod tests {
         git(path, &["switch", "-q", "main"])?;
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
         repo.merge_file(b"a".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(git(path, &["show", ":a"])?, "ours\ntheirs\n");
@@ -635,7 +635,7 @@ mod tests {
         git(path, &["rm", "-q", "a"])?;
         git(path, &["commit", "-q", "-m", "deleted"])?;
         assert!(git(path, &["merge", "topic"]).is_err());
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
 
         std::fs::remove_file(path.join("a"))?;
         std::fs::create_dir(path.join("a"))?;

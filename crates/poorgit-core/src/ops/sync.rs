@@ -262,7 +262,7 @@ pub fn change_tag(
 mod tests {
     use std::cell::Cell;
 
-    use poorgit_git::test_support::{git, repo_with_commits};
+    use poorgit_git::test_support::{git, open_repo, repo_with_commits};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -272,7 +272,7 @@ mod tests {
     fn signs_only_tags_with_a_message_in_the_terminal() -> Result<()> {
         poorgit_git::test_support::isolate();
         let dir = repo_with_commits(1)?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let created_in_terminal = |git: &config::Git, message: &str| {
             let op = TagOp::Create {
                 name: "v1.0".into(),
@@ -319,7 +319,7 @@ mod tests {
         git(path, &["push", "-q", "-u", "origin", "feature"])?;
         git(path, &["commit", "-q", "--allow-empty", "-m", "not pushed"])?;
         git(path, &["switch", "-q", "main"])?;
-        let repo = Mutex::new(Repo::open(path)?);
+        let repo = Mutex::new(open_repo(path)?);
         let deletion = |force| {
             SyncOp::DeleteBranches(BranchDeletion {
                 names: vec!["feature".into()],

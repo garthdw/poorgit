@@ -243,7 +243,7 @@ async fn fetches_and_caches_pull_requests_and_sets_the_base_remote() -> Result<(
         made(&mut events).await?,
         Event::BaseRemoteSet(Ok(()))
     ));
-    let marked = Repo::open(dir.path())?.remote_with_setting("fake-base")?;
+    let marked = open_repo(dir.path())?.remote_with_setting("fake-base")?;
     assert_eq!(marked.as_deref(), Some("origin"));
 
     let found: PullRequests = [("main".into(), pr)].into_iter().collect();
@@ -652,7 +652,7 @@ async fn orders_files_by_a_renderer() -> Result<()> {
         }];
         open(dir.path(), settings, FetchTimes::default())
     };
-    let empty_tree = Repo::open(dir.path())?.empty_tree();
+    let empty_tree = open_repo(dir.path())?.empty_tree();
     let (session, mut events) = order(r#"echo '{"files": [{"path": "'{{ from }}..{{ to }}'"}]}'"#)?;
     for (from, start) in [(Some("a".to_owned()), "a"), (None, &empty_tree)] {
         session.send(Command::OrderFiles {
@@ -682,9 +682,9 @@ async fn orders_files_by_a_renderer() -> Result<()> {
 #[tokio::test]
 async fn orders_uncommitted_files_against_head_or_nothing() -> Result<()> {
     let committed = repo_with_commits(1)?;
-    let head = Repo::open(committed.path())?.head_hash()?;
+    let head = open_repo(committed.path())?.head_hash()?;
     let unborn = repo_with_commits(0)?;
-    let empty_tree = Repo::open(unborn.path())?.empty_tree();
+    let empty_tree = open_repo(unborn.path())?.empty_tree();
     for (dir, start) in [(&committed, head), (&unborn, empty_tree)] {
         let mut settings = quiet();
         settings.git.diff_renderers = vec![config::DiffRenderer {

@@ -164,7 +164,7 @@ fn was_last_todo_rescheduled(git_dir: &std::path::Path, comment_char: char) -> b
 mod tests {
     use super::*;
     use crate::Repo;
-    use crate::test_support::{ISOLATED, git};
+    use crate::test_support::{ISOLATED, git, open_repo};
     use anyhow::bail;
     use pretty_assertions::assert_eq;
 
@@ -172,7 +172,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         git(dir.path(), &["init", "-q", "-b", "main"])?;
         git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "base"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 
@@ -297,7 +297,7 @@ mod tests {
             .collect();
         git(path, &["checkout", "-q", "main"])?;
         std::fs::write(path.join("two"), "untracked\n")?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let mut command = repo.cherry_pick_command(&picked)?;
         command
             .env

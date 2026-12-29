@@ -717,7 +717,7 @@ pub(crate) fn is_within(path: &BStr, directory: &BStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::git;
+    use crate::test_support::{git, open_repo};
     use pretty_assertions::assert_eq;
 
     /// A repository whose first commit has `dir/a`, `dir/b`, `[id]` and `gone` saying `old`, and
@@ -745,7 +745,7 @@ mod tests {
                 git(path, &["commit", "-q", "-m", content])?;
             }
             let old = git(path, &["rev-parse", "HEAD~1"])?.trim().to_owned();
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             Ok(Self { dir, repo, old })
         }
 

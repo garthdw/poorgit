@@ -1651,6 +1651,7 @@ fn first_line(message: &gix::bstr::BStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
 
     fn commit(hash: &str, parent: &str, status: CommitStatus) -> Commit {
@@ -1695,7 +1696,7 @@ mod tests {
 
     #[test]
     fn reads_another_branchs_commits() -> Result<()> {
-        use crate::test_support::git;
+        use crate::test_support::{git, open_repo};
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         git(path, &["init", "-q", "-b", "main"])?;
@@ -1707,7 +1708,7 @@ mod tests {
         git(path, &["tag", "v1", "topic~1"])?;
         // The tag has no upstream, unlike the branch of its name.
         git(path, &["branch", "-q", "--track", "v1", "main"])?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         let refs = repo.refs()?;
         let subjects = |reference: &str| -> Result<Vec<String>> {
             Ok(repo
@@ -1753,7 +1754,7 @@ mod tests {
     #[test]
     fn decodes_a_commit_once_however_often_the_repository_is_reopened() -> Result<()> {
         let dir = crate::test_support::repo_with_commits(2)?;
-        let mut repo = Repo::open(dir.path())?;
+        let mut repo = open_repo(dir.path())?;
         let subjects = |repo: &Repo| -> Result<Vec<String>> {
             let commits = repo.commits(&repo.refs()?, 300, &[])?;
             Ok(commits.into_iter().map(|commit| commit.subject).collect())
@@ -1774,7 +1775,7 @@ mod tests {
     fn lists_commits_decoded_before_as_a_repository_just_opened_does() -> Result<()> {
         let dir = crate::test_support::repo_with_commits(4)?;
         let path = dir.path();
-        let mut repo = Repo::open(path)?;
+        let mut repo = open_repo(path)?;
         let mains = ["trunk".to_owned()];
         let mut before = repo.commits(&repo.refs()?, 300, &mains)?;
         for args in [
@@ -1791,7 +1792,7 @@ mod tests {
             crate::test_support::git(path, args)?;
             repo.reopen()?;
             let commits = repo.commits(&repo.refs()?, 300, &mains)?;
-            let fresh = Repo::open(path)?;
+            let fresh = open_repo(path)?;
             assert_eq!(
                 commits,
                 fresh.commits(&fresh.refs()?, 300, &mains)?,
@@ -1806,7 +1807,7 @@ mod tests {
 
     #[test]
     fn lists_the_branch_checked_out_before_its_first_commit() -> Result<()> {
-        use crate::test_support::git;
+        use crate::test_support::{git, open_repo};
         for init_args in [&[][..], &["--ref-format=reftable"]] {
             let dir = tempfile::tempdir()?;
             let path = dir.path();
@@ -1814,7 +1815,7 @@ mod tests {
             git(path, &["remote", "add", "origin", "/nowhere"])?;
             git(path, &["config", "branch.main.remote", "origin"])?;
             git(path, &["config", "branch.main.merge", "refs/heads/main"])?;
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             let refs = repo.refs()?;
             assert_eq!(
                 repo.branches(&refs)?,

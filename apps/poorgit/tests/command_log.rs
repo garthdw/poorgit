@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use poorgit_git::{
-    MergeVariant, Repo,
+    MergeVariant,
     command_log::{self, Logged},
-    test_support::{git, isolate},
+    test_support::{git, isolate, open_repo},
 };
 use pretty_assertions::assert_eq;
 
@@ -37,7 +37,7 @@ fn logs_what_changes_something_and_not_what_only_reads() -> Result<()> {
     commit("theirs")?;
     git(dir.path(), &["checkout", "-q", "main"])?;
     commit("ours")?;
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
 
     repo.merge_losses("topic")?;
     assert_eq!(take(), [""; 0], "what a merge would lose");

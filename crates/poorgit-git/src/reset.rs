@@ -415,7 +415,7 @@ fn repository_within(path: &Path) -> Result<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git, isolate};
+    use crate::test_support::{ISOLATED, git, isolate, open_repo};
     use pretty_assertions::assert_eq;
 
     /// A repository with `file` and `dir/file` in its first commit, tagged `old`, neither in its
@@ -440,7 +440,7 @@ mod tests {
             .envs(ISOLATED)
             .output()?;
         assert!(output.status.success(), "{script}: {output:?}");
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -671,7 +671,7 @@ mod tests {
         git(dir.path(), &["init", "-q"])?;
         std::fs::write(dir.path().join("new"), "new")?;
         git(dir.path(), &["add", "."])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let to = |mode| Reset::To {
             to: "HEAD".into(),
             mode,

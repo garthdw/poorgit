@@ -528,6 +528,7 @@ fn with_header(object: &str, name: &str, value: &str) -> String {
 mod tests {
     use super::*;
     use crate::DiffSide;
+    use crate::test_support::open_repo;
     use pretty_assertions::assert_eq;
 
     #[test]
@@ -549,7 +550,7 @@ mod tests {
         git(&["commit", "-q", "-m", "one"])?;
         std::fs::write(dir.path().join("a"), "one\ntwo\n")?;
         git(&["commit", "-q", "-am", "two"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let head = repo.head_hash()?;
         let options = DiffOptions {
             color: false,
@@ -589,7 +590,7 @@ mod tests {
         git(&["mv", "a", "b"])?;
         std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\n")?;
         git(&["commit", "-q", "-am", "two"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let options = DiffOptions {
             color: false,
             ext_diff: false,

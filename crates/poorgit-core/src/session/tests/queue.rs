@@ -340,7 +340,7 @@ async fn queues_nothing_sent_in_answer_to_the_last_change() -> Result<()> {
     let dir = repo_with_commits(1)?;
     isolate();
     let (told, mut events) = mpsc::unbounded_channel();
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     let session = Session::open(repo, quiet(), FetchTimes::default(), move |event| {
         let answers = matches!(event, Event::TagDone { .. });
         told.send(event).ok();

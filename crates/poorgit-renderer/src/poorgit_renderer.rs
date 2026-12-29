@@ -617,7 +617,7 @@ fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, open_repo};
     use poorgit_git::{DiffSide, Repo, bstr::ByteSlice};
     use pretty_assertions::assert_eq;
     use std::path::Path;
@@ -633,7 +633,7 @@ mod tests {
         git(dir.path(), &["add", "a"])?;
         git(dir.path(), &["commit", "-q", "-m", "one"])?;
         std::fs::write(dir.path().join("a"), "two\n")?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 

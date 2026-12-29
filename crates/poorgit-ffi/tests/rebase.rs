@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use poorgit_core::{Change, Command, Event, FetchTimes, RebaseOp, Session, Settings};
-use poorgit_git::Repo;
-use poorgit_git::test_support::{git, isolate};
+use poorgit_git::test_support::{git, isolate, open_repo};
 
 #[test]
 fn rewords_an_older_commit() -> Result<()> {
@@ -27,7 +26,7 @@ fn rewords_an_older_commit() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let _guard = runtime.enter();
     let (sender, events) = channel();
-    let repo = Repo::open(dir.path())?;
+    let repo = open_repo(dir.path())?;
     let session = Session::open(repo, settings, FetchTimes::default(), move |event| {
         if sender.send(event).is_err() {
             // The test has what it waited for.

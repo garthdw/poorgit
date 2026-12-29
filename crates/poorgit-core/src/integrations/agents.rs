@@ -54,7 +54,7 @@ pub fn write_comment(
 mod tests {
     use anyhow::Result;
     use poorgit_diff::FileLines;
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, open_repo};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -68,7 +68,7 @@ mod tests {
         git(dir.path(), &["add", "."])?;
         git(dir.path(), &["commit", "-q", "-m", "a"])?;
         std::fs::write(dir.path().join("a"), "1\n2\nthree\n4\nfive\n")?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let write = |lines: FileLines| {
             let file = PaneFile {
                 path: "a".into(),
@@ -131,7 +131,7 @@ mod tests {
                 context: Vec::new(),
             }],
         };
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let comment = write_comment(&repo, &config::Git::default(), &on, "why".into())?;
         assert_eq!(
             comment.of,

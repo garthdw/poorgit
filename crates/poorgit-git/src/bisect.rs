@@ -238,7 +238,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::{git, isolate, seed_repo};
+    use crate::test_support::{git, isolate, open_repo, seed_repo};
     use crate::{Commit, Head, LogOptions};
 
     /// A repository on `main` whose commits `c1` to `c8` each change `file`.
@@ -249,7 +249,7 @@ mod tests {
             git(path, &[&["init", "-q", "-b", "main"], init].concat())?;
             commit(path, 1..=8)
         })?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         Ok((dir, repo))
     }
 
@@ -452,14 +452,14 @@ mod tests {
         let parent = tempfile::tempdir()?;
         let path = parent.path().join("linked");
         repo.add_worktree(&path.to_string_lossy(), "main", Some("linked"))?;
-        let linked = Repo::open(&path)?;
+        let linked = open_repo(&path)?;
         linked.start_bisect(None, Some(("main", "bad")))?;
         linked.mark_bisected("main~2", "good")?;
         assert_eq!(
             marks(&linked)?[..3],
             ["c8 New off HEAD", "c7 Current", "c6 Old"]
         );
-        let main = Repo::open(dir.path())?;
+        let main = open_repo(dir.path())?;
         assert_eq!(main.bisect(&main.refs()?)?, None);
         Ok(())
     }

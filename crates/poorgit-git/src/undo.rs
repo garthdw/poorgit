@@ -257,7 +257,7 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{ISOLATED, git, isolate};
+    use crate::test_support::{ISOLATED, git, isolate, open_repo};
     use anyhow::Context as _;
     use pretty_assertions::assert_eq;
 
@@ -272,7 +272,7 @@ mod tests {
         git(path, &["commit", "-q", "-m", "one"])?;
         std::fs::write(path.join("file"), "stashed\n")?;
         git(path, &["stash", "push", "-q", "-m", "mine"])?;
-        let repo = Repo::open(path)?;
+        let repo = open_repo(path)?;
         Ok((dir, repo))
     }
 
@@ -528,7 +528,7 @@ mod tests {
             let script = format!("export GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true; {pull}");
             run(path, &script)?;
             let after = git(path, &["rev-parse", "HEAD"])?;
-            let repo = Repo::open(path)?;
+            let repo = open_repo(path)?;
             let step = undo(&repo.reflog("HEAD")?).context("nothing to undo")?;
             repo.take_undo_step(&step, false)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, before, "{pull}");

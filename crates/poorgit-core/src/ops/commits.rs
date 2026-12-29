@@ -72,7 +72,7 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
 #[cfg(test)]
 mod tests {
     use anyhow::Result;
-    use poorgit_git::test_support::git;
+    use poorgit_git::test_support::{git, open_repo};
 
     use super::*;
 
@@ -83,7 +83,7 @@ mod tests {
         std::fs::write(dir.path().join("file1"), "one\n")?;
         git(dir.path(), &["add", "file1"])?;
         git(dir.path(), &["commit", "-q", "-m", "one"])?;
-        let repo = Repo::open(dir.path())?;
+        let repo = open_repo(dir.path())?;
         let git_config = config::Git::default();
 
         git(dir.path(), &["config", "commit.gpgSign", "false"])?;
