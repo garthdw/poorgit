@@ -3,13 +3,13 @@ use std::rc::Rc;
 
 use crate::keybindings::{KeyOption, Keybinding};
 use crate::theme::{self, Theme};
-use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_config::SelectionBlend;
 use poorgit_core::{Review, wording};
 use poorgit_filetree::{FileTree, StatusFilter};
 use poorgit_git::{Credential, Head, RecentRepository, short_hash};
 use poorgit_hosting::pull_request::{RemarkKind, Reviewable, Thread, ThreadState};
 use poorgit_renderer::Consumer;
+use poorgit_term::{Color as CellColor, Style as CellStyle, Underline};
 use ratatui::Frame;
 use ratatui::buffer::Cell;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
@@ -1864,11 +1864,11 @@ fn cell_style(style: CellStyle) -> Style {
     result
 }
 
-fn cell_color(color: StyleColor) -> Color {
+fn cell_color(color: CellColor) -> Color {
     match color {
-        StyleColor::None => Color::Reset,
-        StyleColor::Palette(index) => Color::Indexed(index.0),
-        StyleColor::Rgb(rgb) => Color::Rgb(rgb.r, rgb.g, rgb.b),
+        CellColor::Default => Color::Reset,
+        CellColor::Palette(index) => Color::Indexed(index),
+        CellColor::Rgb { r, g, b } => Color::Rgb(r, g, b),
     }
 }
 

@@ -3,8 +3,7 @@
 //! cells sharing a style, link and record.
 use std::fmt::Write as _;
 
-use libghostty_vt::style::{Style, StyleColor, Underline};
-use poorgit_term::{DiffTerminal, Format, Row};
+use poorgit_term::{Color, DiffTerminal, Format, Row, Style, Underline};
 
 const COLUMNS: u16 = 100;
 
@@ -91,11 +90,11 @@ fn attributes(format: &Format) -> String {
     attributes.join(" ")
 }
 
-fn color(color: StyleColor) -> Option<String> {
+fn color(color: Color) -> Option<String> {
     match color {
-        StyleColor::None => None,
-        StyleColor::Palette(index) => Some(format!("palette({})", index.0)),
-        StyleColor::Rgb(rgb) => Some(format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)),
+        Color::Default => None,
+        Color::Palette(index) => Some(format!("palette({index})")),
+        Color::Rgb { r, g, b } => Some(format!("#{r:02x}{g:02x}{b:02x}")),
     }
 }
 

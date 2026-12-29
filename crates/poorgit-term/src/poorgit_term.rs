@@ -1,18 +1,21 @@
+mod style;
+
 use std::collections::BTreeMap;
 use std::iter::Peekable;
 use std::ops::Range;
 
 use anyhow::Result;
 use libghostty_vt::Terminal;
-use libghostty_vt::color::Rgb;
 use libghostty_vt::effect::{OnUnknownSequence, UnknownSequence};
 use libghostty_vt::grid_ref::GridRef;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::screen::{CellWide, keys};
-use libghostty_vt::style::{self, Style, StyleColor};
+use libghostty_vt::style::Id as StyleId;
 use libghostty_vt::value::MultiSource;
 use osc1717e::Record;
+
+pub use style::{Color, Style, Underline};
 
 // Long enough for a record naming a deeply nested entity in a deeply nested file.
 const UNKNOWN_SEQUENCE_MAX_BYTES: usize = 64 * 1024;
@@ -107,9 +110,7 @@ impl Margin {
     pub fn new(spans: impl IntoIterator<Item = (String, Option<[u8; 3]>)>) -> Self {
         let format = |color: Option<[u8; 3]>| Format {
             style: Style {
-                fg_color: color.map_or(StyleColor::None, |[r, g, b]| {
-                    StyleColor::Rgb(Rgb { r, g, b })
-                }),
+                fg_color: color.map_or(Color::Default, |[r, g, b]| Color::Rgb { r, g, b }),
                 ..Style::default()
             },
             ..Format::default()
@@ -380,7 +381,7 @@ impl DiffTerminal {
             } else if let Some(erase) = ERASES.iter().find(|erase| rest.starts_with(erase)) {
                 length = erase.len();
                 self.follow_cursor()?;
-                let style = self.terminal.cursor_visual_style()?;
+                let style = Style::from_libghostty(self.terminal.cursor_visual_style()?);
                 self.erased.insert(self.printing.followed_to, style);
                 // About to wrap, the cursor is still on the row's last character, which this
                 // would erase.
@@ -632,8 +633,8 @@ impl DiffTerminal {
             // Each cell's style is looked up, and its format found, only when it differs from the
             // cell before's. Style ids are kept apart for each of Ghostty's pages, which hold
             // whole rows of the terminal's.
-            let mut last_style: Option<(style::Id, Style, bool)> = None;
-            let mut last_format: Option<(style::Id, Option<usize>, usize)> = None;
+            let mut last_style: Option<(StyleId, Style, bool)> = None;
+            let mut last_format: Option<(StyleId, Option<usize>, usize)> = None;
             for x in 0..columns {
                 while let Some(placed) =
                     placed.next_if(|placed| (placed.row, placed.column) <= (y, x))
@@ -669,7 +670,7 @@ impl DiffTerminal {
                 let (_, style, default) = match last_style {
                     Some(last) if last.0 == style_id => last,
                     _ => {
-                        let style = grid_ref.style()?;
+                        let style = Style::from_libghostty(grid_ref.style()?);
                         *last_style.insert((style_id, style, style.is_default()))
                     }
                 };
@@ -1238,7 +1239,7 @@ mod tests {
             let row = terminal.read(true).expect("rows").1.remove(0);
             (0..row.height())
                 .map(|line| match row.rest(line)?.bg_color {
-                    StyleColor::Palette(index) => Some(index.0),
+                    Color::Palette(index) => Some(index),
                     _ => None,
                 })
                 .collect()
@@ -1416,9 +1417,7 @@ mod tests {
         assert_eq!(text(&grid[0]), format!("{cells}|"));
         let (shown, format) = grid[0].line(0).next().expect("the cells");
         assert_eq!(shown, cells);
-        assert!(
-            matches!(format.style.fg_color, StyleColor::Rgb(id) if (id.r, id.g, id.b) == (0, 1, 2))
-        );
+        assert_eq!(format.style.fg_color, Color::Rgb { r: 0, g: 1, b: 2 });
     }
 
     #[test]

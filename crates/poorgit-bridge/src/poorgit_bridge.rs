@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use anyhow::{Context as _, Result};
-use libghostty_vt::style::{Style as CellStyle, StyleColor, Underline};
 use poorgit_agents::{Agent, Agents, Delivery};
 use poorgit_config as config;
 use poorgit_core::reviews::{Commits, Loaded, Rechecks, TIME_TO_RECHECK};
@@ -33,7 +32,7 @@ use poorgit_hosting::forge::{Fetched, Forges};
 use poorgit_hosting::pull_request::{
     MergeOffer, ReviewChange, ReviewRequest, Reviewable, Verdict, ViewedState, likely_below,
 };
-use poorgit_term::Row as TermRow;
+use poorgit_term::{Color as CellColor, Row as TermRow, Style as CellStyle, Underline};
 use tokio::runtime::Runtime;
 
 use offers::Offered;
@@ -2684,15 +2683,11 @@ fn convert_style(style: CellStyle) -> Style {
     }
 }
 
-fn convert_color(color: StyleColor) -> Color {
+fn convert_color(color: CellColor) -> Color {
     match color {
-        StyleColor::None => Color::Default,
-        StyleColor::Palette(index) => Color::Palette { index: index.0 },
-        StyleColor::Rgb(rgb) => Color::Rgb {
-            r: rgb.r,
-            g: rgb.g,
-            b: rgb.b,
-        },
+        CellColor::Default => Color::Default,
+        CellColor::Palette(index) => Color::Palette { index },
+        CellColor::Rgb { r, g, b } => Color::Rgb { r, g, b },
     }
 }
 
