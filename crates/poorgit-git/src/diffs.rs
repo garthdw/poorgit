@@ -1,8 +1,9 @@
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 
+use crate::CommitChanges;
 use crate::command::{display_args, only_files};
-use crate::{DiffOptions, DiffSide, Repo, short_hash};
+use crate::{DiffOptions, DiffSide, Repo};
 
 impl Repo {
     /// The diff of the files at `paths` on `side` as git prints it for patches to be built from:
@@ -68,10 +69,82 @@ impl Repo {
         Ok(diff.to_str_lossy().into_owned())
     }
 
-    /// The file at `path` as commit `hash` has it.
-    pub fn content_at(&self, hash: &str, path: &BStr) -> Result<Vec<u8>> {
-        let entry = (self.find_commit(hash)?.tree()?).lookup_entry(path.split_str("/"))?;
-        let entry = entry.with_context(|| format!("{path} isn't in {}", short_hash(hash)))?;
-        Ok(entry.object()?.detach().data)
+    /// The diffs of the files at `paths` in commit `hash`, from its first parent or from
+    /// nothing for a root commit, as git prints them for patches to be built from. A file the
+    /// commit renamed is diffed along with its previous path, so that git diffs it as the rename
+    /// the commit's diffs show, whose lines a patch is built from. A path the commit doesn't
+    /// change, such as a stash entry's untracked file, is an error.
+    pub fn commit_plain_diffs(
+        &self,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
+        let changes = self.commit_files(hash, options.rename_threshold)?;
+        self.plain_diffs_of(&changes, hash, paths, options)
+    }
+    /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
+    /// `commit_plain_diffs` gives those of one commit.
+    pub fn range_plain_diffs(
+        &self,
+        base: Option<&str>,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
+        let changes = self.changes_between(base, hash, options.rename_threshold)?;
+        self.plain_diffs_of(&changes, hash, paths, options)
+    }
+    fn plain_diffs_of(
+        &self,
+        changes: &CommitChanges,
+        hash: &str,
+        paths: &[&BStr],
+        options: &DiffOptions,
+    ) -> Result<Vec<String>> {
+        paths
+            .iter()
+            .map(|&path| {
+                let file = changes
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .with_context(|| {
+                        let from = changes
+                            .parent
+                            .as_deref()
+                            .map_or("nothing", crate::short_hash);
+                        let to = crate::short_hash(hash);
+                        format!("{path} isn't among the files changed from {from} to {to}")
+                    })?;
+                let paths: Vec<&BStr> = file.paths().collect();
+                let mut command = self.commands().commit_diff_command(
+                    hash,
+                    changes.parent.as_deref(),
+                    &paths,
+                    &options.plain(),
+                )?;
+                crate::command::only_files(&mut command, &paths)?;
+                let output = command.stdout()?;
+                String::from_utf8(output)
+                    .context("can't build a patch from a diff that isn't UTF-8")
+            })
+            .collect()
+    }
+
+    /// The diff from `HEAD` to commit `hash`, to apply as a patch.
+    pub fn diff_head_to(&self, hash: &str) -> Result<String> {
+        let range = format!("HEAD..{hash}");
+        let output = self
+            .reading([
+                "-c",
+                "diff.noprefix=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-color",
+                range.as_ref(),
+            ])
+            .stdout()?;
+        String::from_utf8(output).context("can't move a patch whose diff isn't UTF-8")
     }
 }

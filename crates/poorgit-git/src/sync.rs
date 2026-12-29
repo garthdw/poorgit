@@ -14,8 +14,8 @@ use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
 use regex::Regex;
 
 use crate::command::{ENGLISH, check_output};
-use crate::history::RefMap;
 use crate::paths::nul_separated;
+use crate::refs::RefMap;
 use crate::{Commands, DiscardLoss, GitCommand, Head, Refs, Repo, command_log, short_ref_name};
 
 /// What git, or ssh under it, asks for.
@@ -453,34 +453,6 @@ impl Repo {
         self.run_git(&["branch", "--unset-upstream", branch])
     }
 
-    /// The first remote with the setting `key`, `remote.<name>.<key>`, of this repository. git
-    /// reads it, as another program may have set it since the repository was opened.
-    pub fn remote_with_setting(&self, key: &str) -> Result<Option<String>> {
-        let pattern = format!(r"^remote\..*\.{key}$");
-        let args = ["config", "--local", "--get-regexp", &pattern];
-        let output = self.reading(args).output()?;
-        // git exits with 1 when no key matches.
-        if output.status.code() == Some(1) {
-            return Ok(None);
-        }
-        let stdout = check_output(&args, output)?;
-        Ok(stdout.lines().next().and_then(|line| {
-            let setting = line.split_str(" ").next()?.to_str().ok()?;
-            let remote = setting.strip_prefix("remote.")?.strip_suffix(key)?;
-            Some(remote.strip_suffix('.')?.to_owned())
-        }))
-    }
-
-    /// Gives `remote` the setting `key`, and takes it from any other remote.
-    pub fn move_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
-        while let Some(marked) = self.remote_with_setting(key)? {
-            let key = format!("remote.{marked}.{key}");
-            self.run_git(&["config", "--local", "--unset-all", &key])?;
-        }
-        let key = format!("remote.{remote}.{key}");
-        self.run_git(&["config", "--local", &key, value])
-    }
-
     /// Whether `git push` goes to a branch of the same name without an upstream, as
     /// `push.default: current` has it.
     pub fn pushes_to_current(&self) -> bool {
@@ -692,22 +664,6 @@ impl Repo {
             .collect()
     }
 
-    /// `git push --delete` of `branches`, a command for each remote.
-    pub fn delete_remote_branches_commands(&self, branches: &[NewUpstream]) -> Vec<GitCommand> {
-        let remotes = distinct(branches.iter().map(|branch| branch.remote.as_str()));
-        remotes
-            .iter()
-            .map(|remote| {
-                let refs = branches
-                    .iter()
-                    .filter(|branch| branch.remote == *remote)
-                    .map(|branch| format!("refs/heads/{}", branch.branch));
-                let args = ["push", remote, "--delete"].map(String::from);
-                self.writing(args.into_iter().chain(refs))
-            })
-            .collect()
-    }
-
     /// Moves the branches to their upstreams, fetched, as lazygit's `planForwardingBranch` and
     /// `forwardBranches`: forward where one is behind, or to an upstream that was rewritten as
     /// long as that loses none of its own commits and none of its worktree's changes. Each is
@@ -859,27 +815,6 @@ impl Repo {
             values.push(before.trim().to_str_lossy().into_owned());
         }
         values
-    }
-
-    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
-        self.run_git(&["remote", "add", name, url])
-    }
-
-    pub fn remove_remote(&self, name: &str) -> Result<()> {
-        self.run_git(&["remote", "remove", name])
-    }
-
-    /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
-    pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
-        if name != new_name {
-            self.run_git(&["remote", "rename", name, new_name])?;
-        }
-        self.run_git(&["remote", "set-url", new_name, url])
-    }
-
-    /// `git fetch` of `remote` alone.
-    pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
-        self.writing(["fetch", "--no-write-fetch-head", remote])
     }
 }
 
@@ -1088,7 +1023,7 @@ impl Commands {
 }
 
 /// `remotes` without repeats, in the order they first come.
-fn distinct<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+pub(crate) fn distinct<'a>(remotes: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut distinct = Vec::new();
     for remote in remotes {
         if !distinct.contains(&remote) {

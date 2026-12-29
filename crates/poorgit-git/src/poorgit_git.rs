@@ -23,6 +23,8 @@ mod patches;
 mod paths;
 mod rebase;
 mod recent_repositories;
+mod refs;
+mod remotes;
 mod repo;
 mod reset;
 mod sequencer;
@@ -32,6 +34,7 @@ mod stash;
 mod status;
 mod submodules;
 mod sync;
+mod tags;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod undo;
@@ -39,7 +42,10 @@ mod watch;
 mod worktrees;
 
 pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
-pub use branches::{ChangesInTheWay, WouldLose};
+pub use branches::{
+    Branch, ChangesInTheWay, MainComparison, Upstream, UpstreamStatus, WouldLose,
+    stack_branch_heads, update_ref_branches,
+};
 pub use command::{Commands, DiffOptions, DiffSide, GitCommand, IndexCopy, OrderFile, ToolDiff};
 pub use commit_moves::{Destination, MoveTo, move_commits_to_args, refs_at};
 pub use commits::{AuthorChange, body_with_co_author};
@@ -52,9 +58,8 @@ pub use discard::{DiscardLoss, DiscardPlan, Discards, RepoDiscard, loses_more};
 pub use fixup_base::FixupBase;
 pub use git_program::GitProgram;
 pub use history::{
-    Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, MainComparison,
-    ReflogEntry, Refs, Remote, RemoteBranch, Tag, TodoAction, Upstream, UpstreamStatus,
-    amended_versions, short_ref_name, stack_branch_heads, update_ref_branches,
+    Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, ReflogEntry,
+    TodoAction, amended_versions,
 };
 pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;
@@ -65,6 +70,8 @@ pub use rebase::{
     TodoEdit, TodoTarget, edit_todo_file, stopped_for_conflicts,
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
+pub use refs::{Refs, short_ref_name};
+pub use remotes::{Remote, RemoteBranch};
 pub use repo::{Head, Repo, short_hash};
 pub use reset::{RepoReset, Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
@@ -77,6 +84,7 @@ pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,
 };
+pub use tags::Tag;
 pub use watch::Watch;
 pub use worktrees::{RepoWorktrees, Worktree};
 
