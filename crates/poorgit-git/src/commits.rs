@@ -14,9 +14,22 @@ pub enum AuthorChange {
     AddCoAuthor(String),
 }
 
+/// Making commits, and rewording and amending the last one.
+#[derive(Clone, Copy)]
+pub struct RepoCommits<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Making commits.
+    pub fn commits(&self) -> RepoCommits<'_> {
+        RepoCommits { repo: self }
+    }
+}
+
+impl RepoCommits<'_> {
     /// Commits the index with `summary` and `description`, as lazygit's `CommitCmdObj`.
-    pub fn commit_command(&self, summary: &str, description: &str, skip_hooks: bool) -> GitCommand {
+    pub fn create_command(&self, summary: &str, description: &str, skip_hooks: bool) -> GitCommand {
         let mut args = vec!["commit"];
         if skip_hooks {
             args.push("--no-verify");
@@ -27,7 +40,7 @@ impl Repo {
         }
         GitCommand {
             streams_output: true,
-            ..self.writing(&args)
+            ..self.repo.writing(&args)
         }
     }
 
@@ -42,7 +55,7 @@ impl Repo {
         ];
         GitCommand {
             streams_output: true,
-            ..self.writing(args)
+            ..self.repo.writing(args)
         }
     }
 
@@ -65,22 +78,24 @@ impl Repo {
                 format!("--author={author}"),
             ],
             AuthorChange::AddCoAuthor(author) => {
-                let message = self.history().message(hash)?;
+                let message = self.repo.history().message(hash)?;
                 vec!["-m".into(), with_co_author(&message, author)]
             }
         };
-        Ok(self.writing(keep.iter().map(ToString::to_string).chain(args)))
+        Ok(self
+            .repo
+            .writing(keep.iter().map(ToString::to_string).chain(args)))
     }
 
     /// Commits the index with a message written in git's editor, which starts with `message` if
     /// there is one.
-    pub fn commit_in_editor_command(&self, message: Option<&str>, skip_hooks: bool) -> GitCommand {
+    pub fn create_in_editor_command(&self, message: Option<&str>, skip_hooks: bool) -> GitCommand {
         let mut args = vec!["commit"];
         if skip_hooks {
             args.push("--no-verify");
         }
         args.extend(editing(message));
-        self.writing(args)
+        self.repo.writing(args)
     }
 
     /// Rewords `HEAD`, keeping what it changes, as lazygit's `RewordLastCommit`.
@@ -96,19 +111,19 @@ impl Repo {
         if !description.is_empty() {
             args.extend(["-m", description]);
         }
-        self.writing(&args)
+        self.repo.writing(&args)
     }
 
     /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
     pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
         let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
         args.extend(crate::commits::editing(message));
-        self.writing(args)
+        self.repo.writing(args)
     }
 
     /// Commits the index as a `fixup!` of `hash`.
-    pub fn fixup_commit_command(&self, hash: &str) -> GitCommand {
-        self.writing(["commit", &format!("--fixup={hash}")])
+    pub fn fixup_command(&self, hash: &str) -> GitCommand {
+        self.repo.writing(["commit", &format!("--fixup={hash}")])
     }
 
     /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
@@ -120,7 +135,7 @@ impl Repo {
         description: &str,
         with_changes: bool,
     ) -> Result<GitCommand> {
-        let original = self.history().message(hash)?;
+        let original = self.repo.history().message(hash)?;
         let amend = format!("amend! {}", original.lines().next().unwrap_or_default());
         let message = if description.is_empty() {
             summary.to_owned()
@@ -131,7 +146,7 @@ impl Repo {
         if !with_changes {
             args.extend(["--only", "--allow-empty"]);
         }
-        Ok(self.writing(&args))
+        Ok(self.repo.writing(&args))
     }
 }
 

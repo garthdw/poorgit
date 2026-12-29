@@ -54,15 +54,17 @@ pub fn commit_command(repo: &Repo, git: &config::Git, op: &CommitOp) -> Result<(
             description,
             skip_hooks,
         } => (
-            repo.commit_command(summary, description, *skip_hooks),
+            repo.commits()
+                .create_command(summary, description, *skip_hooks),
             signs()?,
         ),
-        CommitOp::Amend => (repo.amend_command(), signs()?),
+        CommitOp::Amend => (repo.commits().amend_command(), signs()?),
         CommitOp::InEditor {
             message,
             skip_hooks,
         } => (
-            repo.commit_in_editor_command(message.as_deref(), *skip_hooks),
+            repo.commits()
+                .create_in_editor_command(message.as_deref(), *skip_hooks),
             true,
         ),
         CommitOp::MergeTool => (repo.conflicts().mergetool_command(), true),

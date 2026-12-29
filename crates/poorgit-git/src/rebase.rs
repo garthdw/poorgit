@@ -510,7 +510,9 @@ impl Repo {
         if ran == Ran::Conflicts {
             return Ok(ran);
         }
-        self.reword_head_command(summary, description).run()?;
+        self.commits()
+            .reword_head_command(summary, description)
+            .run()?;
         self.run_to_conflicts(self.operation_command(Operation::Rebase, OperationStep::Continue))
     }
 
@@ -518,7 +520,7 @@ impl Repo {
     /// lazygit's `AmendTo`: a fixup commit is moved down to its commit and melded in. `editor` is
     /// poorgit's executable.
     pub fn amend_into_commit(&self, editor: &Path, base: Option<&str>, hash: &str) -> Result<Ran> {
-        self.fixup_commit_command(hash).run()?;
+        self.commits().fixup_command(hash).run()?;
         let edit = TodoEdit::MoveFixupDown {
             original: hash.to_owned(),
             fixup: self.head_hash()?,

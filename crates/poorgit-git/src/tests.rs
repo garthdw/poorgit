@@ -1407,11 +1407,15 @@ fn commits_with_a_summary_and_description_then_amends() -> Result<()> {
     scratch.write("a", "a\n")?;
     scratch.git(&["add", "a"])?;
     let repo = open_repo(scratch.path())?;
-    run_as_poorgit(&repo.commit_command("summary", "line one\nline two", false))?;
+    run_as_poorgit(
+        &repo
+            .commits()
+            .create_command("summary", "line one\nline two", false),
+    )?;
     assert_eq!(log(&scratch)?, "summary\n\nline one\nline two\n--\n");
     scratch.write("b", "b\n")?;
     scratch.git(&["add", "b"])?;
-    run_as_poorgit(&repo.amend_command())?;
+    run_as_poorgit(&repo.commits().amend_command())?;
     assert_eq!(log(&scratch)?, "summary\n\nline one\nline two\n--\n");
     assert_eq!(repo.working_tree().status(RENAME_THRESHOLD)?, vec![]);
     Ok(())
@@ -1427,11 +1431,11 @@ fn gives_a_failing_hooks_output() -> Result<()> {
     scratch.write("a", "a\n")?;
     scratch.git(&["add", "a"])?;
     let repo = open_repo(scratch.path())?;
-    let error = run_as_poorgit(&repo.commit_command("one", "", false))
+    let error = run_as_poorgit(&repo.commits().create_command("one", "", false))
         .err()
         .map(|error| error.to_string());
     assert_eq!(error.as_deref(), Some("checking\nlint failed"));
-    run_as_poorgit(&repo.commit_command("one", "", true))?;
+    run_as_poorgit(&repo.commits().create_command("one", "", true))?;
     assert_eq!(log(&scratch)?, "one\n--\n", "the hook is skipped");
     Ok(())
 }
@@ -1479,7 +1483,7 @@ fn amends_an_attribute_of_head() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     let head = repo.head_hash()?;
     let amend = |attribute: AuthorChange| -> Result<()> {
-        let mut command = repo.amend_attribute_command(&head, &attribute)?;
+        let mut command = repo.commits().amend_attribute_command(&head, &attribute)?;
         command.env.extend(
             test_support::ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())),
         );

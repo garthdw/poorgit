@@ -256,7 +256,7 @@ fn sets_the_author_of_a_range_of_commits_by_stopping_at_each() -> Result<()> {
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &stop_at_each)?)?;
     let author = AuthorChange::Set("Someone <someone@example.com>".into());
     for hash in &range {
-        run(repo.amend_attribute_command(hash, &author)?)?;
+        run(repo.commits().amend_attribute_command(hash, &author)?)?;
         run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
     }
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
@@ -272,8 +272,10 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     std::fs::write(dir.path().join("c"), "c fixed\n")?;
     git(dir.path(), &["add", "c"])?;
-    run(repo.fixup_commit_command(&hashes[1]))?;
-    run(repo.amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
+    run(repo.commits().fixup_command(&hashes[1]))?;
+    run(repo
+        .commits()
+        .amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
     assert_eq!(subjects(dir.path())?, "amend! b\nfixup! c\nd\nc\nb\na\n");
     run(repo.autosquash_command(Some(&hashes[3])))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");
@@ -299,7 +301,7 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
         .map(|commit| commit.subject)
         .collect();
     assert_eq!(todos, ["d", "c", "refs/heads/lower"]);
-    run(repo.reword_head_command("b reworded", ""))?;
+    run(repo.commits().reword_head_command("b reworded", ""))?;
     let lower = ["refs/heads/lower".to_owned()];
     run(repo.delete_update_ref_todos_command(POORGIT.as_ref(), &lower, &[])?)?;
     assert_eq!(repo.rebasing_commits()?.len(), 2);

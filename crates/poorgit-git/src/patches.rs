@@ -380,11 +380,14 @@ impl Repo {
                     return Err(error);
                 }
             }
-            PatchStep::AmendHead => self.amend_command().run()?,
+            PatchStep::AmendHead => self.commits().amend_command().run()?,
             PatchStep::Commit {
                 summary,
                 description,
-            } => self.commit_command(summary, description, false).run()?,
+            } => self
+                .commits()
+                .create_command(summary, description, false)
+                .run()?,
             PatchStep::TakeDiffTo(hash) => {
                 let diff = self.diffs().from_head_to(hash)?;
                 for step in later {

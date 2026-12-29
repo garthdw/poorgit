@@ -48,7 +48,7 @@ pub use branches::{
 };
 pub use command::{Commands, DiffOptions, DiffSide, GitCommand, IndexCopy, OrderFile, ToolDiff};
 pub use commit_moves::{Destination, MoveTo, move_commits_to_args, refs_at};
-pub use commits::{AuthorChange, body_with_co_author};
+pub use commits::{AuthorChange, RepoCommits, body_with_co_author};
 pub use conflict_picker::{ConflictPicker, Pick};
 pub use conflicts::{
     Conflict, MARKER_SIZE, MergeStrategy, RepoConflicts, Resolution, find_conflicts,

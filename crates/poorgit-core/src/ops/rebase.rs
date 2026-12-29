@@ -603,7 +603,9 @@ impl<'run> Runner<'run> {
                     Some(stop) => Plan::new(replaying(&stop.base)?, move || {
                         self.start(&stop)?;
                         for hash in hashes {
-                            repo.amend_attribute_command(hash, attribute)?.run()?;
+                            repo.commits()
+                                .amend_attribute_command(hash, attribute)?
+                                .run()?;
                             continue_operation(repo, Operation::Rebase)?;
                         }
                         Ok(())
@@ -611,7 +613,9 @@ impl<'run> Runner<'run> {
                     .committing_partway(),
                     None => Plan::losing_nothing(move || {
                         for hash in hashes {
-                            repo.amend_attribute_command(hash, attribute)?.run()?;
+                            repo.commits()
+                                .amend_attribute_command(hash, attribute)?
+                                .run()?;
                         }
                         Ok(())
                     }),
@@ -631,7 +635,7 @@ impl<'run> Runner<'run> {
                 })
                 .committing_partway(),
                 None => Plan::losing_nothing(move || {
-                    let command = repo.reword_head_command(summary, description);
+                    let command = repo.commits().reword_head_command(summary, description);
                     if signs_in_terminal(git, || repo.signs_commits())? {
                         self.run_in_terminal(command)
                     } else {
@@ -641,7 +645,10 @@ impl<'run> Runner<'run> {
             },
             RebaseOp::RewordInEditor { hash, message } if commits.is_head(hash)? => {
                 Plan::losing_nothing(move || {
-                    self.run_in_terminal(repo.reword_head_in_editor_command(message.as_deref()))
+                    self.run_in_terminal(
+                        repo.commits()
+                            .reword_head_in_editor_command(message.as_deref()),
+                    )
                 })
             }
             RebaseOp::RewordInEditor {
@@ -651,7 +658,7 @@ impl<'run> Runner<'run> {
                 let stop = commits.stop_at(hash)?;
                 Plan::new(replaying(&stop.base)?, move || {
                     self.start(&stop)?;
-                    let command = repo.reword_head_in_editor_command(Some(message));
+                    let command = repo.commits().reword_head_in_editor_command(Some(message));
                     let reworded = self.run_in_terminal(command);
                     // The commit keeps its message where the editor gave none, and the rebase
                     // isn't left for the user to finish.
@@ -697,7 +704,7 @@ impl<'run> Runner<'run> {
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
-                    repo.fixup_commit_command(hash).run()?;
+                    repo.commits().fixup_command(hash).run()?;
                     self.move_into_branch(into_branch)
                 })
             }
@@ -717,7 +724,8 @@ impl<'run> Runner<'run> {
                     None => Vec::new(),
                 };
                 Plan::new(losses, move || {
-                    repo.amend_commit_command(hash, summary, description, with_changes)?
+                    repo.commits()
+                        .amend_commit_command(hash, summary, description, with_changes)?
                         .run()?;
                     self.move_into_branch(into_branch)
                 })
