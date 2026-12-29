@@ -1,4 +1,7 @@
 //! What any of poorgit's frontends shows of a repository, read without a UI.
+//!
+//! Each name has one path. The public modules are families of functions, and of the types those
+//! take, that read by their module's name, such as `choices::push`. Everything else is at the root.
 
 mod diffs;
 mod frontend;
@@ -8,18 +11,17 @@ mod protocol;
 mod session;
 mod settings;
 
-use diffs::{diff_selection, files, files_to_open, render, shown_diff};
 pub use frontend::{amended, choices, rules, wording};
-#[cfg(feature = "agents")]
-use integrations::agents;
-#[cfg(feature = "reviews")]
-pub use integrations::merging;
 #[cfg(feature = "pull-requests")]
 pub use integrations::pull_requests;
 #[cfg(feature = "reviews")]
-use integrations::review;
+pub use integrations::{merging, reviews};
+
+use diffs::{diff_selection, files, files_to_open, render, shown_diff};
+#[cfg(feature = "agents")]
+use integrations::agents;
 #[cfg(feature = "reviews")]
-pub use integrations::reviews;
+use integrations::review;
 use ops::{
     bisect, branches, commits, copying, rebase, rebase_plan, staging, stash, submodules, sync,
 };
@@ -41,8 +43,6 @@ pub use protocol::{AgentCommand, AgentEvent};
 pub use protocol::{CancelReason, Cancelled, Change, Command, Event, UndoDirection};
 #[cfg(feature = "reviews")]
 pub use protocol::{ReviewCommand, ReviewEvent};
-#[cfg(feature = "pull-requests")]
-pub use pull_requests::{PullRequestDiff, PullRequests, pull_request_line};
 pub use queue::{SentChange, Unfinished};
 pub use rebase::{
     AfterSquashMerge, AmendContent, CommitPlacement, FixupsOf, MergePlan, PatchDirection, PatchOp,
@@ -54,7 +54,6 @@ pub use render::{
 };
 #[cfg(feature = "reviews")]
 pub use review::{Changes, FetchedCommits, Review};
-pub use rules::CommitRules;
 pub use session::Session;
 pub use settings::{Capabilities, Settings, load_config};
 pub use shown_diff::{ShownDiff, diff_lines};

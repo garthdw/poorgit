@@ -28,7 +28,7 @@ use super::*;
 #[cfg(feature = "agents")]
 use crate::DiffSelection;
 #[cfg(feature = "pull-requests")]
-use crate::PullRequests;
+use crate::pull_requests::PullRequests;
 use crate::{
     AfterSquashMerge, BisectOp, BranchFailure, BranchOp, Cancelled, CheckoutOp, CommitsOf,
     CountedDiff, DefaultBisectTerm, DiffRequest, DiscardOp, GeneratedFiles, LossFailure, PaneFile,
