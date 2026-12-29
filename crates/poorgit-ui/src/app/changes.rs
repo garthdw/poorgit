@@ -1,8 +1,9 @@
 //! Sending changes, and showing those that run or wait.
 
 use poorgit_core::{
-    BranchDeletion, BranchOp, Cancelled, Change, Checkout, Command, CommitOp, DiscardOp, PatchOp,
-    RebaseOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished, wording,
+    BranchDeletion, BranchOp, Cancelled, Change, Checkout, CheckoutOp, Command, CommitOp,
+    DiscardOp, PatchOp, RebaseOp, SentChange, StashOp, SubmoduleOp, SyncOp, TagOp, Unfinished,
+    wording,
 };
 use poorgit_git::TodoCommand;
 
@@ -247,7 +248,7 @@ fn deletion_items(deletion: &BranchDeletion) -> Vec<Item> {
 fn change_status(change: &Change) -> Option<(&'static str, Vec<Item>)> {
     match change {
         Change::Branch(op) => branch_status(op),
-        Change::Checkout(Checkout { op, .. }) => branch_status(&op.as_branch_op()),
+        Change::Checkout(Checkout { op, .. }) => Some(checkout_status(op)),
         Change::Discard { op, .. } => discard_status(op),
         Change::Sync(op) => Some(sync_status(op)),
         Change::Tag(op) => tag_status(op),
@@ -278,14 +279,20 @@ pub(super) fn in_footer(status: &'static str) -> (&'static str, Vec<Item>) {
 
 pub(super) fn branch_status(op: &BranchOp) -> Option<(&'static str, Vec<Item>)> {
     match op {
-        BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => {
-            Some((CHECKING_OUT, vec![Item::Branch(name.clone())]))
-        }
-        BranchOp::CheckoutPrevious | BranchOp::CheckoutRemote(_) | BranchOp::Create { .. } => {
-            Some(in_footer(CHECKING_OUT))
-        }
+        BranchOp::Checkout(op) => Some(checkout_status(op)),
         BranchOp::Delete(deletion) => Some((DELETING, deletion_items(deletion))),
         BranchOp::Rename { .. } | BranchOp::SetUpstream { .. } | BranchOp::UnsetUpstream(_) => None,
+    }
+}
+
+fn checkout_status(op: &CheckoutOp) -> (&'static str, Vec<Item>) {
+    match op {
+        CheckoutOp::Checkout(name) | CheckoutOp::ForceCheckout(name) => {
+            (CHECKING_OUT, vec![Item::Branch(name.clone())])
+        }
+        CheckoutOp::CheckoutPrevious
+        | CheckoutOp::CheckoutRemote(_)
+        | CheckoutOp::Create { .. } => in_footer(CHECKING_OUT),
     }
 }
 
@@ -691,10 +698,10 @@ mod tests {
     fn keeps_showing_a_checkout_that_waits_as_a_branch_is_created() {
         let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
         key(&mut app, "3");
-        let create = BranchOp::Create {
+        let create = BranchOp::Checkout(CheckoutOp::Create {
             name: "new".into(),
             base: None,
-        };
+        });
         app.confirmed(Confirmed::Do(Task::Branch(create.clone())));
         key(&mut app, "j");
         key(&mut app, "<space>");

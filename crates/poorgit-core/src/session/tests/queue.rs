@@ -159,10 +159,12 @@ async fn commits_nothing_on_the_branch_that_a_checkout_failed_to_leave() -> Resu
     std::fs::write(dir.path().join("new"), "new\n")?;
     git(dir.path(), &["add", "new"])?;
     let (session, mut events) = open_held(dir.path(), pull("main")).await?;
-    session.send(Command::Change(Change::Branch(BranchOp::Create {
-        name: "other".into(),
-        base: None,
-    })));
+    session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+        CheckoutOp::Create {
+            name: "other".into(),
+            base: None,
+        },
+    ))));
     session.send(commit("on the other branch"));
     let_go(dir.path())?;
 
@@ -263,7 +265,7 @@ async fn asked_about_a_checkout()
         open_held(dir.path(), Command::Change(Change::Sync(SyncOp::Fetch))).await?;
     session.send(create_tag("first"));
     session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-        "other".into(),
+        CheckoutOp::Checkout("other".into()),
     ))));
     session.send(commit("meant for the other branch"));
     session.send(create_tag("v1"));
@@ -291,10 +293,10 @@ async fn makes_an_answer_before_what_waited_for_it() -> Result<()> {
     let main = git(dir.path(), &["rev-parse", "main"])?;
     session.send(Command::Answer {
         question,
-        change: Some(Change::Branch(BranchOp::Create {
+        change: Some(Change::Branch(BranchOp::Checkout(CheckoutOp::Create {
             name: "new".into(),
             base: None,
-        })),
+        }))),
     });
     assert_eq!(outcomes(&mut events, 3).await?, ["done", "done", "done"]);
     assert_eq!(head(&dir)?, "new");
@@ -428,7 +430,7 @@ async fn checks_out_only_once_a_pull_is_done() -> Result<()> {
     let before = git(dir.path(), &["rev-parse", "other"])?;
     let (session, mut events) = open_held(dir.path(), pull("main")).await?;
     session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-        "other".into(),
+        CheckoutOp::Checkout("other".into()),
     ))));
     // Long enough for a checkout that doesn't wait.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -462,7 +464,7 @@ async fn pulls_into_no_branch_but_the_one_asked_for() -> Result<()> {
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
     session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-        "other".into(),
+        CheckoutOp::Checkout("other".into()),
     ))));
     session.send(pull("main"));
 

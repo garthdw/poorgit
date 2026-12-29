@@ -25,7 +25,7 @@ use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
-    AgentEvent, BranchOp, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines,
+    AgentEvent, Capabilities, Change, CheckoutOp, Command, CommitLayout, CommitsOf, CountedLines,
     DiffRange, Event, OfDiff, ReviewCommand, ReviewEvent, Snapshot, Source, SubmoduleOp, SyncOp,
     Unfinished, WorkingTreeFiles,
 };
@@ -1999,7 +1999,7 @@ impl App {
             Action::CheckoutByName => {
                 self.ask("Branch name:", "", Prompted::CheckoutByName);
             }
-            Action::CheckoutPrevious => return self.checkout(BranchOp::CheckoutPrevious),
+            Action::CheckoutPrevious => return self.checkout(CheckoutOp::CheckoutPrevious),
             Action::ForceCheckout => return self.force_checkout_selected(),
             Action::CheckoutCommit => self.offer_commit_checkout(),
             Action::MoveCommitsToNewBranch => return self.move_commits_to_new_branch(),

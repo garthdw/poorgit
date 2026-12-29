@@ -141,21 +141,23 @@ async fn creates_and_checks_out_branches() -> Result<()> {
     let dir = repo_with_commits(1)?;
     let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
 
-    session.send(Command::Change(Change::Branch(BranchOp::Create {
-        name: "topic".into(),
-        base: None,
-    })));
+    session.send(Command::Change(Change::Branch(BranchOp::Checkout(
+        CheckoutOp::Create {
+            name: "topic".into(),
+            base: None,
+        },
+    ))));
     assert_eq!(branch_done(&mut events).await?, Ok(()));
     assert_eq!(head(&dir)?, "topic");
 
     session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-        "main".into(),
+        CheckoutOp::Checkout("main".into()),
     ))));
     assert_eq!(branch_done(&mut events).await?, Ok(()));
     assert_eq!(head(&dir)?, "main");
 
     session.send(Command::Change(Change::Branch(BranchOp::Checkout(
-        "gone".into(),
+        CheckoutOp::Checkout("gone".into()),
     ))));
     assert_eq!(
         branch_done(&mut events).await?,
@@ -209,7 +211,7 @@ async fn checks_out_over_what_is_in_the_way_once_accepted() -> Result<()> {
 
     for (change, expected) in [
         (
-            Change::Branch(checkout.as_branch_op()),
+            Change::Branch(BranchOp::Checkout(checkout.clone())),
             Err(BranchFailure::Losing(accepted.clone())),
         ),
         (

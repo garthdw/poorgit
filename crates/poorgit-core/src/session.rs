@@ -31,7 +31,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 use crate::agents;
 use crate::background_fetch::{BackgroundFetch, FetchTimes};
 use crate::bisect;
-use crate::branches::{self, Checkout};
+use crate::branches::{self, BranchOp, Checkout};
 use crate::commits::{self, CommitOp};
 use crate::protocol::{Change, Command, Event, OnEvent};
 #[cfg(feature = "pull-requests")]
@@ -1044,7 +1044,7 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 Event::BranchDone {
                     result: branches::check_out(repo, &op, stashes, accepted),
-                    op: op.into(),
+                    op: BranchOp::Checkout(op),
                 }
             }
             Change::AddWorktree { path, base, branch } => {

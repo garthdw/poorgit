@@ -1,6 +1,6 @@
 //! Finding the commit that brought a change, as lazygit's `BisectController`.
 
-use poorgit_core::{BisectOp, BranchOp, Change, DefaultBisectTerm};
+use poorgit_core::{BisectOp, BranchOp, Change, CheckoutOp, DefaultBisectTerm};
 use poorgit_git::{Bisect, BisectState, BisectTerms, FoundCommit, short_hash};
 
 use super::keys::ONLY_ONE;
@@ -69,7 +69,9 @@ fn testing_items(
         items.push((
             format!("Check out {name}"),
             Some('c'),
-            Chosen::Do(Task::Branch(BranchOp::Checkout(current.to_owned()))),
+            Chosen::Do(Task::Branch(BranchOp::Checkout(CheckoutOp::Checkout(
+                current.to_owned(),
+            )))),
         ));
     }
     items.extend(marks(terms, &name, mark));
@@ -507,7 +509,7 @@ mod tests {
         refreshed(&mut app, Some(bisect(state, &[])));
         key(&mut app, "b");
         assert_eq!(labels_shown(&app)[0], "Check out current commit (c2)");
-        let checkout = Change::Branch(BranchOp::Checkout("c2".into()));
+        let checkout = Change::Branch(BranchOp::Checkout(CheckoutOp::Checkout("c2".into())));
         assert!(key(&mut app, "c").contains(&Effect::Core(Command::Change(checkout))));
     }
 

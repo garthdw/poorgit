@@ -1901,7 +1901,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use poorgit_core::{BranchOp, DiscardOp, Event, MergePlan, Snapshot, SyncOp};
+    use poorgit_core::{BranchOp, CheckoutOp, DiscardOp, Event, MergePlan, Snapshot, SyncOp};
     use poorgit_diff::CustomPatch;
     use poorgit_git::{
         Branch, CommitStatus, DiffSide, Discards, FastForwardPreference, Head, MergeVariant,
@@ -2325,10 +2325,10 @@ mod tests {
         app.update(Message::PopupRead(1));
         assert_eq!(key(&mut app, "x"), [], "still asked");
         let base = app.branches.selected().and_then(Branch::revision);
-        let create = Change::Branch(BranchOp::Create {
+        let create = Change::Branch(BranchOp::Checkout(CheckoutOp::Create {
             name: "new".into(),
             base,
-        });
+        }));
         assert_eq!(key(&mut app, "<enter>"), [answer(Some(create))]);
         assert_eq!(key(&mut app, "<esc>"), [], "answered once");
     }

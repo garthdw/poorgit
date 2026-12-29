@@ -4,7 +4,7 @@
 use poorgit_git::{Reset, TodoTarget, short_hash, short_ref_name, undo};
 
 use crate::bisect::BisectOp;
-use crate::branches::{BranchOp, Checkout};
+use crate::branches::{BranchOp, Checkout, CheckoutOp};
 use crate::commits::CommitOp;
 use crate::protocol::Change;
 use crate::rebase::RebaseOp;
@@ -47,13 +47,9 @@ impl Change {
                     Reset::Everything | Reset::Unstaged | Reset::Untracked | Reset::Staged,
                 ) => None,
             },
-            Self::Checkout(Checkout { op, .. }) => Self::Branch(op.as_branch_op()).object(),
+            Self::Checkout(Checkout { op, .. }) => checkout_object(op),
             Self::Branch(op) => match op {
-                BranchOp::Checkout(name) | BranchOp::ForceCheckout(name) => Some(revision(name)),
-                BranchOp::CheckoutPrevious => None,
-                BranchOp::CheckoutRemote(name) | BranchOp::Create { name, .. } => {
-                    Some(name.clone())
-                }
+                BranchOp::Checkout(op) => checkout_object(op),
                 BranchOp::Rename { from, to } => Some(format!("{from} to {to}")),
                 BranchOp::SetUpstream { branch, .. } | BranchOp::UnsetUpstream(branch) => {
                     Some(format!("of {branch}"))
@@ -113,6 +109,14 @@ impl Change {
                 | undo::Step::Checkout(to) => format!("to {}", revision(to)),
             }),
         }
+    }
+}
+
+fn checkout_object(op: &CheckoutOp) -> Option<String> {
+    match op {
+        CheckoutOp::Checkout(name) | CheckoutOp::ForceCheckout(name) => Some(revision(name)),
+        CheckoutOp::CheckoutPrevious => None,
+        CheckoutOp::CheckoutRemote(name) | CheckoutOp::Create { name, .. } => Some(name.clone()),
     }
 }
 
@@ -229,11 +233,13 @@ mod tests {
                 "Fast forward branch a, b, c and 2 more",
             ),
             (
-                Change::Branch(BranchOp::Checkout("refs/tags/v1".into())),
+                Change::Branch(BranchOp::Checkout(CheckoutOp::Checkout(
+                    "refs/tags/v1".into(),
+                ))),
                 "Checkout branch v1",
             ),
             (
-                Change::Branch(BranchOp::Checkout(hash.clone())),
+                Change::Branch(BranchOp::Checkout(CheckoutOp::Checkout(hash.clone()))),
                 "Checkout branch 01234567",
             ),
             (commit("Fix it"), "Commit \"Fix it\""),

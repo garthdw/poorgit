@@ -29,7 +29,7 @@ use poorgit_renderer::Update;
 use poorgit_renderer::{Consumers, ConsumersRequest};
 
 use crate::bisect::BisectOp;
-use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CheckoutOp, CommitsOf};
+use crate::branches::{BranchComparison, BranchFailure, BranchOp, Checkout, CommitsOf};
 use crate::commits::CommitOp;
 use crate::copying::TextToCopy;
 #[cfg(feature = "agents")]
@@ -387,19 +387,9 @@ impl Change {
                 IgnoreIn::Exclude => "Exclude file",
             },
             Self::Discard { op, .. } => op.action(),
-            Self::Checkout(Checkout { op, .. }) => match op {
-                CheckoutOp::Checkout(_)
-                | CheckoutOp::CheckoutPrevious
-                | CheckoutOp::CheckoutRemote(_) => "Checkout branch",
-                CheckoutOp::ForceCheckout(_) => "Force checkout branch",
-                CheckoutOp::Create { .. } => "Create branch",
-            },
+            Self::Checkout(Checkout { op, .. }) => op.action(),
             Self::Branch(op) => match op {
-                BranchOp::Checkout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_) => "Checkout branch",
-                BranchOp::ForceCheckout(_) => "Force checkout branch",
-                BranchOp::Create { .. } => "Create branch",
+                BranchOp::Checkout(op) => op.action(),
                 BranchOp::Rename { .. } => "Rename branch",
                 BranchOp::SetUpstream { .. } => "Set branch upstream",
                 BranchOp::UnsetUpstream(_) => "Unset branch upstream",

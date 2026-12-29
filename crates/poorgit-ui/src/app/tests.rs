@@ -5,9 +5,10 @@ use poorgit_config::{
     Background, DiffRenderer, DiffRendererKind, EnlargedSideViewLocation, ScreenMode, SplitDiff,
 };
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, Change, Command, CommitOp, DiffRequest, DiscardOp,
-    Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, RebaseFailure, RebaseOp,
-    ReviewCommand, ReviewEvent, SentChange, Snapshot, Source, StashOp, SyncOp, Unfinished,
+    BranchDeletion, BranchFailure, BranchOp, Change, CheckoutOp, Command, CommitOp, DiffRequest,
+    DiscardOp, Event, FetchedCommits, GraphedCommits, LeftWorktrees, MergePlan, RebaseFailure,
+    RebaseOp, ReviewCommand, ReviewEvent, SentChange, Snapshot, Source, StashOp, SyncOp,
+    Unfinished,
 };
 use poorgit_diff::selection::{self, Blocks};
 use poorgit_diff::{CustomPatch, FileInPatch};
@@ -866,7 +867,7 @@ pub(super) fn answer(change: Option<Change>) -> Effect {
 
 pub(super) fn branch_not_found() -> Message {
     asked(Event::BranchDone {
-        op: BranchOp::Checkout("new".into()),
+        op: BranchOp::Checkout(CheckoutOp::Checkout("new".into())),
         result: Err(BranchFailure::NotFound),
     })
 }
