@@ -388,7 +388,7 @@ impl Session {
                 }
             }),
             Command::FindUnstaged(stop) => self.shared.run(move |_, repo| {
-                let result = repo.unstaged_files().map_err(error_text);
+                let result = repo.working_tree().unstaged_files().map_err(error_text);
                 Event::UnstagedFound { stop, result }
             }),
             Command::LoadConflicts(path) => self.shared.spawn(move |shared| {
@@ -1027,7 +1027,7 @@ impl Shared {
             }
             Change::StageAll => {
                 let repo = &lock(&self.repo);
-                Event::StagedAll(repo.stage_all().map_err(error_text))
+                Event::StagedAll(repo.working_tree().stage_all().map_err(error_text))
             }
             Change::Ignore {
                 path,
@@ -1035,7 +1035,9 @@ impl Shared {
                 ignore_in,
             } => {
                 let repo = &lock(&self.repo);
-                let ignored = repo.ignore(path.as_bstr(), untrack, ignore_in);
+                let ignored = repo
+                    .working_tree()
+                    .ignore(path.as_bstr(), untrack, ignore_in);
                 Event::FileWritten(ignored.map_err(error_text))
             }
             Change::Discard { op, accepted } => {

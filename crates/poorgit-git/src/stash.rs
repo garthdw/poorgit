@@ -32,7 +32,7 @@ impl Repo {
         message: &str,
         change: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        if !self.has_changes_to_tracked_files()? {
+        if !self.working_tree().has_changes_to_tracked_files()? {
             return change();
         }
         self.stash_tracked(message)?;
@@ -57,7 +57,7 @@ impl Repo {
     fn pop_with_index(&self) -> Result<()> {
         let popped = self.apply_stash(&["pop", "--index", "--quiet"], 0);
         // git changes nothing where what was staged doesn't apply.
-        if popped.is_err() && !self.has_changes_to_tracked_files()? {
+        if popped.is_err() && !self.working_tree().has_changes_to_tracked_files()? {
             if self.only_staged_in("stash@{0}")?.is_empty() {
                 return self.stash_pop(0);
             }
@@ -91,7 +91,7 @@ impl Repo {
             StashKind::Tracked | StashKind::KeepIndex | StashKind::IncludeUntracked => {}
         }
         let takes_untracked = kind == StashKind::IncludeUntracked;
-        let resets = takes_untracked || self.has_changes_to_tracked_files()?;
+        let resets = takes_untracked || self.working_tree().has_changes_to_tracked_files()?;
         if !resets {
             return Ok(Vec::new());
         }

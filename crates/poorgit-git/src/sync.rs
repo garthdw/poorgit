@@ -572,7 +572,9 @@ impl Repo {
                 && (worktree.current
                     || worktree.rebasing_or_bisecting
                     || worktree.missing
-                    || Repo::open(&worktree.path, &self.git)?.has_changes_to_tracked_files()?)
+                    || Repo::open(&worktree.path, &self.git)?
+                        .working_tree()
+                        .has_changes_to_tracked_files()?)
             {
                 continue;
             }
@@ -748,7 +750,7 @@ impl Repo {
             }
             if let Some(worktree) = worktree {
                 let worktree = Repo::open(worktree, &self.git)?;
-                if worktree.has_changes_to_tracked_files()? {
+                if worktree.working_tree().has_changes_to_tracked_files()? {
                     bail!(
                         "Cannot fast-forward '{branch}' because the worktree it is checked out in \
                          has uncommitted changes"

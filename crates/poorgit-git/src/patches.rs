@@ -422,7 +422,7 @@ impl Repo {
     ) -> Result<Ran> {
         match step {
             PatchStep::Stash(message) => {
-                if self.has_changes_to_tracked_files()? {
+                if self.working_tree().has_changes_to_tracked_files()? {
                     self.stash_tracked(message)?;
                     let stashed = self.ref_id("refs/stash")?;
                     for step in later {

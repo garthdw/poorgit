@@ -19,6 +19,7 @@ fn stage(c: &mut Criterion) {
     let setup = || -> anyhow::Result<_> {
         let repo = Repo::open(&path, &GitProgram::find())?;
         let largest = repo
+            .working_tree()
             .status(50)?
             .into_iter()
             .filter(|file| &file.short_status == b" M")
@@ -63,12 +64,14 @@ fn stage(c: &mut Criterion) {
         .measurement_time(Duration::from_secs(5));
     group.bench_function("line", |b| {
         b.iter_batched(
-            || repo.unstage(&paths),
+            || repo.working_tree().unstage(&paths),
             |_| -> anyhow::Result<()> {
                 let diff = repo.plain_diff(&paths, DiffSide::Unstaged, &options)?;
                 match poorgit_diff::staging(&diff, &lines, &file, false) {
-                    Some(Staging::Lines(patch)) => repo.apply_to_index(&patch, false),
-                    Some(Staging::WholeFile) => repo.stage_file(paths[0]),
+                    Some(Staging::Lines(patch)) => {
+                        repo.working_tree().apply_to_index(&patch, false)
+                    }
+                    Some(Staging::WholeFile) => repo.working_tree().stage_file(paths[0]),
                     None => anyhow::bail!("{file} changed under the bench"),
                 }
             },
@@ -76,7 +79,7 @@ fn stage(c: &mut Criterion) {
         )
     });
     group.finish();
-    if let Err(error) = repo.unstage(&paths) {
+    if let Err(error) = repo.working_tree().unstage(&paths) {
         eprintln!("{error:#}");
     }
 }

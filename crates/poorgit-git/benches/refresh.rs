@@ -38,7 +38,9 @@ fn refresh(c: &mut Criterion) {
             return;
         }
     };
-    group.bench_function("status", |b| b.iter(|| repo.status(RENAME_THRESHOLD)));
+    group.bench_function("status", |b| {
+        b.iter(|| repo.working_tree().status(RENAME_THRESHOLD))
+    });
     group.bench_function("refs", |b| b.iter(|| repo.refs()));
     group.bench_function("commits", |b| {
         b.iter(|| repo.commits(&refs, COMMIT_LIMIT, &main_branches()))
@@ -68,7 +70,11 @@ fn refresh(c: &mut Criterion) {
             let workdir = repo.workdir().to_owned();
             let git = repo.git().clone();
             std::thread::scope(|scope| -> anyhow::Result<()> {
-                let status = scope.spawn(|| Repo::open(&workdir, &git)?.status(RENAME_THRESHOLD));
+                let status = scope.spawn(|| {
+                    Repo::open(&workdir, &git)?
+                        .working_tree()
+                        .status(RENAME_THRESHOLD)
+                });
                 read_the_rest(&repo)?;
                 status
                     .join()

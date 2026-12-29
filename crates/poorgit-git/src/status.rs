@@ -23,7 +23,7 @@ pub struct File {
     pub conflict_marker_size: usize,
     /// Whether it is generated, once `Repo::mark_generated` has said so.
     pub is_generated: bool,
-    /// Differs once what is in it may have, if `Repo::stamp_files` could tell.
+    /// Differs once what is in it may have, if `RepoWorkingTree::stamp_files` could tell.
     pub stamp: Option<u64>,
 }
 
@@ -85,7 +85,20 @@ impl File {
     }
 }
 
+/// The status of the files in the working tree and the index, and staging them.
+#[derive(Clone, Copy)]
+pub struct RepoWorkingTree<'repo> {
+    pub(crate) repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The files in the working tree and the index.
+    pub fn working_tree(&self) -> RepoWorkingTree<'_> {
+        RepoWorkingTree { repo: self }
+    }
+}
+
+impl RepoWorkingTree<'_> {
     /// The changed paths, with a staged file counting as a rename of a deleted one when at least
     /// `rename_threshold` percent alike, as lazygit asks `git status --find-renames` for.
     pub fn status(&self, rename_threshold: u32) -> Result<Vec<File>> {
@@ -98,7 +111,7 @@ impl Repo {
     }
 
     fn read_status(&self, rename_threshold: u32, may_write_index: bool) -> Result<Vec<File>> {
-        let mut files = if self.uses_reftable() {
+        let mut files = if self.repo.uses_reftable() {
             self.cli_status(rename_threshold, may_write_index)
         } else {
             self.gix_status(rename_threshold, may_write_index)
@@ -107,7 +120,7 @@ impl Repo {
             .iter()
             .any(|file| file.is_untracked() && !file.path.is_ascii())
         {
-            let recomposed = self.recomposed_names()?;
+            let recomposed = self.repo.recomposed_names()?;
             files.retain(|file| !file.is_untracked() || !recomposed.contains(&file.path));
         }
         let conflicted: Vec<&mut File> = files
@@ -116,14 +129,16 @@ impl Repo {
             .collect();
         if !conflicted.is_empty() {
             let paths: Vec<&BStr> = conflicted.iter().map(|file| file.path.as_bstr()).collect();
-            let attributes = self.merge_attributes(&paths)?;
+            let attributes = self.repo.merge_attributes(&paths)?;
             for (file, attributes) in conflicted.into_iter().zip(attributes) {
                 file.conflict_marker_size = attributes.marker_size;
                 let path = file.path.as_bstr();
-                let is_marked = self.has_markers(file)? == Some(true)
-                    || self.merges_as_text(path)?
+                let is_marked = self.repo.has_markers(file)? == Some(true)
+                    || self.repo.merges_as_text(path)?
                         && (attributes.merges_text
-                            || self.was_merged_with_markers(path, attributes.marker_size)?);
+                            || self
+                                .repo
+                                .was_merged_with_markers(path, attributes.marker_size)?);
                 if !is_marked {
                     file.conflict_marker_size = 0;
                 }
@@ -136,10 +151,11 @@ impl Repo {
     /// against, their entries in the index, and when each was written. A new `reading` changes every
     /// stamp. A directory gets none, as what is in it can change without it showing.
     pub fn stamp_files(&self, files: &mut [File], reading: u64) -> Result<()> {
-        let head = self.head_id()?;
-        let index = self.gix.index_or_empty()?;
+        let head = self.repo.head_id()?;
+        let index = self.repo.gix.index_or_empty()?;
         for file in files {
             let on_disk = self
+                .repo
                 .workdir
                 .join(gix::path::from_bstr(file.path.as_bstr())?);
             let stat = match gix::index::fs::Metadata::from_path_no_follow(&on_disk) {
@@ -169,7 +185,8 @@ impl Repo {
 
     /// Like lazygit, list every untracked file unless the user has configured otherwise.
     pub(crate) fn configured_untracked_files(&self) -> Option<BString> {
-        self.gix
+        self.repo
+            .gix
             .config_snapshot()
             .string("status.showUntrackedFiles")
     }
@@ -185,6 +202,7 @@ impl Repo {
             ..gix::diff::Rewrites::default()
         });
         let mut platform = self
+            .repo
             .gix
             .status(gix::progress::Discard)?
             .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
@@ -275,6 +293,7 @@ impl Repo {
         );
         let optional_locks = if may_write_index { "1" } else { "0" };
         let output = self
+            .repo
             .reading([
                 "status",
                 "--porcelain",
@@ -291,6 +310,7 @@ impl Repo {
     /// submodules, as lazygit's `HasChangesToTrackedFiles`.
     pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
         let status = self
+            .repo
             .reading([
                 "status",
                 "--porcelain",

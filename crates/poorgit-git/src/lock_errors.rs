@@ -201,7 +201,7 @@ mod tests {
         let (dir, repo) = repo()?;
         std::fs::write(dir.path().join("file"), "file\n")?;
         let holding = hold_the_index(dir.path(), Duration::from_millis(20))?;
-        repo.stage_file(b"file".into())?;
+        repo.working_tree().stage_file(b"file".into())?;
         released(holding)?;
         let mut commit = repo.commit_command("file", "", false);
         commit

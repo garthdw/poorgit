@@ -38,6 +38,7 @@ impl Repo {
                 .filter(|entry| entry.stage() == Stage::Unconflicted)
         };
         let changed: Vec<File> = self
+            .working_tree()
             .status(rename_threshold)?
             .into_iter()
             .filter(|file| !file.is_untracked())

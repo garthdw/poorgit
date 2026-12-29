@@ -136,7 +136,7 @@ impl Repo {
         let section = format!("submodule.{name}");
         let git_dir = self.submodule_git_dir(name)?;
         // First, as git refuses while `.gitmodules` has changes that aren't staged.
-        if self.is_submodule(path.as_bstr())? {
+        if self.working_tree().is_submodule(path.as_bstr())? {
             self.git_on_paths(self.writing(["rm", "--force", "--quiet", "--"]), &[path])?;
         } else {
             let unchanged = ["diff", "--quiet", "--", ".gitmodules"];

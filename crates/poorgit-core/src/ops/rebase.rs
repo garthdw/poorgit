@@ -470,7 +470,7 @@ impl<'run> Runner<'run> {
             RebaseOp::StageAndContinue { stop, stage } => {
                 let losses = repo.step_losses(stop.operation, OperationStep::Continue)?;
                 Plan::new(losses, move || {
-                    repo.stage_unstaged(stage)?;
+                    repo.working_tree().stage_unstaged(stage)?;
                     continue_operation(repo, stop.operation)
                 })
             }
@@ -494,11 +494,12 @@ impl<'run> Runner<'run> {
                     |step| repo.step_losses(Operation::Rebase, step),
                 )?;
                 Plan::new(losses, move || {
-                    repo.stage_unstaged(stage)
-                        .map_err(|error| RebaseFailure::StepFailed {
+                    repo.working_tree().stage_unstaged(stage).map_err(|error| {
+                        RebaseFailure::StepFailed {
                             error: error_text(error),
                             left: steps.clone(),
-                        })?;
+                        }
+                    })?;
                     self.run_patch_steps(steps.clone())
                 })
             }
@@ -564,7 +565,7 @@ impl<'run> Runner<'run> {
                 let reverse = *direction == PatchDirection::Reverse;
                 let text = patch_text(repo, git, patch, reverse)?;
                 for path in stage {
-                    repo.stage_file(path.as_bytes().as_bstr())?;
+                    repo.working_tree().stage_file(path.as_bytes().as_bstr())?;
                 }
                 Ok(repo.apply_patch(&text, reverse)?)
             }),
@@ -792,7 +793,7 @@ fn stashed_around(
     message: &str,
     run: impl FnOnce() -> Result<(), RebaseFailure>,
 ) -> Result<(), RebaseFailure> {
-    if !repo.has_changes_to_tracked_files()? {
+    if !repo.working_tree().has_changes_to_tracked_files()? {
         return run();
     }
     repo.stash_tracked(message)?;
@@ -1005,7 +1006,7 @@ mod tests {
         std::fs::write(path.join("merged/mine"), "mine\n")?;
 
         let repo = open_repo(path)?;
-        let mut files = repo.status(50)?;
+        let mut files = repo.working_tree().status(50)?;
         files.retain(|file| &file.short_status == b"MD");
         let abort = RebaseOp::DiscardAndAbort {
             operation: Operation::Merge,

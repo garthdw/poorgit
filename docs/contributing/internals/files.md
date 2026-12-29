@@ -26,7 +26,7 @@ Unlike lazygit:
 - Unstaging everything keeps a merge under way, which a plain `git reset` ends.
 - A conflict over a deleted or moved file is never staged along with others, which would resolve it unasked.
 
-The panel's list may be out of date, so the status of the files shown is read again first (`Repo::changes_to`), and decides which it is (`Repo::stageable`). Each file is given to git by its own path, as a directory's would take in files made since. Git takes many paths slowly: adding 1,000 files takes 0.3 seconds, and 20,000 take 7. `git update-index` is faster, but on a file system that ignores case it would add a directory renamed in case alone as another.
+The panel's list may be out of date, so the status of the files shown is read again first (`RepoWorkingTree::changes_to`), and decides which it is (`RepoWorkingTree::stageable`). Each file is given to git by its own path, as a directory's would take in files made since. Git takes many paths slowly: adding 1,000 files takes 0.3 seconds, and 20,000 take 7. `git update-index` is faster, but on a file system that ignores case it would add a directory renamed in case alone as another.
 
 ## Filtering by status
 
@@ -34,7 +34,7 @@ The panel's list may be out of date, so the status of the files shown is read ag
 
 ## Ignoring files
 
-`Repo::ignore` adds a file or directory to the root `.gitignore`, or to `info/exclude`, as lazygit's `i`. Unlike lazygit:
+`RepoWorkingTree::ignore` adds a file or directory to the root `.gitignore`, or to `info/exclude`, as lazygit's `i`. Unlike lazygit:
 
 - The pattern is anchored to the root, and what git takes for a wildcard in it is escaped, so that it ignores nothing else.
 - A tracked file is taken out of the index first, with `git rm --cached`. That is refused where the staged version is neither what is on disk nor in `HEAD`, as it would be lost.
@@ -72,7 +72,7 @@ Unlike lazygit's, `s` is refused where only untracked files have changed, which 
 
 `Repo::plan_discard` works out what happens to each file before `carry_out` touches any, so that a discard is refused as a whole, and what it deletes never depends on what its earlier steps left on disk. Restoring a file never deletes what has taken its place, such as a directory of the same name, unless that is discarded too; git would. Nor does it overwrite a skip-worktree or assume-unchanged file, whose edits git hides: that is refused. Only the index entry of a skip-worktree file that isn't on disk is reset.
 
-On macOS, `core.precomposeUnicode` has git compose the accents of the names it finds on disk and is given as arguments, but not of those in the index. So it lists a file committed with decomposed accents as untracked too, and doesn't find it by its name. `Repo::status` leaves out the untracked one, `stage_all` excludes it, and commands on such paths run with the setting off (`as_spelled`). A directory listed as untracked that has such files in it isn't discarded, as that would delete them.
+On macOS, `core.precomposeUnicode` has git compose the accents of the names it finds on disk and is given as arguments, but not of those in the index. So it lists a file committed with decomposed accents as untracked too, and doesn't find it by its name. `RepoWorkingTree::status` leaves out the untracked one, `stage_all` excludes it, and commands on such paths run with the setting off (`as_spelled`). A directory listed as untracked that has such files in it isn't discarded, as that would delete them.
 
 A submodule offers to stash its uncommitted changes, untracked ones too, and check out the commit the repository has for it, as lazygit's `ResetSubmodule`. A linked worktree offers to remove it, as `d` in the Worktrees tab does. With other files selected, either is refused.
 

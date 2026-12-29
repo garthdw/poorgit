@@ -107,7 +107,7 @@ impl Repo {
         let mut losses = self.losses_writing(written)?;
         losses.extend(self.staged_losses()?);
         // git does a hard reset once it has stashed changes.
-        if self.has_changes_to_tracked_files()? {
+        if self.working_tree().has_changes_to_tracked_files()? {
             losses.extend(loss(DiscardLoss::Overwritten, self.hidden_edits()?));
         }
         Ok(losses)

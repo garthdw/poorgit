@@ -556,7 +556,11 @@ mod tests {
         std::fs::write(dir.path().join("file"), "resolved, then changed\n")?;
         let abort = || repo.operation_command(Operation::Merge, OperationStep::Abort);
         assert!(run(&repo, abort()).is_err(), "git won't abort over them");
-        let plan = repo.plan_discard(crate::Discards::Unstaged, &repo.status(50)?, &[])?;
+        let plan = repo.plan_discard(
+            crate::Discards::Unstaged,
+            &repo.working_tree().status(50)?,
+            &[],
+        )?;
         repo.carry_out(&plan)?;
         run(&repo, abort())?;
         assert_eq!(repo.operation(), None);

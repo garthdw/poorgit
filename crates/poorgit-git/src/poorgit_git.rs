@@ -69,7 +69,7 @@ pub use sequencer::RepeatedTodo;
 pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
 pub use stash::StashKind;
-pub use status::File;
+pub use status::{File, RepoWorkingTree};
 pub use submodules::Submodule;
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,

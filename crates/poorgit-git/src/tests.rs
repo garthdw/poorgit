@@ -33,7 +33,7 @@ fn takes_paths_literally() -> Result<()> {
     let repo = open_repo(path)?;
     let chosen = b"[id].ts".as_bstr();
     let statuses = || -> Result<Vec<String>> {
-        let files = repo.status(RENAME_THRESHOLD)?;
+        let files = repo.working_tree().status(RENAME_THRESHOLD)?;
         Ok(files
             .iter()
             .map(|file| format!("{} {}", file.short_status.to_str_lossy(), file.path))
@@ -54,12 +54,12 @@ fn takes_paths_literally() -> Result<()> {
         diff.contains("[id].ts") && !diff.contains("a/i.ts"),
         "{diff}"
     );
-    repo.stage_file(chosen)?;
+    repo.working_tree().stage_file(chosen)?;
     assert_eq!(statuses()?, ["M  [id].ts", " M i.ts"]);
     git(path, &["add", "."])?;
-    repo.unstage(&[chosen])?;
+    repo.working_tree().unstage(&[chosen])?;
     assert_eq!(statuses()?, [" M [id].ts", "M  i.ts"]);
-    let mut files = repo.status(RENAME_THRESHOLD)?;
+    let mut files = repo.working_tree().status(RENAME_THRESHOLD)?;
     files.retain(|file| file.path == chosen);
     repo.carry_out(&repo.plan_discard(Discards::Unstaged, &files, &[])?)?;
     assert_eq!(statuses()?, ["M  i.ts"]);
@@ -190,11 +190,15 @@ impl Scratch {
             })
             .collect();
         assert_eq!(
-            repo.cli_status(rename_threshold, true)?,
+            repo.working_tree().cli_status(rename_threshold, true)?,
             expected,
             "git status"
         );
-        assert_eq!(repo.gix_status(rename_threshold, true)?, expected, "gix");
+        assert_eq!(
+            repo.working_tree().gix_status(rename_threshold, true)?,
+            expected,
+            "gix"
+        );
         Ok(())
     }
 }
@@ -498,10 +502,15 @@ fn reads_reftable_repositories_through_git() -> Result<()> {
     scratch.write("a", "b\n")?;
     let repo = open_repo(scratch.path())?;
     assert!(
-        repo.gix_status(RENAME_THRESHOLD, true).is_err(),
+        repo.working_tree()
+            .gix_status(RENAME_THRESHOLD, true)
+            .is_err(),
         "gix has learned reftable; drop the fallback"
     );
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b" M", "a")]);
+    assert_eq!(
+        repo.working_tree().status(RENAME_THRESHOLD)?,
+        vec![file(b" M", "a")]
+    );
     Ok(())
 }
 
@@ -517,7 +526,7 @@ fn stamps_a_file_anew_once_its_diff_may_have_changed() -> Result<()> {
     let stamps = |reading| -> Result<Vec<Option<u64>>> {
         let repo = open_repo(scratch.path())?;
         let mut files = [file(b" M", "a"), file(b" D", "gone")];
-        repo.stamp_files(&mut files, reading)?;
+        repo.working_tree().stamp_files(&mut files, reading)?;
         Ok(files.iter().map(|file| file.stamp).collect())
     };
     let mut before = stamps(0)?;
@@ -546,7 +555,9 @@ fn stamps_no_directory() -> Result<()> {
     let scratch = Scratch::new(&[])?;
     scratch.write("nested/a", "a\n")?;
     let mut files = [file(b"??", "nested")];
-    open_repo(scratch.path())?.stamp_files(&mut files, 0)?;
+    open_repo(scratch.path())?
+        .working_tree()
+        .stamp_files(&mut files, 0)?;
     assert_eq!(files[0].stamp, None);
     Ok(())
 }
@@ -563,9 +574,12 @@ fn refreshes_stale_stat_data_in_the_index() -> Result<()> {
         .open(scratch.path().join("a"))?
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
     let repo = open_repo(scratch.path())?;
-    assert_eq!(repo.status_without_locks(RENAME_THRESHOLD)?, vec![]);
+    assert_eq!(
+        repo.working_tree().status_without_locks(RENAME_THRESHOLD)?,
+        vec![]
+    );
     assert_eq!(std::fs::read(&index_path)?, index_before);
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![]);
+    assert_eq!(repo.working_tree().status(RENAME_THRESHOLD)?, vec![]);
     assert_ne!(
         std::fs::read(&index_path)?,
         index_before,
@@ -619,7 +633,9 @@ fn leaves_an_index_alone_that_gix_would_write_less_of() -> Result<()> {
             .open(scratch.path().join("a"))?
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
         assert_eq!(
-            open_repo(scratch.path())?.status(RENAME_THRESHOLD)?,
+            open_repo(scratch.path())?
+                .working_tree()
+                .status(RENAME_THRESHOLD)?,
             vec![],
             "{name}"
         );
@@ -651,7 +667,10 @@ fn opens_a_linked_worktree_from_a_subdirectory() -> Result<()> {
     scratch.git(&["worktree", "add", "-q", &worktree_path.to_string_lossy()])?;
     std::fs::write(worktree_path.join("dir/a"), "b\n")?;
     let repo = open_repo(&worktree_path.join("dir"))?;
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b" M", "dir/a")]);
+    assert_eq!(
+        repo.working_tree().status(RENAME_THRESHOLD)?,
+        vec![file(b" M", "dir/a")]
+    );
     Ok(())
 }
 
@@ -1177,11 +1196,12 @@ fn applies_a_patch_to_the_index_and_takes_it_back_out() -> Result<()> {
     scratch.write("f", "ONE\ntwo\nthree\n")?;
     let repo = open_repo(scratch.path())?;
     let patch = "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n one\n two\n+three\n";
-    repo.apply_to_index(patch, false)?;
+    repo.working_tree().apply_to_index(patch, false)?;
     assert_eq!(index_content(&scratch, "f")?, "one\ntwo\nthree\n");
-    repo.apply_to_index(patch, true)?;
+    repo.working_tree().apply_to_index(patch, true)?;
     assert_eq!(index_content(&scratch, "f")?, "one\ntwo\n");
     let error = repo
+        .working_tree()
         .apply_to_index("--- a/f\n+++ b/f\n@@ -1 +1 @@\n-nine\n+NINE\n", false)
         .err()
         .map(|error| error.to_string());
@@ -1228,6 +1248,7 @@ fn stages_and_unstages_whole_files() -> Result<()> {
     let repo = open_repo(scratch.path())?;
     let status = |repo: &Repo| -> Result<Vec<String>> {
         let mut files: Vec<String> = repo
+            .working_tree()
             .status(50)?
             .iter()
             .map(|file| format!("{} {}", file.short_status.as_bstr(), file.path))
@@ -1235,11 +1256,13 @@ fn stages_and_unstages_whole_files() -> Result<()> {
         files.sort();
         Ok(files)
     };
-    repo.stage_file("tracked".as_bytes().as_bstr())?;
-    repo.stage_file("new".as_bytes().as_bstr())?;
+    repo.working_tree()
+        .stage_file("tracked".as_bytes().as_bstr())?;
+    repo.working_tree().stage_file("new".as_bytes().as_bstr())?;
     assert_eq!(status(&repo)?, ["A  new", "M  tracked"]);
-    repo.unstage(&["tracked".as_bytes().as_bstr()])?;
-    repo.unstage(&["new".as_bytes().as_bstr()])?;
+    repo.working_tree()
+        .unstage(&["tracked".as_bytes().as_bstr()])?;
+    repo.working_tree().unstage(&["new".as_bytes().as_bstr()])?;
     assert_eq!(status(&repo)?, [" M tracked", "?? new"]);
     Ok(())
 }
@@ -1252,7 +1275,9 @@ fn unstages_a_new_file_without_the_directory_it_replaced() -> Result<()> {
     scratch.git(&["rm", "-rq", "dir"])?;
     scratch.write("dir", "new\n")?;
     scratch.git(&["add", "dir"])?;
-    open_repo(scratch.path())?.unstage(&[b"dir".as_bstr()])?;
+    open_repo(scratch.path())?
+        .working_tree()
+        .unstage(&[b"dir".as_bstr()])?;
     scratch.assert_status(&[(b"D ", "dir/y"), (b"??", "dir")])
 }
 
@@ -1264,7 +1289,9 @@ fn unstages_before_the_first_commit() -> Result<()> {
     }
     scratch.git(&["add", "."])?;
     std::fs::remove_file(scratch.path().join("deleted"))?;
-    open_repo(scratch.path())?.unstage(&[b"deleted".as_bstr(), b"new".as_bstr()])?;
+    open_repo(scratch.path())?
+        .working_tree()
+        .unstage(&[b"deleted".as_bstr(), b"new".as_bstr()])?;
     scratch.assert_status(&[(b"??", "new")])
 }
 
@@ -1275,7 +1302,9 @@ fn stages_a_files_deletion_without_the_directory_in_its_place() -> Result<()> {
     scratch.commit_all("one")?;
     std::fs::remove_file(scratch.path().join("replaced"))?;
     scratch.write("replaced/untracked", "precious\n")?;
-    open_repo(scratch.path())?.stage_file(b"replaced".as_bstr())?;
+    open_repo(scratch.path())?
+        .working_tree()
+        .stage_file(b"replaced".as_bstr())?;
     scratch.assert_status(&[(b"D ", "replaced"), (b"??", "replaced/untracked")])
 }
 
@@ -1288,7 +1317,9 @@ fn stages_the_deletion_of_a_file_under_a_link() -> Result<()> {
     scratch.commit_all("one")?;
     std::fs::remove_dir_all(scratch.path().join("dir"))?;
     std::os::unix::fs::symlink("other", scratch.path().join("dir"))?;
-    open_repo(scratch.path())?.stage_file(b"dir/a".as_bstr())?;
+    open_repo(scratch.path())?
+        .working_tree()
+        .stage_file(b"dir/a".as_bstr())?;
     scratch.assert_status(&[(b"D ", "dir/a"), (b"??", "dir")])
 }
 
@@ -1372,7 +1403,7 @@ fn commits_with_a_summary_and_description_then_amends() -> Result<()> {
     scratch.git(&["add", "b"])?;
     run_as_poorgit(&repo.amend_command())?;
     assert_eq!(log(&scratch)?, "summary\n\nline one\nline two\n--\n");
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![]);
+    assert_eq!(repo.working_tree().status(RENAME_THRESHOLD)?, vec![]);
     Ok(())
 }
 
@@ -1486,9 +1517,9 @@ fn stages_everything() -> Result<()> {
     scratch.write("tracked", "two\n")?;
     scratch.write("new", "new\n")?;
     let repo = open_repo(scratch.path())?;
-    repo.stage_all()?;
+    repo.working_tree().stage_all()?;
     assert_eq!(
-        repo.status(RENAME_THRESHOLD)?,
+        repo.working_tree().status(RENAME_THRESHOLD)?,
         vec![file(b"A ", "new"), file(b"M ", "tracked")]
     );
     Ok(())
@@ -1538,7 +1569,7 @@ fn stages_the_changes_to_files_in_the_index_alone() -> Result<()> {
     scratch.write("replaced/untracked", "precious\n")?;
     scratch.write("untracked", "precious\n")?;
     let repo = open_repo(scratch.path())?;
-    let unstaged = repo.unstaged_files()?;
+    let unstaged = repo.working_tree().unstaged_files()?;
     assert_eq!(
         unstaged,
         [
@@ -1555,8 +1586,8 @@ fn stages_the_changes_to_files_in_the_index_alone() -> Result<()> {
 
     scratch.git(&["rm", "-q", "--cached", "untracked since"])?;
     scratch.write("a", "changed since\n")?;
-    repo.stage_unstaged(&unstaged)?;
-    assert_eq!(repo.unstaged_files()?, ["a"]);
+    repo.working_tree().stage_unstaged(&unstaged)?;
+    assert_eq!(repo.working_tree().unstaged_files()?, ["a"]);
     let status = git(scratch.path(), &["status", "--porcelain", "--no-renames"])?;
     assert_eq!(
         status.lines().collect::<Vec<_>>(),
@@ -2960,9 +2991,15 @@ fn reads_config_changed_since_opening_once_reopened() -> Result<()> {
     scratch.write("dir/a", "a")?;
     let mut repo = open_repo(scratch.path())?;
     scratch.git(&["config", "status.showUntrackedFiles", "normal"])?;
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b"??", "dir/a")]);
+    assert_eq!(
+        repo.working_tree().status(RENAME_THRESHOLD)?,
+        vec![file(b"??", "dir/a")]
+    );
     repo.reopen()?;
-    assert_eq!(repo.status(RENAME_THRESHOLD)?, vec![file(b"??", "dir")]);
+    assert_eq!(
+        repo.working_tree().status(RENAME_THRESHOLD)?,
+        vec![file(b"??", "dir")]
+    );
     Ok(())
 }
 
@@ -3583,7 +3620,7 @@ fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
     let commits = repo.commits(&repo.refs()?, 3, &[])?;
     repo.take_undo_step(&undo::Step::SoftReset(commits[1].hash.clone()), false)?;
     assert_eq!(
-        repo.status(50)?,
+        repo.working_tree().status(50)?,
         vec![file(b"M ", "a")],
         "soft keeps the change staged"
     );
@@ -4029,9 +4066,16 @@ fn fast_forwards_a_branch_checked_out_in_another_worktree() -> Result<()> {
     fast_forward(&open_repo(local.path())?, &["feature"])?;
     assert_eq!(subjects(&linked, "HEAD")?, ["three", "two", "one"]);
     // Both worktrees' files are where their branches are.
-    assert_eq!(open_repo(&linked)?.cli_status(RENAME_THRESHOLD, true)?, []);
     assert_eq!(
-        open_repo(local.path())?.cli_status(RENAME_THRESHOLD, true)?,
+        open_repo(&linked)?
+            .working_tree()
+            .cli_status(RENAME_THRESHOLD, true)?,
+        []
+    );
+    assert_eq!(
+        open_repo(local.path())?
+            .working_tree()
+            .cli_status(RENAME_THRESHOLD, true)?,
         []
     );
     Ok(())

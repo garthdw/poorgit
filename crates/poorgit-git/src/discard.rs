@@ -316,7 +316,7 @@ impl Repo {
     /// Discards what `plan` says.
     pub fn carry_out(&self, plan: &DiscardPlan) -> Result<()> {
         // Before what `reset` puts back, which may be a directory in place of one of them.
-        self.remove_from_index(&plan.unstage)?;
+        self.working_tree().remove_from_index(&plan.unstage)?;
         self.git_on_paths(self.writing(["reset", "--"]), &plan.reset)?;
         for path in &plan.delete {
             let removed = if is_directory(path) {
@@ -348,7 +348,7 @@ impl Repo {
             "-",
         ];
         self.writing(args).stdout_given(patch)?;
-        self.remove_from_index(new)
+        self.working_tree().remove_from_index(new)
     }
 
     /// What deleting `paths` would lose for good.
@@ -376,6 +376,7 @@ impl Repo {
     fn find_ignored(&self, directory: &Path, losses: &mut Vec<DiscardLoss>) -> Result<()> {
         let path = self.shown_path(directory);
         if self
+            .working_tree()
             .configured_untracked_files()
             .is_none_or(|files| files == "all")
         {

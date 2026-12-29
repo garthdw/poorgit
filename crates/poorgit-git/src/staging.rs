@@ -7,7 +7,7 @@ use gix::bstr::{BStr, BString, ByteSlice};
 use gix::index::entry::Mode;
 
 use crate::paths::{exists, is_directory, nul_separated};
-use crate::{File, Repo};
+use crate::{File, RepoWorkingTree};
 
 /// Where to say that git is to ignore a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,18 +27,18 @@ pub fn ignore_refusal(path: &BStr) -> Option<&'static str> {
     }
 }
 
-impl Repo {
+impl RepoWorkingTree<'_> {
     /// Has git ignore the file or directory at `path`, which `untrack` first takes out of the index.
     pub fn ignore(&self, path: &BStr, untrack: bool, ignore_in: IgnoreIn) -> Result<()> {
         let list = match ignore_in {
-            IgnoreIn::Gitignore => self.workdir.join(".gitignore"),
-            IgnoreIn::Exclude => self.gix.common_dir().join("info/exclude"),
+            IgnoreIn::Gitignore => self.repo.workdir.join(".gitignore"),
+            IgnoreIn::Exclude => self.repo.gix.common_dir().join("info/exclude"),
         };
         let pattern = ignore_pattern(path)?;
         if untrack {
             // Refused where the index has a version of a file that is nowhere else.
             let rm = ["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--"];
-            self.git_on_paths(self.writing(rm), &[path])?;
+            self.repo.git_on_paths(self.repo.writing(rm), &[path])?;
         }
         append_line(&list, &pattern).with_context(|| format!("couldn't write {}", list.display()))
     }
@@ -75,7 +75,8 @@ impl Repo {
         for file in files.iter().filter(|file| file.has_merge_conflicts()) {
             let path = path(file);
             let is_resolved = file.has_inline_merge_conflicts()
-                && (self.has_markers(file)? == Some(false) || self.file_at(path)?.is_none());
+                && (self.repo.has_markers(file)? == Some(false)
+                    || self.repo.file_at(path)?.is_none());
             if !is_resolved {
                 bail!("Can't stage or unstage '{path}' until its merge conflicts are resolved");
             }
@@ -85,7 +86,7 @@ impl Repo {
 
     /// Whether the index has a commit of another repository at `path`.
     pub fn is_submodule(&self, path: &BStr) -> Result<bool> {
-        let index = self.gix.index_or_empty()?;
+        let index = self.repo.gix.index_or_empty()?;
         let entry = index.entry_by_path(path);
         Ok(entry.is_some_and(|entry| entry.mode == Mode::COMMIT))
     }
@@ -99,7 +100,7 @@ impl Repo {
         let mut stageable = Vec::new();
         for file in files {
             let path = path(file);
-            let full = self.workdir.join(gix::path::from_bstr(path)?);
+            let full = self.repo.workdir.join(gix::path::from_bstr(path)?);
             if !file.has_unstaged_changes() {
                 continue;
             } else if file.is_untracked() && is_directory(&full) && exists(&full.join(".git")) {
@@ -118,7 +119,9 @@ impl Repo {
             "--ignore-submodules=dirty",
             "--",
         ];
-        let new_commits = self.git_on_paths(self.reading(args), &submodules)?;
+        let new_commits = self
+            .repo
+            .git_on_paths(self.repo.reading(args), &submodules)?;
         let new_commits: Vec<&BStr> = nul_separated(&new_commits).map(BStr::new).collect();
         stageable.extend(
             files
@@ -150,11 +153,12 @@ impl Repo {
         let mut new = Vec::new();
         for path in untracked.into_iter().map(path) {
             // git adds none of them if one is gone.
-            if self.file_at(path)?.is_some() {
+            if self.repo.file_at(path)?.is_some() {
                 new.push(path);
             }
         }
-        self.git_on_paths(self.writing(["add", "--"]), &new)?;
+        self.repo
+            .git_on_paths(self.repo.writing(["add", "--"]), &new)?;
         Ok(())
     }
 
@@ -166,20 +170,21 @@ impl Repo {
     pub fn stage_all(&self) -> Result<()> {
         self.check_resolved(&self.status(50)?)?;
         let mut args = vec!["add".to_owned(), "-A".to_owned()];
-        let recomposed = self.recomposed_names()?;
+        let recomposed = self.repo.recomposed_names()?;
         if !recomposed.is_empty() {
             args.extend(["--".to_owned(), ".".to_owned()]);
             for name in recomposed {
                 args.push(format!(":(exclude,literal){}", name.to_str()?));
             }
         }
-        self.run_git(&args)
+        self.repo.run_git(&args)
     }
 
     /// The files of the index whose changes in the working tree aren't staged, leaving out those
     /// with conflicts and submodules.
     pub fn unstaged_files(&self) -> Result<Vec<BString>> {
         let changed = self
+            .repo
             .reading([
                 "diff",
                 "--name-only",
@@ -208,15 +213,22 @@ impl Repo {
             args.push("--reverse");
         }
         args.push("-");
-        self.writing(&args).stdout_given(patch)?;
+        self.repo.writing(&args).stdout_given(patch)?;
         Ok(())
     }
 
     pub fn stage_file(&self, path: &BStr) -> Result<()> {
-        if self.gix.index_or_empty()?.entry_by_path(path).is_some() {
+        if self
+            .repo
+            .gix
+            .index_or_empty()?
+            .entry_by_path(path)
+            .is_some()
+        {
             return self.stage_indexed(&[path]);
         }
-        self.git_on_paths(self.writing(["add", "--"]), &[path])?;
+        self.repo
+            .git_on_paths(self.repo.writing(["add", "--"]), &[path])?;
         Ok(())
     }
 
@@ -224,8 +236,8 @@ impl Repo {
     fn stage_indexed(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
         let (mut gone, mut others) = (Vec::new(), Vec::new());
         for path in paths.iter().map(AsRef::as_ref) {
-            let full = self.workdir.join(gix::path::from_bstr(path)?);
-            if self.file_above(&full).is_some() {
+            let full = self.repo.workdir.join(gix::path::from_bstr(path)?);
+            if self.repo.file_above(&full).is_some() {
                 gone.push(path);
             } else {
                 others.push(path);
@@ -234,28 +246,31 @@ impl Repo {
         // `git add` refuses a path under a link, which can have taken its directory's place.
         self.remove_from_index(&gone)?;
         // `--update` keeps git from adding what is in a directory that took a file's place.
-        self.git_on_paths(self.writing(["add", "--update", "--"]), &others)?;
+        self.repo
+            .git_on_paths(self.repo.writing(["add", "--update", "--"]), &others)?;
         Ok(())
     }
 
     /// Takes `paths` in the index, a renamed file's both paths, back to what `HEAD` has there. One
     /// that it doesn't have, as none are before the first commit, is untracked again.
     pub fn unstage(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
-        let in_head = self.modes_in_head(paths)?;
+        let in_head = self.repo.modes_in_head(paths)?;
         let (committed, new): (Vec<&BStr>, Vec<&BStr>) = paths
             .iter()
             .map(AsRef::as_ref)
             .partition(|path| in_head.contains_key(*path));
         let unstaged: HashSet<&BStr> = paths.iter().map(AsRef::as_ref).collect();
         for path in &committed {
-            if let Some(other) =
-                self.unstaged_with(path, |path| unstaged.contains(path.as_bstr()))?
+            if let Some(other) = self
+                .repo
+                .unstaged_with(path, |path| unstaged.contains(path.as_bstr()))?
             {
                 bail!("Unstaging '{path}' would unstage '{other}' too");
             }
         }
         self.remove_from_index(&new)?;
-        self.git_on_paths(self.writing(["reset", "--"]), &committed)?;
+        self.repo
+            .git_on_paths(self.repo.writing(["reset", "--"]), &committed)?;
         Ok(())
     }
 
@@ -263,8 +278,8 @@ impl Repo {
     /// one of them, which `git reset` would put back. Unlike `git rm`, this works outside a sparse
     /// checkout, and while `.gitmodules` has changes.
     pub(crate) fn remove_from_index(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
-        self.git_on_paths(
-            self.writing(["update-index", "--force-remove", "--"]),
+        self.repo.git_on_paths(
+            self.repo.writing(["update-index", "--force-remove", "--"]),
             paths,
         )?;
         Ok(())
@@ -318,6 +333,7 @@ fn append_line(path: &PathBuf, line: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Repo;
     use crate::paths::is_within;
     use crate::test_support::{check_each, git, open_repo, seed_repo};
     use pretty_assertions::assert_eq;
@@ -383,7 +399,7 @@ mod tests {
                 for other in others {
                     write(other)?;
                 }
-                repo.ignore(path.into(), false, ignore_in)?;
+                repo.working_tree().ignore(path.into(), false, ignore_in)?;
                 let untracked = git(dir.path(), &["ls-files", "-z", "-o", "--exclude-standard"])?;
                 let untracked: Vec<&str> = untracked.split_terminator('\0').collect();
                 assert_eq!(untracked, others, "{path:?} {ignore_in:?}");
@@ -409,7 +425,8 @@ mod tests {
             ("echo > n", "n", "?? .gitignore\n"),
         ] {
             let (dir, repo) = repo_after(script)?;
-            repo.ignore(path.into(), true, IgnoreIn::Gitignore)?;
+            repo.working_tree()
+                .ignore(path.into(), true, IgnoreIn::Gitignore)?;
             assert_eq!(status(&repo)?, left, "{script}");
             assert!(dir.path().join(path).exists(), "{script}");
         }
@@ -422,7 +439,9 @@ mod tests {
             let (dir, repo) = repo_after("echo staged > x; git add x; echo changed > x")?;
             let before = status(&repo)?;
             assert!(
-                repo.ignore(path.into(), true, IgnoreIn::Gitignore).is_err(),
+                repo.working_tree()
+                    .ignore(path.into(), true, IgnoreIn::Gitignore)
+                    .is_err(),
                 "{path:?}"
             );
             assert_eq!(status(&repo)?, before, "{path:?}");
@@ -433,7 +452,7 @@ mod tests {
 
     /// The changed files at `paths` or in them, as the files panel lists them.
     fn listed(repo: &Repo, paths: &[&str]) -> Result<Vec<File>> {
-        let mut files = repo.status(50)?;
+        let mut files = repo.working_tree().status(50)?;
         files.retain(|file| {
             paths
                 .iter()
@@ -444,12 +463,12 @@ mod tests {
 
     /// Stages or unstages the files `shown`, as the files panel does.
     fn toggle_shown(repo: &Repo, shown: &[File]) -> Result<bool> {
-        let files = repo.changes_to(shown, 50)?;
-        let stageable = repo.stageable(&files)?;
+        let files = repo.working_tree().changes_to(shown, 50)?;
+        let stageable = repo.working_tree().stageable(&files)?;
         if stageable.is_empty() {
-            repo.unstage_files(&files)?;
+            repo.working_tree().unstage_files(&files)?;
         } else {
-            repo.stage_files(&stageable)?;
+            repo.working_tree().stage_files(&stageable)?;
         }
         Ok(!stageable.is_empty())
     }
@@ -498,7 +517,7 @@ mod tests {
         }
         let (dir, repo) = repo_after(DECOMPOSED)?;
         let statuses = || -> Result<Vec<(String, [u8; 2])>> {
-            let files = repo.status(50)?.into_iter();
+            let files = repo.working_tree().status(50)?.into_iter();
             Ok(files
                 .map(|file| (file.path.to_string(), file.short_status))
                 .collect())
@@ -512,11 +531,17 @@ mod tests {
         assert_eq!(statuses()?, changed(b" M"));
 
         std::fs::write(dir.path().join("new"), "1\n")?;
-        repo.stage_all()?;
+        repo.working_tree().stage_all()?;
         let index = git(dir.path(), &["ls-files", "-z"])?;
         let index: Vec<&str> = index.split_terminator('\0').collect();
         assert_eq!(index, ["dir/y", "e\u{301}", "moved", "new", "x"]);
-        assert!(!repo.status(50)?.iter().any(File::has_unstaged_changes));
+        assert!(
+            !repo
+                .working_tree()
+                .status(50)?
+                .iter()
+                .any(File::has_unstaged_changes)
+        );
         Ok(())
     }
 
@@ -524,7 +549,7 @@ mod tests {
     fn stages_beside_deletions_already_staged() -> Result<()> {
         let script = "git rm -q moved; mkdir moved; echo 1 > moved/new; echo 2 > x";
         let (_dir, repo) = repo_after(script)?;
-        let mut shown = repo.status(50)?;
+        let mut shown = repo.working_tree().status(50)?;
         shown.retain(|file| !file.is_untracked());
         assert!(toggle_shown(&repo, &shown)?);
         assert_eq!(status(&repo)?, "D  moved\nM  x\n?? moved/new\n");
@@ -535,7 +560,7 @@ mod tests {
     fn stages_only_the_files_shown() -> Result<()> {
         let script = "echo 1 > new; echo 1 > dir/new; git rm -q moved";
         let (dir, repo) = repo_after(script)?;
-        let shown = repo.status(50)?;
+        let shown = repo.working_tree().status(50)?;
         sh(
             dir.path(),
             "echo 1 > .env; echo 1 > dir/.env; echo 2 > moved",
@@ -553,7 +578,7 @@ mod tests {
         let script = "git checkout -qb topic; echo theirs > x; git commit -qam topic; \
                       git checkout -q main; echo ours > x; git commit -qam ours; echo 2 > x";
         let (dir, repo) = repo_after(script)?;
-        let shown = repo.status(50)?;
+        let shown = repo.working_tree().status(50)?;
         sh(dir.path(), "git checkout -q x; git merge -q topic || true")?;
         assert!(toggle_shown(&repo, &shown).is_err());
         assert_eq!(status(&repo)?, "UU x\n");
@@ -563,7 +588,7 @@ mod tests {
     #[test]
     fn stages_what_is_left_of_the_files_shown() -> Result<()> {
         let (dir, repo) = repo_after("echo 1 > temporary; echo 1 > new")?;
-        let shown = repo.status(50)?;
+        let shown = repo.working_tree().status(50)?;
         sh(dir.path(), "rm temporary")?;
         assert!(toggle_shown(&repo, &shown)?);
         assert_eq!(status(&repo)?, "A  new\n");
@@ -573,13 +598,13 @@ mod tests {
     #[test]
     fn unstages_again_before_the_files_are_listed_again() -> Result<()> {
         let (_dir, repo) = repo_after("echo 1 > new; rm dir/y; echo 2 > x; mv moved other")?;
-        let (shown, before) = (repo.status(50)?, status(&repo)?);
+        let (shown, before) = (repo.working_tree().status(50)?, status(&repo)?);
         assert!(toggle_shown(&repo, &shown)?);
         assert!(!toggle_shown(&repo, &shown)?);
         assert_eq!(status(&repo)?, before);
 
         let (_dir, repo) = repo_after("git mv moved other")?;
-        let shown = repo.status(50)?;
+        let shown = repo.working_tree().status(50)?;
         assert!(!toggle_shown(&repo, &shown)?);
         assert!(toggle_shown(&repo, &shown)?);
         assert_eq!(status(&repo)?, "R  moved -> other\n");
@@ -639,7 +664,7 @@ mod tests {
             let (dir, repo) = repo_after(&format!("{script}; git add ."))?;
             sh(dir.path(), &format!("echo 2 > {other}"))?;
             let before = status(&repo)?;
-            let mut shown = repo.status(50)?;
+            let mut shown = repo.working_tree().status(50)?;
             shown.retain(|file| file.path == path);
             let error = toggle_shown(&repo, &shown)
                 .err()
@@ -650,7 +675,8 @@ mod tests {
             );
             assert_eq!(status(&repo)?, before);
 
-            repo.unstage_files(&repo.status(50)?)?;
+            repo.working_tree()
+                .unstage_files(&repo.working_tree().status(50)?)?;
             assert!(status(&repo)?.contains(&format!("?? {other}")));
         }
         Ok(())
@@ -762,7 +788,7 @@ mod tests {
                 .into_iter()
                 .filter(|file| file.path == "dir/y")
                 .collect();
-            repo.stage_files(&shown)?;
+            repo.working_tree().stage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
             let index = repo.gix.open_index()?;
             let is_staged = index
@@ -770,7 +796,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.path(&index) == b"dir/y".as_bstr());
             assert_eq!(!is_staged, is_taken, "{place}");
-            repo.unstage_files(&shown)?;
+            repo.working_tree().unstage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
             let index = repo.gix.open_index()?;
             let head_tree = repo.gix.head_commit()?.tree()?;
@@ -927,10 +953,10 @@ mod tests {
                       git checkout -q main; echo ours > x; git commit -qam ours; \
                       git merge -q topic || true";
         let (dir, repo) = repo_after(script)?;
-        assert!(repo.stage_all().is_err());
+        assert!(repo.working_tree().stage_all().is_err());
         assert_eq!(status(&repo)?, "UU x\n");
         std::fs::write(dir.path().join("x"), "both\n")?;
-        repo.stage_all()?;
+        repo.working_tree().stage_all()?;
         assert_eq!(status(&repo)?, "M  x\n");
         Ok(())
     }

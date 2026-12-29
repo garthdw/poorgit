@@ -251,7 +251,9 @@ pub fn stage(repo: &Repo, git: &config::Git, files: &[SelectedLines]) -> Result<
     for FoundLines { file, staging, .. } in find_lines(repo, git, files, is_staged)? {
         match staging {
             Staging::WholeFile => stage_whole_file(repo, file)?,
-            Staging::Lines(patch) => repo.apply_to_index(&patch, is_staged(file.side))?,
+            Staging::Lines(patch) => repo
+                .working_tree()
+                .apply_to_index(&patch, is_staged(file.side))?,
         }
     }
     Ok(())
@@ -265,14 +267,16 @@ pub fn toggle_staged(
     shown: &[File],
     started: impl FnOnce(&'static str),
 ) -> Result<()> {
-    let files = repo.changes_to(shown, git.rename_similarity_threshold)?;
-    let stageable = repo.stageable(&files)?;
+    let files = repo
+        .working_tree()
+        .changes_to(shown, git.rename_similarity_threshold)?;
+    let stageable = repo.working_tree().stageable(&files)?;
     if stageable.is_empty() {
         started("Unstage file");
-        repo.unstage_files(&files)
+        repo.working_tree().unstage_files(&files)
     } else {
         started("Stage file");
-        repo.stage_files(&stageable)
+        repo.working_tree().stage_files(&stageable)
     }
 }
 
@@ -300,7 +304,7 @@ fn plan_discarding_lines(
     } in find_lines(repo, git, files, |_| true)?
     {
         let path = &file.path;
-        if repo.is_submodule(path.as_bstr())? {
+        if repo.working_tree().is_submodule(path.as_bstr())? {
             anyhow::bail!(
                 "{path} is a submodule. Discard its changes from the files panel instead."
             );
@@ -381,7 +385,7 @@ pub fn stage_entities(
                     stage_whole_file(repo, file)?;
                 } else {
                     // The command prints the reversed patch itself to unstage.
-                    repo.apply_to_index(&patch.patch, false)?;
+                    repo.working_tree().apply_to_index(&patch.patch, false)?;
                 }
                 patch.warnings
             }
@@ -398,9 +402,9 @@ pub fn stage_entities(
 /// Stages `file` as a whole, or unstages it on the staged side.
 fn stage_whole_file(repo: &Repo, file: &PaneFile) -> Result<()> {
     if file.side == DiffSide::Staged {
-        repo.unstage(&file.paths())
+        repo.working_tree().unstage(&file.paths())
     } else {
-        repo.stage_file(file.path.as_ref())
+        repo.working_tree().stage_file(file.path.as_ref())
     }
 }
 

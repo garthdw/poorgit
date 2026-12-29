@@ -248,7 +248,7 @@ pub enum Locks {
 
 /// Reads what a refresh shows, the first `commit_limit` commits, or all of them without one. While
 /// bisecting, as many more as it takes to have the commit to look at. `reading` stamps its files, as
-/// `Repo::stamp_files` has it.
+/// `RepoWorkingTree::stamp_files` has it.
 pub fn read_snapshot(
     repo: &Mutex<Repo>,
     git: &config::Git,
@@ -266,16 +266,16 @@ pub fn read_snapshot(
             let repo = Repo::open(&workdir, &git_program)?;
             let threshold = git.rename_similarity_threshold;
             let mut files = if locks == Locks::Avoided {
-                repo.status_without_locks(threshold)?
+                repo.working_tree().status_without_locks(threshold)?
             } else {
-                let files = repo.status(threshold)?;
+                let files = repo.working_tree().status(threshold)?;
                 if git.auto_stage_resolved_conflicts && repo.stage_resolved_conflicts(&files)? {
-                    repo.status(threshold)?
+                    repo.working_tree().status(threshold)?
                 } else {
                     files
                 }
             };
-            repo.stamp_files(&mut files, reading)?;
+            repo.working_tree().stamp_files(&mut files, reading)?;
             Ok(files)
         });
         let refs = repo.refs()?;

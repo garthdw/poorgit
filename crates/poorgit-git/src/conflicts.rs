@@ -117,7 +117,7 @@ impl Repo {
         {
             // A file it can't read, deleted say, is left for the user.
             if self.has_markers(file)? == Some(false) {
-                self.stage_file(file.path.as_ref())?;
+                self.working_tree().stage_file(file.path.as_ref())?;
                 staged = true;
             }
         }
@@ -202,7 +202,7 @@ impl Repo {
             .stdout()?;
         std::fs::write(&full, merged)
             .with_context(|| format!("couldn't write {}", os_path.display()))?;
-        self.stage_file(path)
+        self.working_tree().stage_file(path)
     }
 
     /// Resolves the conflict over `path` as `resolution` says.
@@ -212,7 +212,7 @@ impl Repo {
                 self.git_on_paths(self.writing(["rm", "--"]), &[path])?;
             } else {
                 // `git rm` would delete what a link in the path leads to.
-                self.remove_from_index(&[path])?;
+                self.working_tree().remove_from_index(&[path])?;
             }
             return Ok(());
         }
@@ -419,6 +419,7 @@ mod tests {
             "ours\ntheirs\n"
         );
         let statuses: Vec<[u8; 2]> = repo
+            .working_tree()
             .status(50)?
             .into_iter()
             .map(|file| file.short_status)
@@ -527,10 +528,10 @@ mod tests {
     #[test]
     fn stages_no_conflict_that_git_puts_no_markers_in() -> Result<()> {
         let (dir, repo) = unmarked_conflicts()?;
-        assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
+        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
         assert_eq!(git(dir.path(), &["status", "--short"])?, UNMARKED);
         std::fs::write(dir.path().join("text"), "both\n")?;
-        assert!(repo.stage_resolved_conflicts(&repo.status(50)?)?);
+        assert!(repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
         assert_eq!(
             git(dir.path(), &["status", "--short"])?,
             UNMARKED.replace("UU text", "M  text")
@@ -547,10 +548,10 @@ mod tests {
             git(path, &["config", "merge.custom.driver", driver])?;
             std::fs::write(path.join(".git/info/attributes"), "* merge=custom\n")?;
             assert!(git(path, &["merge", "topic"]).is_err());
-            assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
+            assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
             std::fs::write(path.join("a"), "both\n")?;
             assert_eq!(
-                repo.stage_resolved_conflicts(&repo.status(50)?)?,
+                repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?,
                 leaves_markers
             );
             let staged = if leaves_markers {
@@ -589,7 +590,7 @@ mod tests {
         commit("ours")?;
         assert!(git(path, &["merge", "topic"]).is_err());
         let repo = open_repo(path)?;
-        assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
+        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
         repo.merge_file(b"a".as_bstr(), MergeStrategy::Union)?;
         assert_eq!(git(path, &["show", ":a"])?, "ours\ntheirs\n");
         Ok(())
@@ -657,14 +658,15 @@ mod tests {
     fn stages_the_files_whose_conflicts_are_resolved() -> Result<()> {
         let (dir, repo) = conflicted()?;
         std::fs::write(dir.path().join("a"), "resolved\n")?;
-        assert!(repo.stage_resolved_conflicts(&repo.status(50)?)?);
+        assert!(repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
         let statuses: Vec<(String, [u8; 2])> = repo
+            .working_tree()
             .status(50)?
             .into_iter()
             .map(|file| (file.path.to_string(), file.short_status))
             .collect();
         assert_eq!(statuses, [("a".into(), *b"M "), ("b".into(), *b"UU")]);
-        assert!(!repo.stage_resolved_conflicts(&repo.status(50)?)?);
+        assert!(!repo.stage_resolved_conflicts(&repo.working_tree().status(50)?)?);
         Ok(())
     }
 
@@ -702,6 +704,7 @@ mod tests {
         let (dir, repo) = conflicted()?;
         let sizes = |repo: &Repo| -> Result<Vec<usize>> {
             Ok(repo
+                .working_tree()
                 .status(50)?
                 .into_iter()
                 .filter(|file| file.path != ".gitattributes")
