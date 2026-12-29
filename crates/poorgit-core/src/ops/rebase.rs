@@ -387,7 +387,8 @@ impl<'run> Runner<'run> {
         let editor = self.sequence_editor()?;
         let start = self
             .repo
-            .rebase_command(editor, stop.base.as_deref(), &stop.edit)?;
+            .rebase()
+            .command(editor, stop.base.as_deref(), &stop.edit)?;
         run_through(self.repo, start)
     }
 
@@ -442,22 +443,25 @@ impl<'run> Runner<'run> {
             } => editing(commits.edit(hashes, *command, flag)?)?,
             RebaseOp::EditBranch => editing(commits.edit_branch()?)?,
             RebaseOp::Move { hashes, to, .. } => editing(commits.move_to(hashes, to)?)?,
-            RebaseOp::Onto(rebase) => Plan::new(repo.rebase_onto_losses(rebase)?, move || {
-                let command = repo.rebase_onto_command(self.sequence_editor()?, rebase)?;
+            RebaseOp::Onto(rebase) => Plan::new(repo.rebase().onto_losses(rebase)?, move || {
+                let command = repo
+                    .rebase()
+                    .onto_command(self.sequence_editor()?, rebase)?;
                 run_through(repo, command)
             }),
             RebaseOp::ChangeTodos(changes) => {
-                Plan::losing_nothing(move || Ok(repo.change_rebase_todos(changes)?))
+                Plan::losing_nothing(move || Ok(repo.rebase().change_todos(changes)?))
             }
             RebaseOp::MoveTodos { targets, by } => {
-                Plan::losing_nothing(move || Ok(repo.move_rebase_todos(targets, *by)?))
+                Plan::losing_nothing(move || Ok(repo.rebase().move_todos(targets, *by)?))
             }
             RebaseOp::DeleteUpdateRefs {
                 references,
                 changes,
             } => Plan::losing_nothing(move || {
                 let editor = self.sequence_editor()?;
-                repo.delete_update_ref_todos_command(editor, references, changes)?
+                repo.rebase()
+                    .delete_update_ref_todos_command(editor, references, changes)?
                     .run()?;
                 Ok(())
             }),
@@ -634,7 +638,7 @@ impl<'run> Runner<'run> {
                     let editor = self.sequence_editor()?;
                     ended(
                         repo,
-                        repo.reword_commit(editor, &stop, summary, description),
+                        repo.rebase().reword(editor, &stop, summary, description),
                     )
                 })
                 .committing_partway(),
@@ -681,7 +685,8 @@ impl<'run> Runner<'run> {
                     let reword = TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Reword)]);
                     let editor = self.sequence_editor()?;
                     let command =
-                        repo.rebase_in_editor_command(editor, base.as_deref(), &reword)?;
+                        repo.rebase()
+                            .in_editor_command(editor, base.as_deref(), &reword)?;
                     self.run_in_terminal(command)
                 })
             }
@@ -692,13 +697,16 @@ impl<'run> Runner<'run> {
                 let base = commits.base_of(hash)?;
                 Plan::new(repo.losses().amending(base.as_deref())?, move || {
                     let editor = self.sequence_editor()?;
-                    ended(repo, repo.amend_into_commit(editor, base.as_deref(), hash))
+                    ended(
+                        repo,
+                        repo.rebase().amend_into(editor, base.as_deref(), hash),
+                    )
                 })
             }
             RebaseOp::Autosquash(of) => {
                 let base = commits.fixups_base(of)?;
                 Plan::new(replaying(&base)?, move || {
-                    run_through(repo, repo.autosquash_command(base.as_deref()))
+                    run_through(repo, repo.rebase().autosquash_command(base.as_deref()))
                 })
             }
             RebaseOp::CreateFixup(hash) => {
@@ -789,7 +797,7 @@ pub fn patch_text(
 fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFailure> {
     let repeated = match operation {
         Operation::CherryPick | Operation::Revert => repo.operation().repeat_current_todo()?,
-        Operation::Rebase => return ended(repo, repo.continue_rebase()),
+        Operation::Rebase => return ended(repo, repo.rebase().go_on()),
         _ => None,
     };
     let continued = run_through(

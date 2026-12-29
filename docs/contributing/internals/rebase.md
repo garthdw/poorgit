@@ -16,7 +16,7 @@ Each frontend says in `Settings::sequence_editor` which program git runs:
 - The TUI gives its own executable, whose `main.rs` checks for `--edit-rebase-todo` before anything else.
 - The desktop app gives `poorgit-sequence-editor`, a small binary built with `poorgit-ffi`, as its own executable would open another window. `apps/mac/build.sh` links it beside the app's.
 
-Either hands the todo file to `poorgit_git::edit_todo_file` and does nothing else in this mode. `Repo::rebase_command` sets:
+Either hands the todo file to `poorgit_git::edit_todo_file` and does nothing else in this mode. `RepoRebase::command` sets:
 
 - `GIT_SEQUENCE_EDITOR` to `'<sequence editor>' --edit-rebase-todo`. git appends the todo file's path.
 - `POORGIT_TODO_EDIT` to the change to make, a `TodoEdit` as JSON (lazygit's `LAZYGIT_DAEMON_INSTRUCTION`): such as commands to give commits, a `break` before the first todo, or a merge to drop.
@@ -25,7 +25,7 @@ Either hands the todo file to `poorgit_git::edit_todo_file` and does nothing els
 
 The rebase starts with `--autostash --keep-empty --no-autosquash --rebase-merges`, as lazygit's `PrepareInteractiveRebaseCommand`. Before changing anything, the editor takes out comments and the update-refs at the end of the list, which belong to no stack and would move a branch the rebase was not of.
 
-While a rebase is stopped, its todos are changed in `rebase-merge/git-rebase-todo` directly (`Repo::change_rebase_todos`), as lazygit's `EditRebaseTodo`.
+While a rebase is stopped, its todos are changed in `rebase-merge/git-rebase-todo` directly (`RepoRebase::change_todos`), as lazygit's `EditRebaseTodo`.
 
 ## What the user chose, and its plan
 
@@ -51,7 +51,7 @@ git's `merge.autoStash` and `rebase.autoStash` have merges, pulls and fast-forwa
 
 It is a rebase as the others, so merges are rebased as merges, `rebase.updateRefs` moves the branches below in the stack, and changes are stashed around it by git. Changes that conflict with the rebased branch get conflict markers, or are left out, and git keeps them in the stash, as `autostash`, without failing: a refresh that finds a new such entry says so (`App::say_what_stayed_stashed`), whichever rebase or pull it came from.
 
-`Repo::rebase_onto_losses` looks at the repository again first. Unlike lazygit:
+`RepoRebase::onto_losses` looks at the repository again first. Unlike lazygit:
 
 - what the rebase would lose for good is asked about, as for [discarding from a commit](commit-files.md#discarding): ignored files in the way of files it writes, and staged changes that are no longer in the file on disk.
 - it is refused while something is under way, as `--autostash` has git rebase over a merge, squash merge or cherry-pick, and forget it.
@@ -61,9 +61,9 @@ It is a rebase as the others, so merges are rebased as merges, `rebase.updateRef
 
 Some actions take more than one git command, as lazygit's do:
 
-- Rewording a commit other than `HEAD` starts a rebase that stops at it (`edit`), amends its message with `git commit --amend --only`, and continues (`Repo::reword_commit`). A merge, which git won't `edit`, it stops at by a `break` first thing in a rebase onto it.
+- Rewording a commit other than `HEAD` starts a rebase that stops at it (`edit`), amends its message with `git commit --amend --only`, and continues (`RepoRebase::reword`). A merge, which git won't `edit`, it stops at by a `break` first thing in a rebase onto it.
 - Amending or rewording a commit chosen in the commits panel is one `RebaseOp` whether or not it is `HEAD`, which the core looks at as it makes the change. So one chosen for `HEAD` fails if `HEAD` has moved, rather than changing the new one. Like every rebase it runs alone, so it waits for a push, unlike amending the last commit from the files panel (`CommitOp::Amend`).
-- Amending staged changes into an older commit makes a `fixup!` commit, then starts a rebase whose todo moves it after its commit as a `fixup` (`Repo::amend_into_commit`).
+- Amending staged changes into an older commit makes a `fixup!` commit, then starts a rebase whose todo moves it after its commit as a `fixup` (`RepoRebase::amend_into`).
 - Rewording in the editor asks about what the rebase would lose, then runs it in the terminal with git's editor left open, rather than `GIT_EDITOR=true`. A merge is given `merge -c`, as git refuses to `reword` it; lazygit doesn't, and leaves the rebase stopped over it.
 - Deleting an update-ref mid-rebase goes through `git rebase --edit-todo` (`TodoEdit::Write`), so that git forgets the branch it was to move.
 - A new `fixup!` or `amend!` commit of a commit in a stacked branch is made on top, then moved to the end of that branch (`TodoEdit::MoveFixupDown`), so that it stays in the branch it fixes, as the fork of lazygit's `moveFixupCommitToOwnerStackedBranch`. This needs `rebase.updateRefs`, without which the move would leave the branch behind.
@@ -87,11 +87,11 @@ A git command that fails because another git process holds `index.lock` or a ref
 - A cherry-pick or revert of several commits is aborted, as git doesn't reschedule the commit that failed and continuing would skip it, and runs again.
 - Continuing or skipping a step of a cherry-pick, revert or `git am` runs again only while the file git records its progress in is unchanged.
 
-A rebase a lock stopped after it applied a pick, before it committed it, leaves `CHERRY_PICK_HEAD` naming the last pick done, without `stopped-sha`: that is the rebase's, not a cherry-pick, and continuing commits the pick with `git cherry-pick --continue` first, which `git rebase --continue` won't (`Repo::commit_pick_rebase_stopped_at_command`).
+A rebase a lock stopped after it applied a pick, before it committed it, leaves `CHERRY_PICK_HEAD` naming the last pick done, without `stopped-sha`: that is the rebase's, not a cherry-pick, and continuing commits the pick with `git cherry-pick --continue` first, which `git rebase --continue` won't (`RepoRebase::commit_stopped_pick_command`).
 
 ## The commits panel
 
-During a rebase, `Repo::rebasing_commits` reads the todos, the last first, and the commit git stopped at for conflicts below them (lazygit's `getConflictedCommitImpl`), and the refresh puts them above the commits. Todos get no graph. `RepoOperation::current` tells a rebase from a merge, cherry-pick, revert or `git am` by the files git leaves in the git dir; when two are under way, the one to finish first wins.
+During a rebase, `RepoRebase::commits` reads the todos, the last first, and the commit git stopped at for conflicts below them (lazygit's `getConflictedCommitImpl`), and the refresh puts them above the commits. Todos get no graph. `RepoOperation::current` tells a rebase from a merge, cherry-pick, revert or `git am` by the files git leaves in the git dir; when two are under way, the one to finish first wins.
 
 With the whole graph shown, as `git log --all`, the panel has other branches' commits too, marked `Commit::off_head`. `CommitRules` lets them be copied, reverted and reset to, but refuses to change them or to move a commit past one.
 

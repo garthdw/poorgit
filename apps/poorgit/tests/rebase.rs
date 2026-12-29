@@ -65,7 +65,9 @@ fn drops_a_commit() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     // `file` gains a line per commit, so only the last can be dropped without conflicts.
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[0], TodoCommand::Drop)]);
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[1]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[1]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "three\ntwo\none\n");
     assert_eq!(repo.operation().current(), None);
     Ok(())
@@ -78,7 +80,9 @@ fn squashes_and_fixes_up_keeping_the_messages_git_suggests() -> Result<()> {
         TodoChange::new(&hashes[0], TodoCommand::Fixup),
         TodoChange::new(&hashes[1], TodoCommand::Squash),
     ]);
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "two\none\n");
     assert_eq!(
         git(dir.path(), &["log", "-1", "--format=%B"])?,
@@ -95,7 +99,9 @@ fn fixes_up_with_the_fixups_message() -> Result<()> {
         flag: "-C".into(),
         ..TodoChange::new(&hashes[0], TodoCommand::Fixup)
     }]);
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "four\ntwo\none\n");
     Ok(())
 }
@@ -104,11 +110,14 @@ fn fixes_up_with_the_fixups_message() -> Result<()> {
 fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[2], TodoCommand::Edit)]);
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     assert_eq!(repo.operation().current(), Some(Operation::Rebase));
-    assert_eq!(repo.rebased_branch().as_deref(), Some("main"));
+    assert_eq!(repo.rebase().branch().as_deref(), Some("main"));
     let todos: Vec<(String, Option<TodoCommand>, CommitStatus)> = repo
-        .rebasing_commits()?
+        .rebase()
+        .commits()?
         .into_iter()
         .map(|commit| {
             (
@@ -134,7 +143,8 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
         ],
         "the commit stopped at isn't a todo, nor a conflict"
     );
-    repo.change_rebase_todos(&[TodoChange::new(&hashes[0], TodoCommand::Drop)])?;
+    repo.rebase()
+        .change_todos(&[TodoChange::new(&hashes[0], TodoCommand::Drop)])?;
     run(repo
         .operation()
         .command(Operation::Rebase, OperationStep::Continue))?;
@@ -147,13 +157,16 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
 fn stops_for_conflicts_naming_the_commit_and_aborts() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[1], TodoCommand::Drop)]);
-    let error = run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)
-        .err()
-        .map(|error| format!("{error:#}"))
-        .unwrap_or_default();
+    let error = run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)
+    .err()
+    .map(|error| format!("{error:#}"))
+    .unwrap_or_default();
     assert!(stopped_for_conflicts(&error), "{error}");
     let commits: Vec<(String, CommitStatus)> = repo
-        .rebasing_commits()?
+        .rebase()
+        .commits()?
         .into_iter()
         .map(|commit| (commit.subject, commit.status))
         .collect();
@@ -169,9 +182,11 @@ fn stops_for_conflicts_naming_the_commit_and_aborts() -> Result<()> {
 #[test]
 fn rebases_from_the_root_to_edit_the_first_commit() -> Result<()> {
     let (dir, repo, _) = four_commits()?;
-    run(repo.rebase_command(POORGIT.as_ref(), None, &TodoEdit::Break(Vec::new()))?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), None, &TodoEdit::Break(Vec::new()))?)?;
     assert_eq!(repo.operation().current(), Some(Operation::Rebase));
-    assert_eq!(repo.rebasing_commits()?.len(), 4);
+    assert_eq!(repo.rebase().commits()?.len(), 4);
     run(repo
         .operation()
         .command(Operation::Rebase, OperationStep::Continue))?;
@@ -210,7 +225,9 @@ fn moves_a_commit_down_and_up() -> Result<()> {
         after: None,
         refs_after: Vec::new(),
     };
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[2]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "c\nd\nb\na\n");
     // Up: `d`, now second, goes after `c`, now first, among the todos from `b`.
     let moved = git(dir.path(), &["log", "--format=%H"])?;
@@ -220,7 +237,9 @@ fn moves_a_commit_down_and_up() -> Result<()> {
         after: Some(moved[0].to_owned()),
         refs_after: Vec::new(),
     };
-    run(repo.rebase_command(POORGIT.as_ref(), Some(moved[2]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(moved[2]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
     Ok(())
 }
@@ -230,16 +249,21 @@ fn moves_a_commit_into_the_end_of_a_stacked_branch() -> Result<()> {
     let (dir, repo, hashes) = independent_commits()?;
     git(dir.path(), &["config", "rebase.updateRefs", "true"])?;
     git(dir.path(), &["branch", "lower", &hashes[2]])?;
-    assert!(!repo.updates_refs(), "read as the repository is opened");
+    assert!(
+        !repo.rebase().updates_refs(),
+        "read as the repository is opened"
+    );
     let repo = open_repo(dir.path())?;
-    assert!(repo.updates_refs());
+    assert!(repo.rebase().updates_refs());
     // `c`, just above `lower`'s head `b`, joins `lower`, which then points at it.
     let edit = TodoEdit::MoveCommits {
         hashes: vec![hashes[1].clone()],
         after: Some(hashes[2].clone()),
         refs_after: vec!["refs/heads/lower".into()],
     };
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
     assert_eq!(
         git(dir.path(), &["log", "--format=%s", "-1", "lower"])?,
@@ -259,7 +283,9 @@ fn sets_the_author_of_a_range_of_commits_by_stopping_at_each() -> Result<()> {
             .map(|hash| TodoChange::new(hash, TodoCommand::Edit))
             .collect(),
     );
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &stop_at_each)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[3]), &stop_at_each)?)?;
     let author = AuthorChange::Set("Someone <someone@example.com>".into());
     for hash in &range {
         run(repo.commits().amend_attribute_command(hash, &author)?)?;
@@ -285,7 +311,7 @@ fn squashes_fixup_and_amend_commits_into_theirs() -> Result<()> {
         .commits()
         .amend_commit_command(&hashes[2], "b reworded", "why", false)?)?;
     assert_eq!(subjects(dir.path())?, "amend! b\nfixup! c\nd\nc\nb\na\n");
-    run(repo.autosquash_command(Some(&hashes[3])))?;
+    run(repo.rebase().autosquash_command(Some(&hashes[3])))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");
     assert_eq!(
         git(dir.path(), &["log", "-1", "--format=%B", "HEAD~2"])?,
@@ -302,17 +328,22 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
     git(dir.path(), &["config", "rebase.updateRefs", "true"])?;
     git(dir.path(), &["branch", "lower", &hashes[2]])?;
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[2], TodoCommand::Edit)]);
-    run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
+    run(repo
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
     let todos: Vec<String> = repo
-        .rebasing_commits()?
+        .rebase()
+        .commits()?
         .into_iter()
         .map(|commit| commit.subject)
         .collect();
     assert_eq!(todos, ["d", "c", "refs/heads/lower"]);
     run(repo.commits().reword_head_command("b reworded", ""))?;
     let lower = ["refs/heads/lower".to_owned()];
-    run(repo.delete_update_ref_todos_command(POORGIT.as_ref(), &lower, &[])?)?;
-    assert_eq!(repo.rebasing_commits()?.len(), 2);
+    run(repo
+        .rebase()
+        .delete_update_ref_todos_command(POORGIT.as_ref(), &lower, &[])?)?;
+    assert_eq!(repo.rebase().commits()?.len(), 2);
     run(repo
         .operation()
         .command(Operation::Rebase, OperationStep::Continue))?;
@@ -639,13 +670,15 @@ impl Rewritten {
 
     fn reword(&self, stop: &RebaseStop, summary: &str, description: &str) -> Result<Ran> {
         self.repo
-            .reword_commit(POORGIT.as_ref(), stop, summary, description)
+            .rebase()
+            .reword(POORGIT.as_ref(), stop, summary, description)
     }
 
     fn amend(&self, hash: &str) -> Result<Ran> {
         let base = format!("{hash}^");
         self.repo
-            .amend_into_commit(POORGIT.as_ref(), Some(&base), hash)
+            .rebase()
+            .amend_into(POORGIT.as_ref(), Some(&base), hash)
     }
 }
 
@@ -679,7 +712,8 @@ fn rewords_a_commit_below_a_merge_that_conflicts_again() -> Result<()> {
     assert_eq!(subjects(rewritten.dir.path())?, "reworded\nbase\n");
     let todos: Vec<(String, CommitStatus)> = rewritten
         .repo
-        .rebasing_commits()?
+        .rebase()
+        .commits()?
         .into_iter()
         .map(|commit| (commit.subject, commit.status))
         .collect();
@@ -752,7 +786,8 @@ fn finds_what_amending_an_older_commit_would_overwrite() -> Result<()> {
     let ignored = DiscardLoss::Ignored(vec!["a".into()]);
     assert_eq!(repo.losses().amending(base)?, [ignored]);
     isolate();
-    repo.amend_into_commit(POORGIT.as_ref(), base, &hashes[2])?;
+    repo.rebase()
+        .amend_into(POORGIT.as_ref(), base, &hashes[2])?;
     assert!(!dir.path().join("a").exists());
     Ok(())
 }
@@ -776,7 +811,7 @@ fn overwrites_nothing_by_dropping_all_that_changed_a_file() -> Result<()> {
     assert!(refused.is_err(), "{refused:?}");
     let both = drop(&[&untracked, &hashes[0]]);
     assert_eq!(repo.losses().rebasing(base, Some(&both))?, []);
-    run(repo.rebase_command(POORGIT.as_ref(), base, &both)?)?;
+    run(repo.rebase().command(POORGIT.as_ref(), base, &both)?)?;
     assert_eq!(std::fs::read_to_string(dir.path().join("d"))?, "d\n");
     Ok(())
 }
@@ -838,7 +873,8 @@ fn rewords_an_older_merge_in_the_editor() -> Result<()> {
     let mut command =
         rewritten
             .repo
-            .rebase_in_editor_command(POORGIT.as_ref(), Some(&older), &reword)?;
+            .rebase()
+            .in_editor_command(POORGIT.as_ref(), Some(&older), &reword)?;
     command
         .env
         .push(("GIT_EDITOR".to_owned(), "echo reworded >".to_owned()));
@@ -862,16 +898,20 @@ fn names_a_merge_aborted_in_a_rebase_until_it_is_made_again() -> Result<()> {
         rewritten.reword(&stop_at(&older), "reworded", "")?,
         Ran::Conflicts
     );
-    assert_eq!(rewritten.repo.aborted_merge()?, None, "not yet");
+    assert_eq!(rewritten.repo.rebase().aborted_merge()?, None, "not yet");
     rewritten.git(&["merge", "--abort"])?;
     assert_eq!(
-        rewritten.repo.aborted_merge()?.as_deref(),
+        rewritten.repo.rebase().aborted_merge()?.as_deref(),
         Some("merge"),
         "as rebasing goes on without it"
     );
     assert!(rewritten.git(&["merge", "-q", "topic"]).is_err());
     rewritten.commit("merge")?;
-    assert_eq!(rewritten.repo.aborted_merge()?, None, "made by hand");
+    assert_eq!(
+        rewritten.repo.rebase().aborted_merge()?,
+        None,
+        "made by hand"
+    );
     Ok(())
 }
 
@@ -887,13 +927,17 @@ fn names_an_aborted_merge_that_has_no_commit_yet() -> Result<()> {
         let base = format!("{older}^");
         let start = rewritten
             .repo
-            .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
+            .rebase()
+            .command(POORGIT.as_ref(), Some(&base), &edit)?;
         assert_eq!(
             rewritten.repo.operation().run_to_conflicts(start)?,
             Ran::Conflicts
         );
         rewritten.git(&["merge", "--abort"])?;
-        assert_eq!(rewritten.repo.aborted_merge()?.as_deref(), Some(name));
+        assert_eq!(
+            rewritten.repo.rebase().aborted_merge()?.as_deref(),
+            Some(name)
+        );
     }
     Ok(())
 }
@@ -911,7 +955,7 @@ fn names_no_aborted_merge_without_todos_to_read() -> Result<()> {
         rewritten.repo.operation().current(),
         Some(Operation::Rebase)
     );
-    assert_eq!(rewritten.repo.aborted_merge()?, None);
+    assert_eq!(rewritten.repo.rebase().aborted_merge()?, None);
     Ok(())
 }
 
@@ -930,7 +974,8 @@ fn tells_a_squash_that_conflicts_in_a_rebase_from_a_squash_merge() -> Result<()>
     let base = format!("{older}^");
     let mut start = rewritten
         .repo
-        .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&base), &edit)?;
     start.env.push(("GIT_EDITOR".to_owned(), "true".to_owned()));
     assert_eq!(
         rewritten.repo.operation().run_to_conflicts(start)?,
@@ -961,7 +1006,8 @@ fn takes_a_patchs_steps_once_a_pick_that_couldnt_be_committed_can_be() -> Result
     let base = format!("{dropped}^");
     let start = rewritten
         .repo
-        .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&base), &edit)?;
     assert_eq!(
         rewritten.repo.operation().run_to_conflicts(start)?,
         Ran::Conflicts
@@ -999,7 +1045,8 @@ fn skips_commits_a_patchs_move_stops_at() -> Result<()> {
     let base = format!("{dropped}^");
     let start = rewritten
         .repo
-        .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&base), &edit)?;
     assert_eq!(
         rewritten.repo.operation().run_to_conflicts(start)?,
         Ran::Conflicts
@@ -1029,7 +1076,8 @@ fn move_into_conflicting(resolve: impl Fn(&Rewritten) -> Result<()>) -> Result<R
     let base = format!("{dropped}^");
     run(rewritten
         .repo
-        .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?)?;
+        .rebase()
+        .command(POORGIT.as_ref(), Some(&base), &edit)?)?;
     rewritten.stage("amended")?;
     rewritten.git(&["commit", "-q", "--amend", "--no-edit"])?;
     let patch = "diff --git a/moved b/moved\nnew file mode 100644\n--- /dev/null\n\
@@ -1532,10 +1580,10 @@ fn onto_main() -> RebaseOnto {
 
 /// Rebases as the app does, unless that would lose something.
 fn rebase_onto(repo: &Repo, rebase: &RebaseOnto) -> Result<Ran> {
-    let losses = repo.rebase_onto_losses(rebase)?;
+    let losses = repo.rebase().onto_losses(rebase)?;
     anyhow::ensure!(losses.is_empty(), "{losses:?}");
     repo.operation()
-        .run_to_conflicts(repo.rebase_onto_command(POORGIT.as_ref(), rebase)?)
+        .run_to_conflicts(repo.rebase().onto_command(POORGIT.as_ref(), rebase)?)
 }
 
 #[test]
@@ -1634,7 +1682,7 @@ fn stops_an_interactive_rebase_onto_a_branch_before_its_first_todo() -> Result<(
     };
     assert_eq!(rebase_onto(&repo, &rebase)?, Ran::Done);
     assert_eq!(subjects(dir.path())?, "new\nbase\n");
-    let todos = repo.rebasing_commits()?;
+    let todos = repo.rebase().commits()?;
     let subjects_of = |commits: &[poorgit_git::Commit]| -> Vec<String> {
         commits
             .iter()
@@ -1642,8 +1690,9 @@ fn stops_an_interactive_rebase_onto_a_branch_before_its_first_todo() -> Result<(
             .collect()
     };
     assert_eq!(subjects_of(&todos), ["three", "two", "one"]);
-    repo.change_rebase_todos(&[TodoChange::new(&todos[1].hash, TodoCommand::Drop)])?;
-    assert_eq!(repo.continue_rebase()?, Ran::Done);
+    repo.rebase()
+        .change_todos(&[TodoChange::new(&todos[1].hash, TodoCommand::Drop)])?;
+    assert_eq!(repo.rebase().go_on()?, Ran::Done);
     assert_eq!(subjects(dir.path())?, "three\none\nnew\nbase\n");
     Ok(())
 }
@@ -1733,11 +1782,14 @@ fn finds_what_a_rebase_onto_a_branch_would_lose() -> Result<()> {
     ];
     check_each(cases, |(script, losses)| {
         let (_dir, repo) = beside_main(script)?;
-        assert_eq!(repo.rebase_onto_losses(&onto_main())?, losses, "{script}");
+        assert_eq!(repo.rebase().onto_losses(&onto_main())?, losses, "{script}");
         Ok(())
     })?;
     let (_dir, repo) = beside_main("echo mine > new")?;
-    assert!(repo.rebase_onto_losses(&onto_main()).is_err(), "untracked");
+    assert!(
+        repo.rebase().onto_losses(&onto_main()).is_err(),
+        "untracked"
+    );
     Ok(())
 }
 

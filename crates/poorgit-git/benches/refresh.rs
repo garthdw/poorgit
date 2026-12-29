@@ -104,8 +104,8 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.history().reflog("HEAD")?;
     repo.tags().list()?;
     repo.operation().current();
-    repo.rebased_branch();
-    repo.rebasing_commits()?;
+    repo.rebase().branch();
+    repo.rebase().commits()?;
     repo.worktrees().list()?;
     repo.submodules().list()?;
     Ok(())

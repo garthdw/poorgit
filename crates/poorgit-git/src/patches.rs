@@ -300,7 +300,7 @@ impl Repo {
                     // resolved, unless in the commit to change; a patch applied with conflicts,
                     // with the steps after it.
                     if let Some(PatchStep::ChangeCommit { hash, onto }) = later.first_mut()
-                        && self.rebase_reached(hash)
+                        && self.rebase().reached(hash)
                     {
                         *onto = Some(self.head_hash()?);
                         steps.remove(0);
@@ -359,15 +359,16 @@ impl Repo {
             } => {
                 let editor = editor()?;
                 let command = if *keep_emptied {
-                    self.rebase_keeping_emptied_command(editor, base.as_deref(), edit)?
+                    self.rebase()
+                        .keeping_emptied_command(editor, base.as_deref(), edit)?
                 } else {
-                    self.rebase_command(editor, base.as_deref(), edit)?
+                    self.rebase().command(editor, base.as_deref(), edit)?
                 };
                 return self.operation().run_to_conflicts(command);
             }
             PatchStep::PickCopyWithPatch { hash, patch } => {
                 let copy = self.copy_commit_with_patch_in_parent(hash, patch)?;
-                self.replace_rebase_todo_commit(hash, &copy)?;
+                self.rebase().replace_todo_commit(hash, &copy)?;
             }
             PatchStep::Apply { patch, reverse } => {
                 let patch = match patch {
@@ -405,10 +406,10 @@ impl Repo {
                     _ => OperationStep::Continue,
                 };
                 if let Some(PatchStep::ChangeCommit { hash, .. }) = later.first() {
-                    return self.go_on_to_edit(go_on, hash);
+                    return self.rebase().go_on_to_edit(go_on, hash);
                 }
                 return match go_on {
-                    OperationStep::Continue => self.continue_rebase(),
+                    OperationStep::Continue => self.rebase().go_on(),
                     _ => self
                         .operation()
                         .run_to_conflicts(self.operation().command(Operation::Rebase, go_on)),
@@ -416,7 +417,7 @@ impl Repo {
             }
             PatchStep::TakeBack { hash, paths } => self.commit_files().take_back(hash, paths)?,
             PatchStep::ChangeCommit { hash, onto } => {
-                if !self.rebase_reached(hash) {
+                if !self.rebase().reached(hash) {
                     bail!("the rebase isn't at the commit the patch is being moved into");
                 }
                 if *onto == Some(self.head_hash()?) {

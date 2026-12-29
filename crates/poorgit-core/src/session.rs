@@ -940,7 +940,7 @@ impl Shared {
         let repo = lock(&self.head_repo);
         match repo.head() {
             Ok(Head::Branch(name)) => Branches::only([&name]),
-            Ok(Head::Detached(_)) => Branches::only(&repo.rebased_branch()),
+            Ok(Head::Detached(_)) => Branches::only(&repo.rebase().branch()),
             Err(_) => Branches::Any,
         }
     }

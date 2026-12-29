@@ -211,7 +211,7 @@ fn read_log(
     // Todos aren't filtered, so as in lazygit, a filter by path leaves them out.
     if !matches!(filter, Some(LogFilter::Path(_))) {
         commits.extend(repo.operation().sequencer_commits()?);
-        commits.extend(repo.rebasing_commits()?);
+        commits.extend(repo.rebase().commits()?);
     }
     commits.extend(repo.history().log(
         refs,
@@ -299,13 +299,13 @@ pub fn read_snapshot(
             branches: repo.branches().list(&refs)?,
             remotes: repo.remotes().list(&refs)?,
             pushes_to_current: repo.sync().pushes_to_current(),
-            updates_refs: repo.updates_refs(),
+            updates_refs: repo.rebase().updates_refs(),
             stash: repo.history().reflog("refs/stash")?,
             reflog: repo.history().reflog("HEAD")?,
             tags: repo.tags().list()?,
             stop,
-            rebased_branch: repo.rebased_branch(),
-            aborted_merge: repo.aborted_merge()?,
+            rebased_branch: repo.rebase().branch(),
+            aborted_merge: repo.rebase().aborted_merge()?,
             bisect,
             worktrees: repo.worktrees().list()?,
             submodules: repo.submodules().list()?,

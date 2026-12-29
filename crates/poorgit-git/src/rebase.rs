@@ -179,17 +179,30 @@ impl RebaseOnto {
     }
 }
 
+/// Starting rebases, and the todos of the one under way.
+#[derive(Clone, Copy)]
+pub struct RepoRebase<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Rebasing the checked-out branch.
+    pub fn rebase(&self) -> RepoRebase<'_> {
+        RepoRebase { repo: self }
+    }
+}
+
+impl RepoRebase<'_> {
     /// `git rebase --interactive` onto `base`, or from the root, as lazygit's
     /// `PrepareInteractiveRebaseCommand`, with `editor`, poorgit's executable, as the sequence
     /// editor making `edit`.
-    pub fn rebase_command(
+    pub fn command(
         &self,
         editor: &Path,
         base: Option<&str>,
         edit: &TodoEdit,
     ) -> Result<GitCommand> {
-        let mut command = self.writing([
+        let mut command = self.repo.writing([
             "rebase",
             "--interactive",
             "--autostash",
@@ -200,18 +213,18 @@ impl Repo {
         ]);
         command.env.extend(english_without_editor());
         command.env.extend(sequence_editor(editor, edit)?);
-        command.on_lock_error = self.resume_rebase();
+        command.on_lock_error = self.resume();
         Ok(command)
     }
 
     /// The command that does `rebase`, as `rebase_command`.
-    pub fn rebase_onto_command(&self, editor: &Path, rebase: &RebaseOnto) -> Result<GitCommand> {
+    pub fn onto_command(&self, editor: &Path, rebase: &RebaseOnto) -> Result<GitCommand> {
         let edit = if rebase.interactive {
             TodoEdit::Break(Vec::new())
         } else {
             TodoEdit::Change(Vec::new())
         };
-        let mut command = self.rebase_command(editor, Some(rebase.base()), &edit)?;
+        let mut command = self.command(editor, Some(rebase.base()), &edit)?;
         // Before the base, which comes last.
         let at = command.args.len().saturating_sub(1);
         let onto = ["--onto", &rebase.branch].map(Into::into);
@@ -221,55 +234,55 @@ impl Repo {
 
     /// What `rebase` would lose for good. Fails where it would end what is under way, or drop the
     /// branch's commits rather than rebase them.
-    pub fn rebase_onto_losses(&self, rebase: &RebaseOnto) -> Result<Vec<DiscardLoss>> {
+    pub fn onto_losses(&self, rebase: &RebaseOnto) -> Result<Vec<DiscardLoss>> {
         // `--autostash` has git rebase over a merge or the like, and forget it.
-        self.operation().check_nothing_under_way()?;
+        self.repo.operation().check_nothing_under_way()?;
         if let Some(marked) = &rebase.marked_base {
-            if self.history().is_in_head(marked)? != Some(true) {
+            if self.repo.history().is_in_head(marked)? != Some(true) {
                 bail!(
                     "{} is marked as the base commit, and isn't in the checked-out branch",
                     crate::short_hash(marked)
                 );
             }
-            if *marked == self.head_hash()? {
+            if *marked == self.repo.head_hash()? {
                 bail!("there are no commits above the marked base commit to rebase");
             }
         }
-        let mut written = self.losses().deleted_between(&rebase.branch, "HEAD")?;
-        written.extend(self.losses().deleted_since(Some(rebase.base()))?);
-        self.losses().stashing(written)
+        let mut written = self.repo.losses().deleted_between(&rebase.branch, "HEAD")?;
+        written.extend(self.repo.losses().deleted_since(Some(rebase.base()))?);
+        self.repo.losses().stashing(written)
     }
 
     /// What resumes a rebase a lock stopped partway through.
-    pub(crate) fn resume_rebase(&self) -> LockRecovery {
+    pub(crate) fn resume(&self) -> LockRecovery {
         LockRecovery::ResumeRebase {
-            git_dir: self.gix.git_dir().to_owned(),
+            git_dir: self.repo.gix.git_dir().to_owned(),
             comment_char: self.comment_char(),
         }
     }
 
     /// `git rebase --interactive` as `rebase_command`, but with git's editor open on the
     /// messages it asks for, as rewording in the editor does.
-    pub fn rebase_in_editor_command(
+    pub fn in_editor_command(
         &self,
         editor: &Path,
         base: Option<&str>,
         edit: &TodoEdit,
     ) -> Result<GitCommand> {
-        let mut command = self.rebase_command(editor, base, edit)?;
+        let mut command = self.command(editor, base, edit)?;
         command.env.retain(|(name, _)| name != "GIT_EDITOR");
         Ok(command)
     }
 
     /// `git rebase --interactive` as `rebase_command`, keeping the commits that become empty,
     /// as one does that a patch moved below it already has.
-    pub fn rebase_keeping_emptied_command(
+    pub fn keeping_emptied_command(
         &self,
         editor: &Path,
         base: Option<&str>,
         edit: &TodoEdit,
     ) -> Result<GitCommand> {
-        let mut command = self.rebase_command(editor, base, edit)?;
+        let mut command = self.command(editor, base, edit)?;
         // Before the base, which comes last.
         let at = command.args.len().saturating_sub(1);
         command.args.insert(at, "--empty=keep".into());
@@ -278,8 +291,8 @@ impl Repo {
 
     /// `git rebase --edit-todo`, writing `todos` in place of the stopped rebase's, for git to
     /// tidy up after, such as the update-refs it was to make.
-    fn rewrite_rebase_todos_command(&self, editor: &Path, todos: &[Todo]) -> Result<GitCommand> {
-        let mut command = self.writing(["rebase", "--edit-todo"]);
+    fn rewrite_todos_command(&self, editor: &Path, todos: &[Todo]) -> Result<GitCommand> {
+        let mut command = self.repo.writing(["rebase", "--edit-todo"]);
         let content = write_todos(todos, self.comment_char());
         command.env.extend(english_without_editor());
         command
@@ -296,7 +309,7 @@ impl Repo {
         references: &[String],
         changes: &[TodoChange],
     ) -> Result<GitCommand> {
-        let mut todos = self.rebase_todos()?;
+        let mut todos = self.todos()?;
         for reference in references {
             let index = todos
                 .iter()
@@ -305,14 +318,14 @@ impl Repo {
             todos.remove(index);
         }
         let todos = edit_todos(todos, &TodoEdit::Change(changes.to_vec()))?;
-        self.rewrite_rebase_todos_command(editor, &todos)
+        self.rewrite_todos_command(editor, &todos)
     }
 
     /// `git rebase --autosquash` onto `base`, or from the root, melding the
     /// `fixup!`, `squash!` and `amend!` commits above it into theirs, as lazygit's
     /// `SquashAllAboveFixupCommits`.
     pub fn autosquash_command(&self, base: Option<&str>) -> GitCommand {
-        let mut command = self.writing([
+        let mut command = self.repo.writing([
             "rebase",
             "--interactive",
             "--rebase-merges",
@@ -325,14 +338,15 @@ impl Repo {
         command
             .env
             .push(("GIT_SEQUENCE_EDITOR".to_owned(), "true".to_owned()));
-        command.on_lock_error = self.resume_rebase();
+        command.on_lock_error = self.resume();
         command
     }
 
     /// Whether a rebase moves the branches pointing at the commits it rebases, as
     /// `rebase.updateRefs` has it.
     pub fn updates_refs(&self) -> bool {
-        self.gix
+        self.repo
+            .gix
             .config_snapshot()
             .boolean("rebase.updateRefs")
             .unwrap_or(false)
@@ -340,12 +354,13 @@ impl Repo {
 
     /// Continues the rebase under way, first committing a pick it stopped before committing,
     /// which `--continue` won't.
-    pub fn continue_rebase(&self) -> Result<Ran> {
+    pub fn go_on(&self) -> Result<Ran> {
         if self.commit_stopped_pick()? == Ran::Conflicts {
             return Ok(Ran::Conflicts);
         }
-        self.operation().run_to_conflicts(
-            self.operation()
+        self.repo.operation().run_to_conflicts(
+            self.repo
+                .operation()
                 .command(Operation::Rebase, OperationStep::Continue),
         )
     }
@@ -357,29 +372,30 @@ impl Repo {
             if self.commit_stopped_pick()? == Ran::Conflicts {
                 return Ok(Ran::Conflicts);
             }
-            if self.rebase_reached(hash) {
+            if self.reached(hash) {
                 return Ok(Ran::Done);
             }
         }
         let stops =
             |todo: &Todo| todo.command == TodoCommand::Edit && same_commit(&todo.commit, hash);
-        if !self.rebase_todos()?.iter().any(stops) {
+        if !self.todos()?.iter().any(stops) {
             bail!("the rebase won't stop to edit {}", crate::short_hash(hash));
         }
         let ran = self
+            .repo
             .operation()
-            .run_to_conflicts(self.operation().command(Operation::Rebase, step))?;
-        if ran == Ran::Done && !self.rebase_reached(hash) {
+            .run_to_conflicts(self.repo.operation().command(Operation::Rebase, step))?;
+        if ran == Ran::Done && !self.reached(hash) {
             bail!("the rebase stopped before {}", crate::short_hash(hash));
         }
         Ok(ran)
     }
 
     fn commit_stopped_pick(&self) -> Result<Ran> {
-        let Some(commit) = self.commit_pick_rebase_stopped_at_command() else {
+        let Some(commit) = self.commit_stopped_pick_command() else {
             return Ok(Ran::Done);
         };
-        let ran = self.operation().run_to_conflicts(commit)?;
+        let ran = self.repo.operation().run_to_conflicts(commit)?;
         if ran == Ran::Done {
             // Picked again, it would be empty, which the rebase may keep.
             self.drop_rescheduled_todo()?;
@@ -391,7 +407,7 @@ impl Repo {
         let Some(done) = self.done_todos()? else {
             return Ok(());
         };
-        self.edit_rebase_todos(|mut todos| {
+        self.edit_todos(|mut todos| {
             if was_rescheduled(&done, &todos) {
                 todos.remove(0);
             }
@@ -401,23 +417,25 @@ impl Repo {
 
     /// Rewords the commit a rebase stops at by `stop`, as lazygit's `RewordCommit`: stopped at,
     /// it is `HEAD` to amend. `editor` is poorgit's executable.
-    pub fn reword_commit(
+    pub fn reword(
         &self,
         editor: &Path,
         stop: &RebaseStop,
         summary: &str,
         description: &str,
     ) -> Result<Ran> {
-        let start = self.rebase_command(editor, stop.base.as_deref(), &stop.edit)?;
-        let ran = self.operation().run_to_conflicts(start)?;
+        let start = self.command(editor, stop.base.as_deref(), &stop.edit)?;
+        let ran = self.repo.operation().run_to_conflicts(start)?;
         if ran == Ran::Conflicts {
             return Ok(ran);
         }
-        self.commits()
+        self.repo
+            .commits()
             .reword_head_command(summary, description)
             .run()?;
-        self.operation().run_to_conflicts(
-            self.operation()
+        self.repo.operation().run_to_conflicts(
+            self.repo
+                .operation()
                 .command(Operation::Rebase, OperationStep::Continue),
         )
     }
@@ -425,24 +443,25 @@ impl Repo {
     /// Amends commit `hash` with the index by a rebase onto `base`, or from the root, as
     /// lazygit's `AmendTo`: a fixup commit is moved down to its commit and melded in. `editor` is
     /// poorgit's executable.
-    pub fn amend_into_commit(&self, editor: &Path, base: Option<&str>, hash: &str) -> Result<Ran> {
-        self.commits().fixup_command(hash).run()?;
+    pub fn amend_into(&self, editor: &Path, base: Option<&str>, hash: &str) -> Result<Ran> {
+        self.repo.commits().fixup_command(hash).run()?;
         let edit = TodoEdit::MoveFixupDown {
             original: hash.to_owned(),
-            fixup: self.head_hash()?,
+            fixup: self.repo.head_hash()?,
             change_to_fixup: true,
         };
-        self.operation()
-            .run_to_conflicts(self.rebase_command(editor, base, &edit)?)
+        self.repo
+            .operation()
+            .run_to_conflicts(self.command(editor, base, &edit)?)
     }
 
     /// What tells the rebase under way from others: where it started, what it is onto, and when it
     /// started, where the filesystem says, as the same rebase can be started again.
-    pub(crate) fn rebase_id(&self) -> Option<String> {
+    pub(crate) fn id(&self) -> Option<String> {
         ["rebase-merge", "rebase-apply"]
             .into_iter()
             .find_map(|dir| {
-                let dir = self.gix.git_dir().join(dir);
+                let dir = self.repo.gix.git_dir().join(dir);
                 let from = std::fs::read_to_string(dir.join("orig-head")).ok()?;
                 let onto = std::fs::read_to_string(dir.join("onto")).ok()?;
                 let started = dir.metadata().and_then(|metadata| metadata.created()).ok();
@@ -451,11 +470,11 @@ impl Repo {
     }
 
     /// The commit that the rebase under way started from.
-    pub(crate) fn rebase_orig_head(&self) -> Option<String> {
+    pub(crate) fn orig_head(&self) -> Option<String> {
         ["rebase-merge", "rebase-apply"]
             .into_iter()
             .find_map(|dir| {
-                let path = self.gix.git_dir().join(dir).join("orig-head");
+                let path = self.repo.gix.git_dir().join(dir).join("orig-head");
                 Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
             })
     }
@@ -464,25 +483,26 @@ impl Repo {
     /// lazygit's `rebaseStoppedBeforeCommittingPick`. `git rebase --continue` won't commit it,
     /// with no `message` file such as git writes where a pick conflicts. git 2.56 writes one
     /// here too, and does commit it.
-    pub fn rebase_stopped_before_committing_pick(&self) -> bool {
-        !self.rebase_merge_dir().join("message").exists()
+    pub fn stopped_before_committing_pick(&self) -> bool {
+        !self.merge_dir().join("message").exists()
             && self
+                .repo
                 .operation()
                 .stopped_at("CHERRY_PICK_HEAD")
-                .is_some_and(|head| self.operation().belongs_to_rebase(&head))
+                .is_some_and(|head| self.repo.operation().belongs_to_rebase(&head))
     }
 
     /// The todos of the interactive rebase under way, the last first as the commits panel lists
     /// them, each with its commit; below them the commit the rebase stopped at for conflicts,
     /// as lazygit's `getRebasingCommits` has them.
-    pub fn rebasing_commits(&self) -> Result<Vec<Commit>> {
-        let Some(todos) = read_todos(&self.rebase_todo_path(), self.comment_char())? else {
+    pub fn commits(&self) -> Result<Vec<Commit>> {
+        let Some(todos) = read_todos(&self.todo_path(), self.comment_char())? else {
             return Ok(Vec::new());
         };
         let mut commits = Vec::new();
         // A merge that conflicts in a rebase is under way too, and is the todo it stopped at.
         if matches!(
-            self.operation().current(),
+            self.repo.operation().current(),
             Some(Operation::Rebase | Operation::Merge | Operation::SquashMerge)
         ) && let Some(conflicted) = self.conflicted_todo(&todos)?
             && let Some(commit) = self.todo_commit(&conflicted, CommitStatus::Conflicted)?
@@ -501,10 +521,10 @@ impl Repo {
     /// The subject of the merge the rebase under way stopped for, where it was aborted rather
     /// than finished: the rebase then goes on without the commits it merged.
     pub fn aborted_merge(&self) -> Result<Option<String>> {
-        if self.operation().current() != Some(Operation::Rebase) {
+        if self.repo.operation().current() != Some(Operation::Rebase) {
             return Ok(None);
         }
-        let Some(todos) = read_todos(&self.rebase_todo_path(), self.comment_char())? else {
+        let Some(todos) = read_todos(&self.todo_path(), self.comment_char())? else {
             return Ok(None);
         };
         let Some(merge) = self
@@ -521,10 +541,11 @@ impl Repo {
         {
             // git labels the commits it rebases, and names the others by their hash.
             let mut merged = self
+                .repo
                 .history()
                 .is_in_head(&format!("refs/rewritten/{label}"))?;
             if merged.is_none() {
-                merged = self.history().is_in_head(label)?;
+                merged = self.repo.history().is_in_head(label)?;
             }
             if merged == Some(false) {
                 let commit = self.todo_commit(&merge, CommitStatus::Rebasing)?;
@@ -539,15 +560,15 @@ impl Repo {
     }
 
     /// Changes the todos of the interactive rebase under way, as lazygit's `EditRebaseTodo`.
-    pub fn change_rebase_todos(&self, changes: &[TodoChange]) -> Result<()> {
+    pub fn change_todos(&self, changes: &[TodoChange]) -> Result<()> {
         let edit = TodoEdit::Change(changes.to_vec());
-        self.edit_rebase_todos(|todos| edit_todos(todos, &edit))
+        self.edit_todos(|todos| edit_todos(todos, &edit))
     }
 
     /// Moves `targets` past `by` of the todos the commits panel shows, down the panel (earlier
     /// in the list) for a positive `by` and up it for a negative one, as lazygit's `MoveTodos`.
-    pub fn move_rebase_todos(&self, targets: &[TodoTarget], by: isize) -> Result<()> {
-        self.edit_rebase_todos(|mut todos| {
+    pub fn move_todos(&self, targets: &[TodoTarget], by: isize) -> Result<()> {
+        self.edit_todos(|mut todos| {
             for _ in 0..by.unsigned_abs() {
                 todos = move_todos(todos, targets, by < 0)?;
             }
@@ -557,8 +578,8 @@ impl Repo {
 
     /// Makes the stopped rebase's todo of commit `hash` act on `replacement` instead, as
     /// lazygit's `ChangeTodoCommit`.
-    pub fn replace_rebase_todo_commit(&self, hash: &str, replacement: &str) -> Result<()> {
-        self.edit_rebase_todos(|mut todos| {
+    pub fn replace_todo_commit(&self, hash: &str, replacement: &str) -> Result<()> {
+        self.edit_todos(|mut todos| {
             let todo = todos
                 .iter_mut()
                 .find(|todo| same_commit(&todo.commit, hash))
@@ -568,13 +589,13 @@ impl Repo {
         })
     }
 
-    fn edit_rebase_todos(&self, change: impl FnOnce(Vec<Todo>) -> Result<Vec<Todo>>) -> Result<()> {
-        edit_todos_at(&self.rebase_todo_path(), self.comment_char(), change)
+    fn edit_todos(&self, change: impl FnOnce(Vec<Todo>) -> Result<Vec<Todo>>) -> Result<()> {
+        edit_todos_at(&self.todo_path(), self.comment_char(), change)
     }
 
     /// Whether commit `hash` is the last the rebase under way got to, not to be done again.
-    pub(crate) fn rebase_reached(&self, hash: &str) -> bool {
-        let todos = read_todos(&self.rebase_todo_path(), self.comment_char());
+    pub(crate) fn reached(&self, hash: &str) -> bool {
+        let todos = read_todos(&self.todo_path(), self.comment_char());
         let (Ok(Some(done)), Ok(Some(todos))) = (self.done_todos(), todos) else {
             return false;
         };
@@ -583,8 +604,8 @@ impl Repo {
             && !was_rescheduled(&done, &todos)
     }
 
-    fn rebase_todos(&self) -> Result<Vec<Todo>> {
-        let path = self.rebase_todo_path();
+    fn todos(&self) -> Result<Vec<Todo>> {
+        let path = self.todo_path();
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("couldn't read {}", path.display()))?;
         parse_todos(&content, self.comment_char())
@@ -592,27 +613,27 @@ impl Repo {
 
     /// The todos that the rebase under way is done with, if it has got to any.
     pub(crate) fn done_todos(&self) -> Result<Option<Vec<Todo>>> {
-        read_todos(&self.rebase_merge_dir().join("done"), self.comment_char())
+        read_todos(&self.merge_dir().join("done"), self.comment_char())
     }
 
-    pub(crate) fn rebase_todo_path(&self) -> PathBuf {
-        self.rebase_merge_dir().join("git-rebase-todo")
+    pub(crate) fn todo_path(&self) -> PathBuf {
+        self.merge_dir().join("git-rebase-todo")
     }
 
     /// The branch the rebase under way rebases, as lazygit's `NameOfBranchBeingRebased`:
     /// `None` for one started on a detached `HEAD`.
-    pub fn rebased_branch(&self) -> Option<String> {
-        rebased_branch_in(self.gix.git_dir())
+    pub fn branch(&self) -> Option<String> {
+        rebased_branch_in(self.repo.gix.git_dir())
     }
 
-    pub(crate) fn rebase_merge_dir(&self) -> PathBuf {
-        self.gix.git_dir().join("rebase-merge")
+    pub(crate) fn merge_dir(&self) -> PathBuf {
+        self.repo.gix.git_dir().join("rebase-merge")
     }
 
     /// The commit git stopped at as it failed to apply it, as lazygit's
     /// `getConflictedCommitImpl` finds it in the todos done.
     fn conflicted_todo(&self, todos: &[Todo]) -> Result<Option<Todo>> {
-        let dir = self.rebase_merge_dir();
+        let dir = self.merge_dir();
         let done = self.done_todos()?.unwrap_or_default();
         let Some(last) = done.last() else {
             return Ok(None);
@@ -686,6 +707,7 @@ impl Repo {
             Ok(id) => id,
             Err(_) => {
                 let output = self
+                    .repo
                     .reading([
                         "rev-parse",
                         "--verify",
@@ -697,14 +719,15 @@ impl Repo {
                 gix::ObjectId::from_hex(output.stdout.trim()).ok()?
             }
         };
-        self.gix.find_commit(id).ok()
+        self.repo.gix.find_commit(id).ok()
     }
 
     /// `core.commentChar`, which git starts the todo list's comments with: `#` unless set to a
     /// single other character.
     pub(crate) fn comment_char(&self) -> char {
         comment_char_from(
-            self.gix
+            self.repo
+                .gix
                 .config_snapshot()
                 .string("core.commentChar")
                 .map(|value| value.to_str_lossy().into_owned()),
@@ -714,9 +737,10 @@ impl Repo {
     /// What commits the pick the rebase under way stopped before committing, as lazygit's
     /// `commitPickThatRebaseStoppedAt`: `git cherry-pick --continue`, with the pick's author and
     /// message, as the rebase would have, before `git rebase --continue`, which won't.
-    pub fn commit_pick_rebase_stopped_at_command(&self) -> Option<GitCommand> {
-        self.rebase_stopped_before_committing_pick().then(|| {
-            self.operation()
+    pub fn commit_stopped_pick_command(&self) -> Option<GitCommand> {
+        self.stopped_before_committing_pick().then(|| {
+            self.repo
+                .operation()
                 .command(Operation::CherryPick, OperationStep::Continue)
         })
     }

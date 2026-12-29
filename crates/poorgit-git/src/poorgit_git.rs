@@ -70,7 +70,8 @@ pub use merge::{FastForwardPreference, MergeVariant};
 pub use operation::{Operation, OperationStep, Ran, RepoOperation, Stop, stopped_for_conflicts};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{
-    EDIT_TODO_ARG, RebaseOnto, TodoChange, TodoCommand, TodoEdit, TodoTarget, edit_todo_file,
+    EDIT_TODO_ARG, RebaseOnto, RepoRebase, TodoChange, TodoCommand, TodoEdit, TodoTarget,
+    edit_todo_file,
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use refs::{Refs, short_ref_name};

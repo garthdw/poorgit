@@ -238,7 +238,7 @@ impl<'repo> Commits<'repo> {
     /// The branches of the stack below the checked-out one at each commit read, which a rebase
     /// moves: none unless `rebase.updateRefs` is set.
     fn stack(&mut self) -> Result<Vec<Vec<String>>> {
-        if !self.repo.updates_refs() {
+        if !self.repo.rebase().updates_refs() {
             return Ok(Vec::new());
         }
         let refs = read_once(&mut self.refs, || self.repo.refs())?;
@@ -294,7 +294,7 @@ impl<'repo> Commits<'repo> {
             return Ok(None);
         }
         let index = self.position(hash)?;
-        if !self.repo.updates_refs() || self.read[index].status == CommitStatus::Merged {
+        if !self.repo.rebase().updates_refs() || self.read[index].status == CommitStatus::Merged {
             return Ok(None);
         }
         let refs = read_once(&mut self.refs, || self.repo.refs())?;

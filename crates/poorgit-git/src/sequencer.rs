@@ -51,7 +51,10 @@ impl RepoOperation<'_> {
     /// The todos of the cherry-pick or revert of several commits under way; none if there is
     /// none, or they can't be read.
     fn sequencer_todos(&self) -> Vec<Todo> {
-        let todos = read_todos(&self.sequencer_todo_path(), self.repo.comment_char());
+        let todos = read_todos(
+            &self.sequencer_todo_path(),
+            self.repo.rebase().comment_char(),
+        );
         todos.ok().flatten().unwrap_or_default()
     }
 
@@ -132,7 +135,7 @@ impl RepoOperation<'_> {
         }
         let mut commits = Vec::new();
         for (todo, status) in todos.iter().rev() {
-            commits.extend(self.repo.todo_commit(todo, *status)?);
+            commits.extend(self.repo.rebase().todo_commit(todo, *status)?);
         }
         Ok(commits)
     }
@@ -167,7 +170,7 @@ impl RepoOperation<'_> {
         if self.sequencer_todo_state()? != TodoState::NotStarted {
             return Ok(None);
         }
-        let comment_char = self.repo.comment_char();
+        let comment_char = self.repo.rebase().comment_char();
         let Some(current) = before.lines().find(|line| {
             let line = line.trim();
             !line.is_empty() && !line.starts_with(comment_char)
@@ -344,7 +347,7 @@ mod tests {
     fn tells_a_rebase_stopped_before_committing_a_pick_from_a_cherry_pick() -> Result<()> {
         let (_dir, repo) = rebase_stopped_before_committing()?;
         assert_eq!(repo.operation().current(), Some(Operation::Rebase));
-        assert!(repo.rebase_stopped_before_committing_pick());
+        assert!(repo.rebase().stopped_before_committing_pick());
         Ok(())
     }
 
@@ -366,7 +369,8 @@ mod tests {
             "git rebase --continue won't commit it"
         );
         isolated(
-            repo.commit_pick_rebase_stopped_at_command()
+            repo.rebase()
+                .commit_stopped_pick_command()
                 .context("a pick to commit")?,
         )?;
         isolated(continue_rebase())?;

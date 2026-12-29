@@ -134,7 +134,7 @@ impl RepoOperation<'_> {
             content.as_bstr().to_string()
         };
         let picking = |head| format!("{:?} {}", self.stopped_at(head), read("sequencer/todo"));
-        let rebase = self.repo.rebase_id();
+        let rebase = self.repo.rebase().id();
         let of_operation = match operation {
             // A merge that a rebase makes again is a step of it.
             Operation::Merge if rebase.is_none() => read("MERGE_HEAD"),
@@ -178,14 +178,20 @@ impl RepoOperation<'_> {
     /// conflicted, which `stopped-sha` names, and where git couldn't commit it, as a lock error
     /// stops it, without writing `stopped-sha`, which the last todo done names.
     pub(crate) fn belongs_to_rebase(&self, head: &str) -> bool {
-        let rebase = self.repo.rebase_merge_dir();
+        let rebase = self.repo.rebase().merge_dir();
         let names = |hash: &str| !hash.is_empty() && head.starts_with(hash);
         if std::fs::read_to_string(rebase.join("stopped-sha"))
             .is_ok_and(|stopped| names(stopped.trim()))
         {
             return true;
         }
-        let done = self.repo.done_todos().ok().flatten().unwrap_or_default();
+        let done = self
+            .repo
+            .rebase()
+            .done_todos()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         done.last().is_some_and(|todo| names(&todo.commit))
     }
 
@@ -193,7 +199,7 @@ impl RepoOperation<'_> {
     /// copies it from `message-squash` for, rather than of a squash merge.
     fn squash_belongs_to_rebase(&self) -> bool {
         let read = |path: PathBuf| std::fs::read(path).ok();
-        read(self.repo.rebase_merge_dir().join("message-squash")).is_some_and(|message| {
+        read(self.repo.rebase().merge_dir().join("message-squash")).is_some_and(|message| {
             read(self.repo.gix.git_dir().join("SQUASH_MSG")) == Some(message)
         })
     }
@@ -220,7 +226,7 @@ impl RepoOperation<'_> {
         };
         command.on_lock_error = match (operation, step) {
             (_, "--abort") | (Operation::Merge | Operation::SquashMerge, _) => LockRecovery::Retry,
-            (Operation::Rebase, _) => self.repo.resume_rebase(),
+            (Operation::Rebase, _) => self.repo.rebase().resume(),
             (Operation::CherryPick | Operation::Revert, _) => progress("sequencer/todo"),
             (Operation::ApplyPatches, _) => progress("rebase-apply/next"),
         };
@@ -263,7 +269,7 @@ impl RepoOperation<'_> {
         let mut losses = match (operation, step) {
             (_, OperationStep::Continue) => Vec::new(),
             (Operation::Rebase, OperationStep::Skip) => self.repo.reset().hard_losses("HEAD")?,
-            (Operation::Rebase, OperationStep::Abort) => match self.repo.rebase_orig_head() {
+            (Operation::Rebase, OperationStep::Abort) => match self.repo.rebase().orig_head() {
                 Some(from) => self.repo.reset().hard_losses(&from)?,
                 None => Vec::new(),
             },
@@ -280,10 +286,11 @@ impl RepoOperation<'_> {
         };
         let left = match (operation, step) {
             (_, OperationStep::Abort) => Vec::new(),
-            (Operation::Rebase, _) => {
-                read_todos(&self.repo.rebase_todo_path(), self.repo.comment_char())?
-                    .unwrap_or_default()
-            }
+            (Operation::Rebase, _) => read_todos(
+                &self.repo.rebase().todo_path(),
+                self.repo.rebase().comment_char(),
+            )?
+            .unwrap_or_default(),
             (Operation::CherryPick | Operation::Revert, _) => self.sequencer_todos_left(step)?,
             _ => Vec::new(),
         };
