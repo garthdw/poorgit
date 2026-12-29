@@ -8,8 +8,9 @@ use gix::bstr::ByteSlice as _;
 use poorgit_platform::shell::quote_for_sh;
 use serde::{Deserialize, Serialize};
 
+use crate::command::ENGLISH;
 use crate::history::{Commit, CommitStatus, TodoAction};
-use crate::{DiscardLoss, ENGLISH, GitCommand, LockRecovery, RebaseStop, Repo};
+use crate::{DiscardLoss, GitCommand, LockRecovery, RebaseStop, Repo};
 
 /// The argument that runs poorgit as git's sequence editor, followed by the todo file's path.
 pub const EDIT_TODO_ARG: &str = "--edit-rebase-todo";
@@ -423,7 +424,7 @@ impl Repo {
     /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
     pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
         let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
-        args.extend(crate::editing(message));
+        args.extend(crate::commits::editing(message));
         self.writing(args)
     }
 

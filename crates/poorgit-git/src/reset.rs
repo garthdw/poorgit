@@ -9,12 +9,11 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Mode};
 
+use crate::command::with_temporary_index;
 use crate::commit_files::DELETED;
 use crate::discard::{exists, is_directory, is_git_dir, loss, nul_separated};
-use crate::{
-    DiscardLoss, DiscardPlan, Discards, File, Operation, Repo, parse_porcelain,
-    with_temporary_index,
-};
+use crate::status::parse_porcelain;
+use crate::{DiscardLoss, DiscardPlan, Discards, File, Operation, Repo};
 
 /// What a reset moves besides `HEAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

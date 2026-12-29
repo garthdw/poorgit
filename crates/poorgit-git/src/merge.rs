@@ -163,7 +163,7 @@ impl Repo {
     /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
     /// put back untracked files over others.
     pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
-        let entry = crate::stash_ref(index);
+        let entry = crate::stash::stash_ref(index);
         self.losses_applying([(format!("{entry}^1"), entry)])
     }
 

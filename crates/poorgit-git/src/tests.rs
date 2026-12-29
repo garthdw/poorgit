@@ -1,5 +1,16 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
 use super::*;
+use crate::commits::with_co_author;
+use crate::repo::repository_in;
+use crate::status::parse_porcelain;
 use crate::test_support::{git, git_program, open_repo};
+use anyhow::{Context as _, Result, bail};
+use gix::bstr::{BStr, BString, ByteSlice};
 use pretty_assertions::assert_eq;
 
 /// lazygit's default `git.renameSimilarityThreshold`.

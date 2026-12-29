@@ -149,7 +149,10 @@ fn contents(repo: &Repo) -> Result<String> {
         .args(["-c", script])
         .current_dir(&repo.workdir)
         .output()?;
-    Ok(String::from_utf8(crate::check_output(&[script], output)?)?)
+    Ok(String::from_utf8(crate::command::check_output(
+        &[script],
+        output,
+    )?)?)
 }
 
 fn files_at(repo: &Repo, paths: &[&str]) -> Result<Vec<File>> {

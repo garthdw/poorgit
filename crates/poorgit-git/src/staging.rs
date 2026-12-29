@@ -3,7 +3,7 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
-use gix::bstr::{BStr, ByteSlice};
+use gix::bstr::{BStr, BString, ByteSlice};
 use gix::index::entry::Mode;
 
 use crate::discard::{exists, is_directory, nul_separated};
@@ -160,6 +160,114 @@ impl Repo {
 
     pub fn unstage_files(&self, files: &[File]) -> Result<()> {
         self.unstage(&files.iter().flat_map(File::paths).collect::<Vec<_>>())
+    }
+
+    /// Stages every change, untracked files included, unless there are conflicts to resolve.
+    pub fn stage_all(&self) -> Result<()> {
+        self.check_resolved(&self.status(50)?)?;
+        let mut args = vec!["add".to_owned(), "-A".to_owned()];
+        let recomposed = self.recomposed_names()?;
+        if !recomposed.is_empty() {
+            args.extend(["--".to_owned(), ".".to_owned()]);
+            for name in recomposed {
+                args.push(format!(":(exclude,literal){}", name.to_str()?));
+            }
+        }
+        self.run_git(&args)
+    }
+
+    /// The files of the index whose changes in the working tree aren't staged, leaving out those
+    /// with conflicts and submodules.
+    pub fn unstaged_files(&self) -> Result<Vec<BString>> {
+        let changed = self
+            .reading([
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules",
+                // Lists a file with conflicts once, as unmerged, for the filter to leave out.
+                "-0",
+                "--diff-filter=u",
+            ])
+            .stdout()?;
+        Ok(nul_separated(&changed).map(BString::from).collect())
+    }
+
+    /// Stages those of `paths` that are still among the `unstaged_files`.
+    pub fn stage_unstaged(&self, paths: &[BString]) -> Result<()> {
+        let mut unstaged = self.unstaged_files()?;
+        unstaged.retain(|path| paths.contains(path));
+        self.stage_indexed(&unstaged)
+    }
+
+    /// Applies `patch` to the index, or with `reverse` takes it out of the index.
+    pub fn apply_to_index(&self, patch: &str, reverse: bool) -> Result<()> {
+        let mut args = vec!["apply", "--cached"];
+        if reverse {
+            args.push("--reverse");
+        }
+        args.push("-");
+        self.writing(&args).stdout_given(patch)?;
+        Ok(())
+    }
+
+    pub fn stage_file(&self, path: &BStr) -> Result<()> {
+        if self.repo.index_or_empty()?.entry_by_path(path).is_some() {
+            return self.stage_indexed(&[path]);
+        }
+        self.git_on_paths(self.writing(["add", "--"]), &[path])?;
+        Ok(())
+    }
+
+    /// Stages the changes of the index's files at `paths`.
+    fn stage_indexed(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
+        let (mut gone, mut others) = (Vec::new(), Vec::new());
+        for path in paths.iter().map(AsRef::as_ref) {
+            let full = self.workdir.join(gix::path::from_bstr(path)?);
+            if self.file_above(&full).is_some() {
+                gone.push(path);
+            } else {
+                others.push(path);
+            }
+        }
+        // `git add` refuses a path under a link, which can have taken its directory's place.
+        self.remove_from_index(&gone)?;
+        // `--update` keeps git from adding what is in a directory that took a file's place.
+        self.git_on_paths(self.writing(["add", "--update", "--"]), &others)?;
+        Ok(())
+    }
+
+    /// Takes `paths` in the index, a renamed file's both paths, back to what `HEAD` has there. One
+    /// that it doesn't have, as none are before the first commit, is untracked again.
+    pub fn unstage(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
+        let in_head = self.modes_in_head(paths)?;
+        let (committed, new): (Vec<&BStr>, Vec<&BStr>) = paths
+            .iter()
+            .map(AsRef::as_ref)
+            .partition(|path| in_head.contains_key(*path));
+        let unstaged: HashSet<&BStr> = paths.iter().map(AsRef::as_ref).collect();
+        for path in &committed {
+            if let Some(other) =
+                self.unstaged_with(path, |path| unstaged.contains(path.as_bstr()))?
+            {
+                bail!("Unstaging '{path}' would unstage '{other}' too");
+            }
+        }
+        self.remove_from_index(&new)?;
+        self.git_on_paths(self.writing(["reset", "--"]), &committed)?;
+        Ok(())
+    }
+
+    /// Takes the files at `paths` out of the index, leaving any in a directory that `HEAD` has at
+    /// one of them, which `git reset` would put back. Unlike `git rm`, this works outside a sparse
+    /// checkout, and while `.gitmodules` has changes.
+    pub(crate) fn remove_from_index(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
+        self.git_on_paths(
+            self.writing(["update-index", "--force-remove", "--"]),
+            paths,
+        )?;
+        Ok(())
     }
 }
 

@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use crate::{DiscardLoss, GitCommand, Repo, loses_more, repository_in};
+use crate::repo::repository_in;
+use crate::{DiscardLoss, GitCommand, Repo, loses_more};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submodule {
