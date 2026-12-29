@@ -36,7 +36,7 @@ crossterm = { version = "0.29.0", features = ["event-stream"] }
 dirs = "7.0.0"
 emojis = "0.9.1"
 futures = "0.3.34"
-gix = { git = "https://github.com/GitoxideLabs/gitoxide", rev = "08d70db7730e3424fed44ea52744a446133bd4d5", default-features = false, features = ["status", "revision", "async-notify", "sha1", "sha256", "max-performance"] }
+gix = { git = "https://github.com/GitoxideLabs/gitoxide", rev = "7e894a279fc49a6b084e521c6dc37698cc0f47fe", default-features = false, features = ["status", "revision", "async-notify", "sha1", "sha256", "max-performance"] }
 hsluv = "0.3.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 imara-diff = "0.2.0"
@@ -44,7 +44,7 @@ insta = "1.49.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 libc = "0.2.192"
 # A fork whose `ghostty-main` branch builds a Ghostty commit newer than the release upstream pins.
-libghostty-vt = { git = "https://github.com/garthdw/libghostty-rs", rev = "f51b264b8751cd76f0cbd50f036bab9c695c6ac2", default-features = false, features = ["vendored"] }
+libghostty-vt = { git = "https://github.com/garthdw/libghostty-rs", rev = "bcf7a1fefaca774b0aed6d1b75bb23f54f4989d7", default-features = false, features = ["vendored"] }
 md-5 = "0.11.0"
 minijinja = "3.1.0"
 osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.1" }
