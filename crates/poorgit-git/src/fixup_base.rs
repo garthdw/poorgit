@@ -44,7 +44,7 @@ impl Repo {
                 "--no-renames",
                 "--ignore-submodules=all",
             ];
-            self.reading(&[&args, staged, &["HEAD", "--"]].concat())
+            self.reading([&args, staged, &["HEAD", "--"]].concat())
                 .stdout()
         };
         let mut hunks = parse_hunks(&diff(&["--cached"])?)?;

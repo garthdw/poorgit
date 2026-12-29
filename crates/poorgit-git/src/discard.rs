@@ -197,7 +197,7 @@ impl Repo {
         let is_sparse = self.repo.config_snapshot().boolean("core.sparseCheckout") == Some(true);
         if is_sparse && !absent.is_empty() {
             let check = ["sparse-checkout", "check-rules", "-z"];
-            let included = self.reading(&check).stdout_given(&absent.join("\0"))?;
+            let included = self.reading(check).stdout_given(&absent.join("\0"))?;
             let included: Vec<&[u8]> = nul_separated(&included).collect();
             absent.retain(|path| !included.contains(&path.as_bytes()));
             skipped.extend(absent.into_iter().map(BString::from));
@@ -349,7 +349,7 @@ impl Repo {
     pub fn carry_out(&self, plan: &DiscardPlan) -> Result<()> {
         // Before what `reset` puts back, which may be a directory in place of one of them.
         self.remove_from_index(&plan.unstage)?;
-        self.git_on_paths(self.writing(&["reset", "--"]), &plan.reset)?;
+        self.git_on_paths(self.writing(["reset", "--"]), &plan.reset)?;
         for path in &plan.delete {
             let removed = if is_directory(path) {
                 std::fs::remove_dir_all(path)
@@ -363,7 +363,7 @@ impl Repo {
                 remove_empty_parents(path, directory)?;
             }
         }
-        self.git_on_paths(self.writing(&["checkout", "--"]), &plan.restore)?;
+        self.git_on_paths(self.writing(["checkout", "--"]), &plan.restore)?;
         Ok(())
     }
 
@@ -379,7 +379,7 @@ impl Repo {
             "--no-ignore-whitespace",
             "-",
         ];
-        self.writing(&args).stdout_given(patch)?;
+        self.writing(args).stdout_given(patch)?;
         self.remove_from_index(new)
     }
 
@@ -459,11 +459,13 @@ impl Repo {
     ) -> Result<()> {
         let path = self.shown_path(worktree);
         let [git_dir, common_dir] =
-            repository_in(worktree).with_context(|| format!("couldn't check {path}"))?;
+            repository_in(&self.git, worktree).with_context(|| format!("couldn't check {path}"))?;
         if git_dir != common_dir {
             self.find_prunable_losses(&git_dir, &path, losses)?;
         }
-        let changes = GitCommand::reading_repository(worktree, CHANGES.map(OsStr::new))
+        let changes = self
+            .git
+            .reading_repository(worktree, CHANGES.map(OsStr::new))
             .stdout()
             .with_context(|| format!("couldn't check {path}"))?;
         if !changes.is_empty() {
@@ -621,13 +623,15 @@ impl Repo {
         // One not checked out has no changes to keep, and git there would stash this repository's.
         let git_dir = submodule.join(".git");
         if exists(&git_dir) && self.file_above(&git_dir).is_none() {
-            GitCommand::writing(&submodule, ["stash", "--include-untracked"]).run()?;
+            self.git
+                .writing(&submodule, ["stash", "--include-untracked"])
+                .run()?;
         }
         if !self.modes_in_head(&[path])?.is_empty() {
-            self.git_on_paths(self.writing(&["reset", "--"]), &[path])?;
+            self.git_on_paths(self.writing(["reset", "--"]), &[path])?;
         }
         self.git_on_paths(
-            self.writing(&["submodule", "update", "--init", "--force", "--"]),
+            self.writing(["submodule", "update", "--init", "--force", "--"]),
             &[path],
         )?;
         Ok(())

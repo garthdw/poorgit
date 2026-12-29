@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use poorgit_config::{Background, Git};
-use poorgit_git::Repo;
+use poorgit_git::{GitProgram, Repo};
 use poorgit_renderer::{Render, Values, diff_options};
 
 /// How many commits the diff spans.
@@ -19,7 +19,7 @@ fn render(c: &mut Criterion) {
         return;
     };
     let setup = || -> anyhow::Result<_> {
-        let repo = Repo::open(&path)?;
+        let repo = Repo::open(&path, &GitProgram::find())?;
         let commits = repo.commits(&repo.refs()?, SPAN + 1, &[])?;
         let (Some(newest), Some(oldest)) = (commits.first(), commits.last()) else {
             anyhow::bail!("the repository has too few commits");

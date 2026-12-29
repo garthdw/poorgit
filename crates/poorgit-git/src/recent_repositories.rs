@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use crate::{Head, Repo};
+use crate::{GitProgram, Head, Repo};
 
 /// A repository opened before, to offer again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,11 @@ pub struct RecentRepository {
 
 /// Those of the repositories at `paths` that are still there, in the same order, but for the one
 /// at `open`.
-pub fn recent_repositories(paths: &[PathBuf], open: &Path) -> Vec<RecentRepository> {
+pub fn recent_repositories(
+    paths: &[PathBuf],
+    open: &Path,
+    git: &GitProgram,
+) -> Vec<RecentRepository> {
     let paths: Vec<&PathBuf> = paths
         .iter()
         .filter(|path| *path != open && path.join(".git").exists())
@@ -24,7 +28,7 @@ pub fn recent_repositories(paths: &[PathBuf], open: &Path) -> Vec<RecentReposito
             .iter()
             .map(|&path| RecentRepository {
                 path: path.clone(),
-                head: Repo::open(path).and_then(|repo| repo.head()).ok(),
+                head: Repo::open(path, git).and_then(|repo| repo.head()).ok(),
             })
             .collect()
     };
@@ -63,7 +67,7 @@ mod tests {
         let paths =
             [branch.workdir(), open.workdir(), &moved, detached.workdir()].map(Path::to_path_buf);
 
-        let found = recent_repositories(&paths, open.workdir());
+        let found = recent_repositories(&paths, open.workdir(), open.git());
 
         assert_eq!(
             found,

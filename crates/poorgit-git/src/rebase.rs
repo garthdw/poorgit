@@ -264,18 +264,15 @@ impl Repo {
         base: Option<&str>,
         edit: &TodoEdit,
     ) -> Result<GitCommand> {
-        let mut command = GitCommand::writing(
-            &self.workdir,
-            [
-                "rebase",
-                "--interactive",
-                "--autostash",
-                "--keep-empty",
-                "--no-autosquash",
-                "--rebase-merges",
-                base.unwrap_or("--root"),
-            ],
-        );
+        let mut command = self.writing([
+            "rebase",
+            "--interactive",
+            "--autostash",
+            "--keep-empty",
+            "--no-autosquash",
+            "--rebase-merges",
+            base.unwrap_or("--root"),
+        ]);
         command.env.extend(english_without_editor());
         command.env.extend(sequence_editor(editor, edit)?);
         command.on_lock_error = self.resume_rebase();
@@ -357,7 +354,7 @@ impl Repo {
     /// `git rebase --edit-todo`, writing `todos` in place of the stopped rebase's, for git to
     /// tidy up after, such as the update-refs it was to make.
     fn rewrite_rebase_todos_command(&self, editor: &Path, todos: &[Todo]) -> Result<GitCommand> {
-        let mut command = GitCommand::writing(&self.workdir, ["rebase", "--edit-todo"]);
+        let mut command = self.writing(["rebase", "--edit-todo"]);
         let content = write_todos(todos, self.comment_char());
         command.env.extend(english_without_editor());
         command
@@ -390,17 +387,14 @@ impl Repo {
     /// `fixup!`, `squash!` and `amend!` commits above it into theirs, as lazygit's
     /// `SquashAllAboveFixupCommits`.
     pub fn autosquash_command(&self, base: Option<&str>) -> GitCommand {
-        let mut command = GitCommand::writing(
-            &self.workdir,
-            [
-                "rebase",
-                "--interactive",
-                "--rebase-merges",
-                "--autostash",
-                "--autosquash",
-                base.unwrap_or("--root"),
-            ],
-        );
+        let mut command = self.writing([
+            "rebase",
+            "--interactive",
+            "--rebase-merges",
+            "--autostash",
+            "--autosquash",
+            base.unwrap_or("--root"),
+        ]);
         command.env.extend(english_without_editor());
         // The todos git lines up are the ones wanted.
         command
@@ -423,19 +417,19 @@ impl Repo {
         if !description.is_empty() {
             args.extend(["-m", description]);
         }
-        GitCommand::writing(&self.workdir, &args)
+        self.writing(&args)
     }
 
     /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
     pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
         let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
         args.extend(crate::editing(message));
-        GitCommand::writing(&self.workdir, args)
+        self.writing(args)
     }
 
     /// Commits the index as a `fixup!` of `hash`.
     pub fn fixup_commit_command(&self, hash: &str) -> GitCommand {
-        GitCommand::writing(&self.workdir, ["commit", &format!("--fixup={hash}")])
+        self.writing(["commit", &format!("--fixup={hash}")])
     }
 
     /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
@@ -458,7 +452,7 @@ impl Repo {
         if !with_changes {
             args.extend(["--only", "--allow-empty"]);
         }
-        Ok(GitCommand::writing(&self.workdir, &args))
+        Ok(self.writing(&args))
     }
 
     /// Whether a rebase moves the branches pointing at the commits it rebases, as
@@ -640,7 +634,7 @@ impl Repo {
             (Operation::SquashMerge, "--abort") => &["reset", "--merge"],
             _ => &[operation.command(), step],
         };
-        let mut command = GitCommand::writing(&self.workdir, args);
+        let mut command = self.writing(args);
         command.env.extend(english_without_editor());
         let progress = |file: &str| LockRecovery::RetryUntilProgress {
             progress: self.repo.git_dir().join(file),
@@ -919,7 +913,7 @@ impl Repo {
 
     fn cli_is_in_head(&self, revision: &str) -> Result<Option<bool>> {
         let output = self
-            .reading(&["merge-base", "--is-ancestor", revision, "HEAD"])
+            .reading(["merge-base", "--is-ancestor", revision, "HEAD"])
             .output()?;
         Ok(match output.status.code() {
             Some(0) => Some(true),
@@ -1076,7 +1070,7 @@ impl Repo {
             Ok(id) => id,
             Err(_) => {
                 let output = self
-                    .reading(&[
+                    .reading([
                         "rev-parse",
                         "--verify",
                         format!("{commit}^{{commit}}").as_str(),

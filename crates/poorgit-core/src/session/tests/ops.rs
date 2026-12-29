@@ -2,6 +2,40 @@ use pretty_assertions::assert_eq;
 
 use super::*;
 
+/// The git commands logged until everything is staged, which this asks for.
+async fn logged_staging_all(
+    session: &Session,
+    events: &mut UnboundedReceiver<Event>,
+) -> Result<Vec<String>> {
+    session.send(Command::Change(Change::StageAll));
+    let mut logged = Vec::new();
+    loop {
+        match next_of_all(events).await? {
+            Event::CommandLogged(Logged::Command(command)) => logged.push(command),
+            Event::StagedAll(result) => {
+                result.map_err(anyhow::Error::msg)?;
+                return Ok(logged);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn keeps_the_command_logs_of_two_sessions_apart() -> Result<()> {
+    let dir = repo_with_file("one\n", "two\n")?;
+    let other_dir = repo_with_file("one\n", "two\n")?;
+    let (session, mut events) = open(dir.path(), quiet(), FetchTimes::default())?;
+    let (other, mut other_events) = open(other_dir.path(), quiet(), FetchTimes::default())?;
+
+    let logged = logged_staging_all(&session, &mut events).await?;
+    let other_logged = logged_staging_all(&other, &mut other_events).await?;
+
+    assert_eq!(logged, ["git add -A"]);
+    assert_eq!(other_logged, ["git add -A"], "nothing of the first's");
+    Ok(())
+}
+
 #[tokio::test]
 async fn stages_lines() -> Result<()> {
     let dir = repo_with_file("one\n", "one\ntwo\nthree\n")?;

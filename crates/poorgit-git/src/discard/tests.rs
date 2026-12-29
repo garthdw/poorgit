@@ -696,7 +696,7 @@ fn discards_outside_a_sparse_checkout() -> Result<()> {
             assert_eq!(statuses(&repo)?.concat(), left, "{script}");
             discard(&repo, Discards::All, &repo.status(50)?, &[])?;
             assert_eq!(statuses(&repo)?, Vec::<String>::new(), "{script}");
-            let skipped = repo.reading(&["ls-files", "-t", "out/b"]).stdout()?;
+            let skipped = repo.reading(["ls-files", "-t", "out/b"]).stdout()?;
             assert_eq!(skipped.as_bstr(), "S out/b\n", "{script}");
             assert!(!dir.path().join("out/b").exists(), "{script}");
         }

@@ -38,7 +38,7 @@ impl Repo {
         if untrack {
             // Refused where the index has a version of a file that is nowhere else.
             let rm = ["rm", "-r", "--quiet", "--cached", "--ignore-unmatch", "--"];
-            self.git_on_paths(self.writing(&rm), &[path])?;
+            self.git_on_paths(self.writing(rm), &[path])?;
         }
         append_line(&list, &pattern).with_context(|| format!("couldn't write {}", list.display()))
     }
@@ -118,7 +118,7 @@ impl Repo {
             "--ignore-submodules=dirty",
             "--",
         ];
-        let new_commits = self.git_on_paths(self.reading(&args), &submodules)?;
+        let new_commits = self.git_on_paths(self.reading(args), &submodules)?;
         let new_commits: Vec<&BStr> = nul_separated(&new_commits).map(BStr::new).collect();
         stageable.extend(
             files
@@ -154,7 +154,7 @@ impl Repo {
                 new.push(path);
             }
         }
-        self.git_on_paths(self.writing(&["add", "--"]), &new)?;
+        self.git_on_paths(self.writing(["add", "--"]), &new)?;
         Ok(())
     }
 

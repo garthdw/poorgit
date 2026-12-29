@@ -40,7 +40,7 @@ impl Repo {
         // message.
         let (full_name, _) = self.find_branch(branch)?;
         let name = self
-            .reading(&["rev-parse", "--abbrev-ref=strict", &full_name])
+            .reading(["rev-parse", "--abbrev-ref=strict", &full_name])
             .stdout()?;
         let name = String::from_utf8(name)?;
         let variant_args: &[&str] = match variant {
@@ -49,8 +49,7 @@ impl Repo {
             MergeVariant::NonFastForward => &["--no-ff"],
             MergeVariant::Squash => &["--squash", "--ff"],
         };
-        let mut command = GitCommand::writing(
-            &self.workdir,
+        let mut command = self.writing(
             ["merge", "--no-edit"]
                 .into_iter()
                 .chain(args.split_whitespace())
@@ -95,7 +94,7 @@ impl Repo {
     /// the messages git suggests kept.
     fn picking_command(&self, args: Vec<&str>, hashes: &[String]) -> GitCommand {
         let args = args.into_iter().chain(hashes.iter().map(String::as_str));
-        let mut command = GitCommand::writing(&self.workdir, args);
+        let mut command = self.writing(args);
         command.env.extend(crate::rebase::english_without_editor());
         // Git doesn't use `.git/sequencer` for one commit, and a lock stops it before it changes
         // anything, or after staging its changes, which a retry refuses over.
@@ -140,7 +139,7 @@ impl Repo {
     /// unrelated histories.
     fn written_elsewhere(&self, tip: &str) -> Result<Vec<Written>> {
         let args = ["merge-tree", "--write-tree", "--no-messages", "HEAD", tip];
-        let merged = self.reading(&args).output()?;
+        let merged = self.reading(args).output()?;
         // git exits with 1 for conflicts, having written the tree with them.
         if !matches!(merged.status.code(), Some(0 | 1)) {
             return Ok(Vec::new());

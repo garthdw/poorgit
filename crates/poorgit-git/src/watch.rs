@@ -7,7 +7,7 @@ use anyhow::Result;
 use gix::notify::{AsyncRepositoryMonitor, Changes, CoverageStatus, Options, Outcome};
 
 use crate::Repo;
-use crate::command_log::{self, Logged};
+use crate::command_log::{CommandLog, Logged};
 
 /// The least time between two changes to the working tree that `Watch::changed` tells of, so that
 /// a program that keeps writing files doesn't have them read without a break.
@@ -21,6 +21,7 @@ pub struct Watch {
     has_failed: bool,
     /// The index as `changed` last told of it.
     index: Option<Stamp>,
+    log: CommandLog,
 }
 
 /// When a file was written, and its length.
@@ -37,6 +38,7 @@ impl Repo {
             monitor: monitor.into_async(self.workdir.clone()),
             has_failed: false,
             index: None,
+            log: self.git.log().clone(),
         })
     }
 }
@@ -58,7 +60,7 @@ impl Watch {
             {
                 self.has_failed = true;
                 let error = format!("Error watching the repository: {error:#}");
-                command_log::log(Logged::Command(error));
+                self.log.log(Logged::Command(error));
             }
             if outcome.coverage == CoverageStatus::Healthy {
                 self.has_failed = false;

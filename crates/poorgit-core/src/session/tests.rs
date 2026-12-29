@@ -106,11 +106,12 @@ fn open_with(
     Ok((session, received))
 }
 
-/// The next event, but for `Event::QueueChanged`, which comes with every change.
+/// The next event, but for `Event::QueueChanged` and `Event::CommandLogged`, which come with every
+/// change.
 async fn next(events: &mut UnboundedReceiver<Event>) -> Result<Event> {
     loop {
         let event = next_of_all(events).await?;
-        if !matches!(event, Event::QueueChanged(_)) {
+        if !matches!(event, Event::QueueChanged(_) | Event::CommandLogged(_)) {
             return Ok(event);
         }
     }

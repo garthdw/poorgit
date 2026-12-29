@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::{git, open_repo};
+use crate::test_support::{git, git_program, open_repo};
 use pretty_assertions::assert_eq;
 
 /// lazygit's default `git.renameSimilarityThreshold`.
@@ -269,31 +269,17 @@ fn reads_a_repository_only_if_git_trusts_it() -> Result<()> {
     assert_eq!(std::fs::read(nested.join(".git/index"))?, index);
 
     std::fs::remove_file(nested.join(".git/HEAD"))?;
-    assert!(repository_in(&nested).is_err(), "nor the one around it");
+    assert!(
+        repository_in(git_program(), &nested).is_err(),
+        "nor the one around it"
+    );
     std::fs::remove_dir_all(nested.join(".git"))?;
     std::os::unix::fs::symlink("nowhere", nested.join(".git"))?;
-    assert!(repository_in(&nested).is_err(), "nor the one around it");
+    assert!(
+        repository_in(git_program(), &nested).is_err(),
+        "nor the one around it"
+    );
     Ok(())
-}
-
-#[test]
-fn takes_the_git_in_use_again_but_no_other() -> Result<()> {
-    let git = git_program().to_str().context("not UTF-8")?;
-    use_git(git)?;
-    use_git(git)?;
-    assert!(use_git("/bin/sh").is_err(), "git has been run already");
-    Ok(())
-}
-
-#[test]
-fn refuses_a_git_that_isnt_there() {
-    for program in ["no-such-git", "/no/such/git", "./git", "/", ""] {
-        let error = use_git(program).expect_err(program).to_string();
-        assert!(
-            error.contains(&format!("`git.path` is '{program}'")),
-            "{error}"
-        );
-    }
 }
 
 #[test]
@@ -861,7 +847,8 @@ fn diff_options() -> DiffOptions {
 fn run_diff(repo: &Repo, paths: &[&str], side: DiffSide, options: &DiffOptions) -> Result<String> {
     let paths: Vec<&BStr> = paths.iter().map(|path| path.as_bytes().as_bstr()).collect();
     let command = repo.commands().diff_command(&paths, side, options)?;
-    let output = Command::new(git_program())
+    let output = git_program()
+        .command()
         .current_dir(&command.workdir)
         .args(&command.args)
         .output()?;
@@ -1041,7 +1028,8 @@ fn shows_a_commits_stat_and_patch() -> Result<()> {
     let show = |paths: &[&str]| -> Result<String> {
         let paths: Vec<&BStr> = paths.iter().map(|path| path.as_bytes().as_bstr()).collect();
         let command = repo.commands().show_command("HEAD", &paths, &plain)?;
-        let output = Command::new(git_program())
+        let output = git_program()
+            .command()
             .current_dir(&command.workdir)
             .args(&command.args)
             .output()?;
@@ -1085,7 +1073,8 @@ fn diffs_a_file_of_a_commit_and_of_a_root_commit() -> Result<()> {
             &["a".as_bytes().as_bstr()],
             &plain,
         )?;
-        let output = Command::new(git_program())
+        let output = git_program()
+            .command()
             .current_dir(&command.workdir)
             .args(&command.args)
             .output()?;
@@ -1123,7 +1112,8 @@ fn diffs_a_range_of_commits_and_one_from_the_root() -> Result<()> {
         let command = repo
             .commands()
             .range_diff_command(parent, &third.hash, &[], true, &plain)?;
-        let output = Command::new(git_program())
+        let output = git_program()
+            .command()
             .current_dir(&command.workdir)
             .args(&command.args)
             .output()?;
@@ -1160,7 +1150,8 @@ fn prefixes_the_paths_whatever_the_config_says() -> Result<()> {
 }
 
 fn index_content(scratch: &Scratch, path: &str) -> Result<String> {
-    let output = Command::new(git_program())
+    let output = git_program()
+        .command()
         .current_dir(scratch.path())
         .args(["show", &format!(":{path}")])
         .output()?;
@@ -1344,7 +1335,8 @@ fn reads_core_editor() -> Result<()> {
 }
 
 fn log(scratch: &Scratch) -> Result<String> {
-    let output = Command::new(git_program())
+    let output = git_program()
+        .command()
         .current_dir(scratch.path())
         .args(["log", "--format=%B--"])
         .output()?;
@@ -1627,7 +1619,8 @@ fn lists_commits_with_their_status_against_upstream_and_main() -> Result<()> {
             ],
             "{init_args:?}"
         );
-        let log = Command::new(git_program())
+        let log = git_program()
+            .command()
             .current_dir(clone.path())
             .args(["log", "--format=%H %P %an %ae %at"])
             .output()?;
@@ -2004,7 +1997,8 @@ fn lists_the_files_a_commit_changes_as_git_does() -> Result<()> {
             .collect())
     };
     let git = |args: &[&str]| -> Result<Vec<String>> {
-        let output = Command::new(git_program())
+        let output = git_program()
+            .command()
             .current_dir(scratch.path())
             .args(args)
             .output()?;
@@ -2450,7 +2444,7 @@ fn lists_no_commits_before_the_first() -> Result<()> {
 fn answers_a_question_for_credentials() -> Result<()> {
     let scratch = Scratch::new(&[])?;
     let asks = |answer: &'static str| {
-        let command = GitCommand::writing(
+        let command = git_program().writing(
             scratch.path(),
             [
                 "-c",
@@ -2480,11 +2474,12 @@ fn answers_a_question_for_credentials() -> Result<()> {
             .is_some_and(|error| !error.contains("guess")),
         "the terminal's echo of the password is left out: {error:?}"
     );
-    let refused = GitCommand::writing(
-        scratch.path(),
-        ["-c", "alias.ask=!printf 'Password: '; read secret", "ask"],
-    )
-    .run_with_credentials(|_| None);
+    let refused = git_program()
+        .writing(
+            scratch.path(),
+            ["-c", "alias.ask=!printf 'Password: '; read secret", "ask"],
+        )
+        .run_with_credentials(|_| None);
     assert!(refused.is_err(), "stopped without an answer");
     Ok(())
 }
@@ -2994,7 +2989,8 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
                 ..diff_options()
             },
         );
-        let output = Command::new(git_program())
+        let output = git_program()
+            .command()
             .current_dir(&show.workdir)
             .args(&show.args)
             .output()?;
@@ -3304,7 +3300,8 @@ fn creates_lists_pushes_and_deletes_tags() -> Result<()> {
         );
         repo.push_tag_command("origin", "annotated")
             .run_with_credentials(|_| None)?;
-        let pushed = Command::new(git_program())
+        let pushed = git_program()
+            .command()
             .current_dir(upstream.path())
             .args(["tag", "--list"])
             .output()?;
@@ -3531,7 +3528,7 @@ fn checks_out_the_previous_branch_and_finds_what_names_resolve() -> Result<()> {
     repo.checkout_previous(&[])?;
     assert!(
         open_repo(clone.path())?
-            .reading(&["symbolic-ref", "-q", "HEAD"])
+            .reading(["symbolic-ref", "-q", "HEAD"])
             .stdout()
             .is_err(),
         "detached at what was checked out before"
@@ -3550,7 +3547,8 @@ fn deletes_branches_from_a_remote() -> Result<()> {
     for delete in repo.delete_remote_branches_commands(&[feature]) {
         delete.run_with_credentials(|_| None)?;
     }
-    let left = Command::new(git_program())
+    let left = git_program()
+        .command()
         .current_dir(upstream.path())
         .args(["branch", "--format=%(refname:short)"])
         .output()?;
@@ -3789,7 +3787,7 @@ fn subjects(dir: &Path, rev: &str) -> Result<Vec<String>> {
 
 fn head_name(dir: &Path) -> Result<String> {
     let name = open_repo(dir)?
-        .reading(&["symbolic-ref", "--short", "HEAD"])
+        .reading(["symbolic-ref", "--short", "HEAD"])
         .stdout()?;
     Ok(name.trim().to_str_lossy().into_owned())
 }
@@ -3973,7 +3971,7 @@ fn fast_forwards_the_checked_out_branch_past_a_change() -> Result<()> {
     local.git(&["add", "a"])?;
     local.write("a", "changed\n")?;
     fast_forward(&open_repo(local.path())?, &["feature"])?;
-    let staged = open_repo(local.path())?.reading(&["show", ":a"]).stdout()?;
+    let staged = open_repo(local.path())?.reading(["show", ":a"]).stdout()?;
     assert_eq!(staged, b"staged\n");
     assert_eq!(subjects(local.path(), "HEAD")?, ["three", "two", "one"]);
     assert_eq!(head_name(local.path())?, "feature");

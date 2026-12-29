@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
 use poorgit_diff::Kind;
-use poorgit_git::command_log::Logged;
+use poorgit_git::command_log::{CommandLog, Logged};
 use poorgit_git::{Branch, Commit, CommitStatus, Remote, Repo};
 use poorgit_hosting::HostedRepo;
 use poorgit_hosting::forge::{Fetched, Forges, HostedRemote};
@@ -25,6 +25,7 @@ pub(crate) struct Follower {
     /// The hosting service of each domain that its name doesn't tell.
     services: BTreeMap<String, String>,
     cache: Option<Cache<Vec<PullRequest>>>,
+    log: CommandLog,
     /// Locked while the frontend is told of them, for it to learn of the latest last.
     tracker: Mutex<Tracker>,
     /// Whether to fetch them after the next refresh, whatever it reads. Apart from `tracker`,
@@ -37,11 +38,13 @@ impl Follower {
         forges: Forges,
         services: BTreeMap<String, String>,
         cache: Option<Cache<Vec<PullRequest>>>,
+        log: CommandLog,
     ) -> Self {
         Self {
             forges,
             services,
             cache,
+            log,
             tracker: Mutex::default(),
             wanted: AtomicBool::new(false),
         }
@@ -91,7 +94,8 @@ impl Follower {
         fetch: Fetch,
         on_event: &OnEvent,
     ) {
-        let fetched = self::fetch(repo, workdir, &self.forges, self.cache.as_ref(), fetch);
+        let cache = self.cache.as_ref();
+        let fetched = self::fetch(repo, workdir, &self.forges, cache, &self.log, fetch);
         let mut tracker = lock(&self.tracker);
         match tracker.fetched(fetched) {
             Ok(Some(remotes)) => on_event(Event::BaseRemoteNeeded(remotes)),
@@ -139,12 +143,13 @@ pub(crate) fn load_cached(
 }
 
 /// Fetches the pull requests `fetch` asks for from the base remote's forge, saving them to
-/// `cache` for `workdir` and logging any cache error.
+/// `cache` for `workdir` and logging any cache error to `log`.
 pub(crate) fn fetch(
     repo: &Mutex<Repo>,
     workdir: &Path,
     forges: &Forges,
     cache: Option<&Cache<Vec<PullRequest>>>,
+    log: &CommandLog,
     fetch: Fetch,
 ) -> Result<Fetched<Vec<PullRequest>>> {
     let fetched = forges.fetch_from_base(
@@ -155,17 +160,17 @@ pub(crate) fn fetch(
     if let Fetched::Found(pull_requests) = &fetched
         && let Some(cache) = cache
     {
-        log_cache_error(cache.save(workdir, pull_requests.clone()));
+        log_cache_error(log, cache.save(workdir, pull_requests.clone()));
     }
     Ok(fetched)
 }
 
-/// Logs why a cache couldn't be read or written, which only makes for a slower start.
-pub(crate) fn log_cache_error<T>(result: Result<T>) -> Option<T> {
+/// Logs to `log` why a cache couldn't be read or written, which only makes for a slower start.
+pub(crate) fn log_cache_error<T>(log: &CommandLog, result: Result<T>) -> Option<T> {
     result
         .map_err(|error| {
             let error = format!("Error caching pull requests: {error:#}");
-            poorgit_git::command_log::log(Logged::Command(error));
+            log.log(Logged::Command(error));
         })
         .ok()
 }

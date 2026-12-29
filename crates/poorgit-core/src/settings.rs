@@ -112,18 +112,12 @@ impl Settings {
     }
 }
 
-/// Loads `config.yml` from `config_dir`, or without one from where `config::config_path` finds it,
-/// and has its `git.path` be the git that is run, so before anything runs git.
+/// Loads `config.yml` from `config_dir`, or without one from where `config::config_path` finds it.
 pub fn load_config<K: DeserializeOwned + Default>(
     config_dir: Option<&Path>,
 ) -> anyhow::Result<config::Loaded<K>> {
-    let loaded = match config::config_path(config_dir) {
-        Some(path) => config::load(&path)?,
-        None => config::Loaded::default(),
-    };
-    let git = &loaded.config.git.path;
-    if !git.is_empty() {
-        poorgit_git::use_git(git)?;
+    match config::config_path(config_dir) {
+        Some(path) => config::load(&path),
+        None => Ok(config::Loaded::default()),
     }
-    Ok(loaded)
 }

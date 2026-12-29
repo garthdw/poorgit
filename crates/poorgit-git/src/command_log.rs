@@ -4,7 +4,8 @@
 //! nothing about what poorgit did, and a refresh would bury the rest under them.
 
 use std::ffi::OsStr;
-use std::sync::{LazyLock, RwLock};
+use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
@@ -19,49 +20,59 @@ pub enum Logged {
     Output(String),
 }
 
-type Sink = Box<dyn Fn(Logged) + Send + Sync>;
+/// Where logged commands and their output go, if anywhere.
+#[derive(Clone, Default)]
+pub struct CommandLog(Option<Arc<dyn Fn(Logged) + Send + Sync>>);
 
-/// Where logged commands go: the UI's command log, once it has set it.
-static SINK: RwLock<Option<Sink>> = RwLock::new(None);
+impl CommandLog {
+    pub fn new(sink: impl Fn(Logged) + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(sink)))
+    }
 
-/// Sends each logged command and its output to `sink` from now on.
-pub fn set(sink: impl Fn(Logged) + Send + Sync + 'static) {
-    let mut current = SINK
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *current = Some(Box::new(sink));
-}
+    pub fn log(&self, logged: Logged) {
+        if let Some(sink) = &self.0 {
+            sink(logged);
+        }
+    }
 
-/// Sends `logged` to the sink set with [`set`], if any.
-pub fn log(logged: Logged) {
-    send(logged);
-}
-
-fn send(logged: Logged) {
-    let sink = SINK
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(sink) = sink.as_ref() {
-        sink(logged);
+    /// Logs git run with `args`.
+    pub(crate) fn command(&self, args: &[impl AsRef<OsStr>]) {
+        self.log(Logged::Command(format!("git {}", display_args(args))));
     }
 }
 
-/// Logs git run with `args`.
-pub(crate) fn command(args: &[impl AsRef<OsStr>]) {
-    send(Logged::Command(format!("git {}", display_args(args))));
+impl fmt::Debug for CommandLog {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_tuple("CommandLog")
+            .field(&self.0.is_some())
+            .finish()
+    }
 }
+
+/// Two are the same if they log to the same place.
+impl PartialEq for CommandLog {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(sink), Some(other)) => Arc::ptr_eq(sink, other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CommandLog {}
 
 /// What a command prints, logged as it prints it, a line at a time so that what is masked
 /// (`masked`) isn't split, and nor is a character.
 pub(crate) struct Output {
-    logged: bool,
+    log: CommandLog,
     pending: Vec<u8>,
 }
 
 impl Output {
-    pub(crate) fn new(logged: bool) -> Self {
+    pub(crate) fn new(log: CommandLog) -> Self {
         Self {
-            logged,
+            log,
             pending: Vec::new(),
         }
     }
@@ -69,14 +80,12 @@ impl Output {
     /// Logs the lines `chunk` completes, with `secrets` masked.
     pub(crate) fn write(&mut self, chunk: &[u8], secrets: &[String]) {
         if let Some(lines) = self.completed_lines(chunk) {
-            send(Logged::Output(masked(&lines, secrets)));
+            self.log.log(Logged::Output(masked(&lines, secrets)));
         }
     }
 
     fn completed_lines(&mut self, chunk: &[u8]) -> Option<String> {
-        if !self.logged {
-            return None;
-        }
+        self.log.0.as_ref()?;
         self.pending.extend_from_slice(chunk);
         let end = self
             .pending
@@ -88,9 +97,9 @@ impl Output {
 
     /// Logs what is left once the command has exited.
     pub(crate) fn finish(mut self, secrets: &[String]) {
-        if self.logged && !self.pending.is_empty() {
+        if !self.pending.is_empty() {
             let rest = std::mem::take(&mut self.pending);
-            send(Logged::Output(masked(
+            self.log.log(Logged::Output(masked(
                 &plain(&String::from_utf8_lossy(&rest)),
                 secrets,
             )));
@@ -119,11 +128,60 @@ pub(crate) fn masked(text: &str, secrets: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use anyhow::{Context as _, Result};
+
     use super::*;
+    use crate::MergeVariant;
+    use crate::test_support::{git, isolate, open_repo};
+
+    #[test]
+    fn logs_what_changes_something_and_not_what_only_reads() -> Result<()> {
+        isolate();
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let log = CommandLog::new({
+            let logged = logged.clone();
+            move |entry| {
+                if let Logged::Command(command) = entry {
+                    logged.lock().expect("no test panicked").push(command);
+                }
+            }
+        });
+        let take = || std::mem::take(&mut *logged.lock().expect("no test panicked"));
+
+        let dir = tempfile::tempdir()?;
+        let commit = |name: &str| -> Result<()> {
+            std::fs::write(dir.path().join(name), name)?;
+            git(dir.path(), &["add", "."])?;
+            git(dir.path(), &["commit", "-q", "-m", name])?;
+            Ok(())
+        };
+        git(dir.path(), &["init", "-q", "-b", "main"])?;
+        commit("base")?;
+        git(dir.path(), &["checkout", "-q", "-b", "topic"])?;
+        commit("theirs")?;
+        git(dir.path(), &["checkout", "-q", "main"])?;
+        commit("ours")?;
+        let repo = open_repo(dir.path())?.logging_to(log);
+
+        repo.merge_losses("topic")?;
+        assert_eq!(take(), [""; 0], "what a merge would lose");
+        repo.merge_command("topic", MergeVariant::Regular, "")?
+            .run()?;
+        let merged = take();
+        assert_eq!(merged.len(), 1, "{merged:?}");
+
+        std::fs::write(dir.path().join("base"), "changed")?;
+        let base = repo.status(50)?.pop().context("nothing changed")?;
+        repo.stage_files(std::slice::from_ref(&base))?;
+        assert_eq!(take(), ["git add --update -- base"]);
+        Ok(())
+    }
 
     #[test]
     fn streams_output_a_line_at_a_time() {
-        let mut output = Output::new(true);
+        let mut output = Output::new(CommandLog::new(|_| {}));
         assert_eq!(output.completed_lines(b"pre-push: lint"), None);
         assert_eq!(
             output.completed_lines(b"ing\nWriting objects:  50%\rWriting objects: 1"),
@@ -150,6 +208,9 @@ mod tests {
 
     #[test]
     fn streams_nothing_of_what_isnt_logged() {
-        assert_eq!(Output::new(false).completed_lines(b"a\n"), None);
+        assert_eq!(
+            Output::new(CommandLog::default()).completed_lines(b"a\n"),
+            None
+        );
     }
 }

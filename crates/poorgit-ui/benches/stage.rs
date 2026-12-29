@@ -8,7 +8,7 @@ use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use poorgit_config::Git;
 use poorgit_diff::Staging;
 use poorgit_git::bstr::{BStr, ByteSlice};
-use poorgit_git::{DiffSide, Repo};
+use poorgit_git::{DiffSide, GitProgram, Repo};
 use poorgit_renderer::diff_options;
 
 fn stage(c: &mut Criterion) {
@@ -17,7 +17,7 @@ fn stage(c: &mut Criterion) {
         return;
     };
     let setup = || -> anyhow::Result<_> {
-        let repo = Repo::open(&path)?;
+        let repo = Repo::open(&path, &GitProgram::find())?;
         let largest = repo
             .status(50)?
             .into_iter()

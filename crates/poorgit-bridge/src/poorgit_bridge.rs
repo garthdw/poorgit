@@ -24,8 +24,8 @@ use poorgit_diff::{AlignedRow, Alignment};
 use poorgit_filetree::{FileTree, Layout, Options as TreeOptions, StatusFilter};
 use poorgit_git::bstr::{BStr, BString, ByteSlice, ByteVec};
 use poorgit_git::{
-    CommitChanges, Credential, DiffSide, File, Head, LineCounts, Operation, Repo, UpstreamStatus,
-    short_hash, short_ref_name,
+    CommitChanges, Credential, DiffSide, File, GitProgram, Head, LineCounts, Operation, Repo,
+    UpstreamStatus, short_hash, short_ref_name,
 };
 use poorgit_graph::{Pipe, PipeKind, commit_cell};
 use poorgit_hosting::forge::{Fetched, Forges};
@@ -1487,7 +1487,7 @@ impl Bridge {
             .enable_time()
             .build()
             .context("failed to start runtime")?;
-        let repo = Repo::open(path)?;
+        let repo = Repo::open(path, &GitProgram::configured(&config.git.path)?)?;
 
         let mut settings = Settings {
             background: if is_dark {

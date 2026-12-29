@@ -5,9 +5,10 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use command_log::CommandLog;
 use gix::bstr::{BStr, BString, ByteSlice};
 use gix::status::index_worktree;
 use gix::status::plumbing::index_as_worktree::{Change, Conflict as StageConflict, EntryStatus};
@@ -24,6 +25,7 @@ mod conflicts;
 mod discard;
 mod fixup_base;
 mod generated;
+mod git_program;
 mod history;
 mod lock_errors;
 mod merge;
@@ -48,12 +50,10 @@ pub mod test_support {
     use std::io::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::{Arc, Mutex, Once, PoisonError};
+    use std::sync::{Arc, LazyLock, Mutex, Once, PoisonError};
 
+    use crate::{Branch, Commit, CommitStatus, GitProgram, Repo};
     use anyhow::{Context as _, Result, ensure};
-    use poorgit_platform::command;
-
-    use crate::{Branch, Commit, CommitStatus, Repo, git_program};
 
     pub const ISOLATED: [(&str, &str); 6] = [
         (
@@ -80,9 +80,15 @@ pub mod test_support {
         });
     }
 
+    /// The git that tests run.
+    pub fn git_program() -> &'static GitProgram {
+        static PROGRAM: LazyLock<GitProgram> = LazyLock::new(GitProgram::find);
+        &PROGRAM
+    }
+
     /// git in `dir`, isolated.
     pub fn git_command(dir: &Path) -> Command {
-        let mut command = command(git_program());
+        let mut command = git_program().command();
         command.current_dir(dir).envs(ISOLATED);
         command
     }
@@ -182,7 +188,7 @@ pub mod test_support {
 
     /// The repository at `path`.
     pub fn open_repo(path: &Path) -> Result<Repo> {
-        Repo::open(path)
+        Repo::open(path, git_program())
     }
 
     /// A repository with `file1` committed as `before`, then changed to `after`.
@@ -278,6 +284,7 @@ pub use conflicts::{
 };
 pub use discard::{DiscardLoss, DiscardPlan, Discards, loses_more};
 pub use fixup_base::FixupBase;
+pub use git_program::GitProgram;
 use history::DecodedCommits;
 pub use history::{
     Branch, Commit, CommitChanges, CommitStatus, LineCounts, LogFilter, LogOptions, MainComparison,
@@ -306,6 +313,7 @@ pub use worktrees::Worktree;
 
 #[derive(Clone)]
 pub struct Repo {
+    git: GitProgram,
     repo: gix::Repository,
     workdir: PathBuf,
     decoded_commits: Arc<Mutex<DecodedCommits>>,
@@ -385,35 +393,6 @@ impl DiffOptions {
     }
 }
 
-static PROGRAM: OnceLock<OsString> = OnceLock::new();
-
-/// Runs `program`, a path or a name on `PATH`, as git from now on. For before anything has run git,
-/// or for the one that is run already, as a frontend that opens another repository chooses again.
-pub fn use_git(program: &str) -> Result<()> {
-    let found = if program.contains('/') {
-        // git runs in the repository, which a relative path would be looked for in.
-        Path::new(program).is_absolute() && Path::new(program).is_file()
-    } else {
-        poorgit_platform::on_path(program).is_some()
-    };
-    anyhow::ensure!(
-        found,
-        "`git.path` is '{program}', which isn't a program on PATH or the full path of one"
-    );
-    let running = PROGRAM.get_or_init(|| program.into());
-    anyhow::ensure!(
-        running == program,
-        "`git.path` is '{program}', but git has been run as '{}' already: start again to change it",
-        running.display()
-    );
-    Ok(())
-}
-
-/// The git to run: the one `use_git` chose, or the one found.
-pub fn git_program() -> &'static OsStr {
-    PROGRAM.get_or_init(poorgit_platform::git::find)
-}
-
 /// A copy of a repository's index, for a command that mustn't change the real one, deleted when
 /// dropped.
 #[derive(Debug)]
@@ -477,6 +456,7 @@ impl Eq for OrderFile {}
 /// A git command to run in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitCommand {
+    pub git: GitProgram,
     pub workdir: PathBuf,
     /// The arguments after `git`.
     pub args: Vec<OsString>,
@@ -493,39 +473,6 @@ pub struct GitCommand {
 }
 
 impl GitCommand {
-    /// A command that only reads, or changes nothing but an index of its own. It isn't logged: it
-    /// says nothing about what poorgit did, and a refresh would bury the rest under such commands.
-    fn reading(workdir: &Path, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
-        Self {
-            logged: false,
-            ..Self::writing(workdir, args)
-        }
-    }
-
-    /// A command that changes something, for the command log to show.
-    fn writing(workdir: &Path, args: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
-        Self {
-            workdir: workdir.to_owned(),
-            args: args.into_iter().map(Into::into).collect(),
-            env: Vec::new(),
-            on_lock_error: LockRecovery::Retry,
-            logged: true,
-            streams_output: false,
-        }
-    }
-
-    /// A command that only reads the repository checked out in `directory`, as `repository_in` has
-    /// found it. That may be someone else's: git runs commands its config names, such as
-    /// `core.fsmonitor`, and checks who owns it only if left to find it.
-    fn reading_repository(
-        directory: &Path,
-        args: impl IntoIterator<Item = impl Into<OsString>>,
-    ) -> Self {
-        let mut command = Self::reading(directory, ["--no-optional-locks", "--work-tree=."]);
-        command.args.extend(args.into_iter().map(Into::into));
-        command
-    }
-
     fn with_env(mut self, env: &[(&str, &str)]) -> Self {
         let env = env
             .iter()
@@ -599,7 +546,7 @@ impl GitCommand {
 
     /// The command to run with the standard library.
     pub fn std_command(&self) -> Command {
-        let mut command = poorgit_platform::command(git_program());
+        let mut command = self.git.command();
         command
             .current_dir(&self.workdir)
             .args(&self.args)
@@ -620,7 +567,16 @@ impl GitCommand {
     /// Logs the command to the command log, if it is `logged`.
     pub fn log(&self) {
         if self.logged {
-            command_log::command(&self.args);
+            self.git.log().command(&self.args);
+        }
+    }
+
+    /// Where what the command prints is logged, if it is `logged`.
+    fn output_log(&self) -> CommandLog {
+        if self.logged {
+            self.git.log().clone()
+        } else {
+            CommandLog::default()
         }
     }
 
@@ -635,7 +591,11 @@ impl GitCommand {
             .spawn()
             .with_context(|| format!("couldn't run {}", self.display()))?;
         let mut output = Vec::new();
-        let mut log = command_log::Output::new(self.logged && self.streams_output);
+        let mut log = command_log::Output::new(if self.streams_output {
+            self.output_log()
+        } else {
+            CommandLog::default()
+        });
         let mut buffer = [0; 4096];
         loop {
             let read = match std::io::Read::read(&mut reader, &mut buffer) {
@@ -765,7 +725,8 @@ impl File {
 }
 
 impl Repo {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens the repository at `path`, to run `git` in.
+    pub fn open(path: &Path, git: &GitProgram) -> Result<Self> {
         let repo = discover(path)
             .with_context(|| format!("{} is not in a git repository", path.display()))?;
         let Some(workdir) = repo.workdir() else {
@@ -779,6 +740,7 @@ impl Repo {
             .canonicalize()
             .with_context(|| format!("couldn't resolve {}", workdir.display()))?;
         Ok(Self {
+            git: git.clone(),
             repo,
             workdir,
             decoded_commits: Arc::default(),
@@ -789,12 +751,25 @@ impl Repo {
         &self.workdir
     }
 
+    /// The git it runs.
+    pub fn git(&self) -> &GitProgram {
+        &self.git
+    }
+
+    /// Has the commands it runs from now on logged to `log`.
+    pub fn logging_to(self, log: CommandLog) -> Self {
+        Self {
+            git: self.git.logging_to(log),
+            ..self
+        }
+    }
+
     /// Opens the repository again, for the config git has changed since, such as the upstream
     /// a push set: gix reads the config once, as it opens a repository. Keeps the commits decoded.
     pub fn reopen(&mut self) -> Result<()> {
         *self = Self {
             decoded_commits: self.decoded_commits.clone(),
-            ..Self::open(&self.workdir)?
+            ..Self::open(&self.workdir, &self.git)?
         };
         Ok(())
     }
@@ -894,7 +869,7 @@ impl Repo {
     /// the answer of the git that commits.
     fn config_flag(&self, key: &str) -> Result<bool> {
         let output = self
-            .reading(&["config", "--type=bool", "--get", key])
+            .reading(["config", "--type=bool", "--get", key])
             .output()?;
         // git config exits with 1 for a setting that isn't set.
         match output.status.code() {
@@ -919,7 +894,7 @@ impl Repo {
         }
         GitCommand {
             streams_output: true,
-            ..GitCommand::writing(&self.workdir, &args)
+            ..self.writing(&args)
         }
     }
 
@@ -934,14 +909,14 @@ impl Repo {
         ];
         GitCommand {
             streams_output: true,
-            ..GitCommand::writing(&self.workdir, args)
+            ..self.writing(args)
         }
     }
 
     /// Whether git runs a hook for `event`, from the hooks directory or the config, as `git
     /// hook list` finds them.
     pub fn has_hook(&self, event: &str) -> Result<bool> {
-        let output = self.reading(&["hook", "list", event]).output()?;
+        let output = self.reading(["hook", "list", event]).output()?;
         match output.status.code() {
             Some(0) => Ok(true),
             // None found.
@@ -949,7 +924,7 @@ impl Repo {
             // git before `hook list` runs only the hooks directory's, and those executable.
             _ => {
                 let path = format!("hooks/{event}");
-                let path = self.reading(&["rev-parse", "--git-path", &path]).stdout()?;
+                let path = self.reading(["rev-parse", "--git-path", &path]).stdout()?;
                 let path = self.workdir.join(path.trim().to_path()?);
                 Ok(poorgit_platform::is_executable(&path))
             }
@@ -979,14 +954,12 @@ impl Repo {
                 vec!["-m".into(), with_co_author(&message, author)]
             }
         };
-        Ok(GitCommand::writing(
-            &self.workdir,
-            keep.iter().map(ToString::to_string).chain(args),
-        ))
+        Ok(self.writing(keep.iter().map(ToString::to_string).chain(args)))
     }
 
     pub fn commands(&self) -> Commands {
         Commands {
+            git: self.git.clone(),
             workdir: self.workdir.clone(),
             object_hash: self.repo.object_hash(),
             composes_accents: self.composes_accents(),
@@ -1001,14 +974,14 @@ impl Repo {
             args.push("--no-verify");
         }
         args.extend(editing(message));
-        GitCommand::writing(&self.workdir, args)
+        self.writing(args)
     }
 
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
     /// tracked files around it.
     fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
         self.with_auto_stash(&undo::stash_message(to), || {
-            self.writing(&["checkout", "--no-overwrite-ignore", to, "--"])
+            self.writing(["checkout", "--no-overwrite-ignore", to, "--"])
                 .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
                 .stdout()?;
             Ok(())
@@ -1116,7 +1089,7 @@ impl Repo {
     /// does.
     pub fn commit_named(&self, name: &str) -> Result<String> {
         let commit = format!("{name}^{{commit}}");
-        self.reading(&[
+        self.reading([
             "rev-parse",
             "--verify",
             "--quiet",
@@ -1131,7 +1104,7 @@ impl Repo {
     /// if it was a local branch, so that `HEAD` is on it, else detached at it, as `-` does.
     pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<()> {
         let previous = self
-            .reading(&["rev-parse", "--symbolic-full-name", "@{-1}"])
+            .reading(["rev-parse", "--symbolic-full-name", "@{-1}"])
             .stdout();
         match previous
             .as_deref()
@@ -1207,7 +1180,7 @@ impl Repo {
             args.extend(at);
             args.extend(["-m", message]);
         }
-        GitCommand::writing(&self.workdir, args)
+        self.writing(args)
     }
 
     pub fn delete_tag(&self, name: &str) -> Result<()> {
@@ -1232,12 +1205,12 @@ impl Repo {
 
     /// `git fetch` of `remote` alone.
     pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
-        GitCommand::writing(&self.workdir, ["fetch", "--no-write-fetch-head", remote])
+        self.writing(["fetch", "--no-write-fetch-head", remote])
     }
 
     /// `git push` of tag `name` to `remote`.
     pub fn push_tag_command(&self, remote: &str, name: &str) -> GitCommand {
-        GitCommand::writing(&self.workdir, ["push", remote, "tag", name])
+        self.writing(["push", remote, "tag", name])
     }
 
     /// Stashes the changes to tracked files as `message`, failing where that would lose anything.
@@ -1271,7 +1244,7 @@ impl Repo {
         let mut overwritten = self.overwritten_by_reset("HEAD")?;
         if takes_untracked {
             let untracked = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
-            let untracked = self.git_on_paths(self.reading(&untracked), &overwritten)?;
+            let untracked = self.git_on_paths(self.reading(untracked), &overwritten)?;
             let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
             overwritten.retain(|path| !stashed.contains(path.as_slice()));
         }
@@ -1302,14 +1275,14 @@ impl Repo {
     /// it makes.
     fn stash_snapshot(&self, message: &str) -> Result<()> {
         let untracked = self
-            .reading(&["ls-files", "-z", "--others", "--exclude-standard"])
+            .reading(["ls-files", "-z", "--others", "--exclude-standard"])
             .stdout()?;
         // Those that end so are repositories, which git doesn't stash either.
         let untracked: Vec<&BStr> = discard::nul_separated(&untracked)
             .filter(|path| !path.ends_with(b"/"))
             .map(BStr::new)
             .collect();
-        let tracked = self.writing(&["stash", "create"]).line()?;
+        let tracked = self.writing(["stash", "create"]).line()?;
         let (tree, index) = if tracked.is_empty() {
             if untracked.is_empty() {
                 bail!("There are no changes to stash");
@@ -1326,10 +1299,10 @@ impl Repo {
         } else {
             let tree = with_temporary_index(|env| {
                 self.git_on_paths(
-                    self.writing(&["add", "--sparse", "--"]).with_env(env),
+                    self.writing(["add", "--sparse", "--"]).with_env(env),
                     &untracked,
                 )?;
-                self.writing(&["write-tree"]).with_env(env).stdout()
+                self.writing(["write-tree"]).with_env(env).stdout()
             })?;
             Some(tree.to_str_lossy().trim().to_owned())
         };
@@ -1340,7 +1313,7 @@ impl Repo {
     /// they can't be told from the unstaged ones.
     fn stash_staged(&self, message: &str) -> Result<()> {
         let plan = self.plan_reset(&Reset::Staged)?;
-        let index = self.writing(&["write-tree"]).line()?;
+        let index = self.writing(["write-tree"]).line()?;
         self.store_stash("HEAD", &index, &index, None, message)?;
         let Err(error) = self.carry_out_reset(&plan) else {
             return Ok(());
@@ -1357,8 +1330,8 @@ impl Repo {
         if plan.losses().is_empty() {
             bail!("There are no unstaged changes to stash");
         }
-        let changes = self.writing(&["stash", "create"]).line()?;
-        let index = self.writing(&["write-tree"]).line()?;
+        let changes = self.writing(["stash", "create"]).line()?;
+        let index = self.writing(["write-tree"]).line()?;
         let base = self.commit_tree(&index, &["HEAD"], "staged changes")?;
         let tree = format!("{changes}^{{tree}}");
         self.store_stash(&base, &tree, &index, None, message)?;
@@ -1382,7 +1355,7 @@ impl Repo {
             Head::Detached(_) => "(no branch)".into(),
         };
         let at = self
-            .reading(&["log", "-1", "--no-show-signature", "--format=%h %s"])
+            .reading(["log", "-1", "--no-show-signature", "--format=%h %s"])
             .line()?;
         let at = format!("{branch}: {at}");
         let message = match message.trim() {
@@ -1403,8 +1376,7 @@ impl Repo {
     fn commit_tree(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
         let parents = parents.iter().flat_map(|parent| ["-p", *parent]);
         let args = ["commit-tree", tree, "-m", message].into_iter();
-        self.writing(&args.chain(parents).collect::<Vec<_>>())
-            .line()
+        self.writing(args.chain(parents).collect::<Vec<_>>()).line()
     }
 
     /// The index of the stash entry of commit `hash`, which changes as others come and go.
@@ -1432,7 +1404,7 @@ impl Repo {
     /// Gives stash entry `index` a new message, as lazygit does: dropped, then stored again with
     /// it, which makes it the newest.
     pub fn stash_rename(&self, index: usize, message: &str) -> Result<()> {
-        let hash = self.reading(&["rev-parse", &stash_ref(index)]).line()?;
+        let hash = self.reading(["rev-parse", &stash_ref(index)]).line()?;
         self.stash_drop(index)?;
         let mut args = vec!["stash", "store"];
         let message = message.trim();
@@ -1499,7 +1471,7 @@ impl Repo {
     /// with conflicts and submodules.
     pub fn unstaged_files(&self) -> Result<Vec<BString>> {
         let changed = self
-            .reading(&[
+            .reading([
                 "diff",
                 "--name-only",
                 "-z",
@@ -1630,7 +1602,7 @@ impl Repo {
         );
         let optional_locks = if may_write_index { "1" } else { "0" };
         let output = self
-            .reading(&[
+            .reading([
                 "status",
                 "--porcelain",
                 "-z",
@@ -1667,7 +1639,7 @@ impl Repo {
         git_dir_arg.push(git_dir.canonicalize()?);
         let git_dir_arg = git_dir_arg.as_os_str();
         let branch = self
-            .reading(&[
+            .reading([
                 git_dir_arg,
                 "symbolic-ref".as_ref(),
                 "-q".as_ref(),
@@ -1681,7 +1653,7 @@ impl Repo {
             return Ok(Head::Branch(name.to_str_lossy().into_owned()));
         }
         let id = self
-            .reading(&[
+            .reading([
                 git_dir_arg,
                 "rev-parse".as_ref(),
                 "--short".as_ref(),
@@ -1707,7 +1679,7 @@ impl Repo {
 
     pub(crate) fn ref_id(&self, name: &str) -> Result<String> {
         if self.uses_reftable() {
-            return self.reading(&["rev-parse", "--verify", name]).line();
+            return self.reading(["rev-parse", "--verify", name]).line();
         }
         Ok(self.repo.find_reference(name)?.peel_to_id()?.to_string())
     }
@@ -1716,7 +1688,7 @@ impl Repo {
     /// `git for-each-ref` tells a missing ref from a failure.
     fn cli_root_ref(&self, name: &str) -> Result<Option<gix::ObjectId>> {
         let output = self
-            .reading(&[
+            .reading([
                 "for-each-ref",
                 "--include-root-refs",
                 "--format=%(objectname)",
@@ -1759,13 +1731,13 @@ impl Repo {
 
     /// The names of the tags at commit `hash`, a line each.
     pub fn tags_at(&self, hash: &str) -> Result<String> {
-        self.reading(&["tag", "--points-at", hash]).line()
+        self.reading(["tag", "--points-at", hash]).line()
     }
 
     /// What `git show` prints of commit `hash`, to copy.
     pub fn shown_commit(&self, hash: &str) -> Result<String> {
         let args = ["show", "--no-color", "--no-ext-diff", hash, "--"];
-        Ok(self.reading(&args).stdout()?.to_str_lossy().into_owned())
+        Ok(self.reading(args).stdout()?.to_str_lossy().into_owned())
     }
 
     /// The diff of the changes to tracked files at `paths`, or to all of them without any, to
@@ -1819,7 +1791,7 @@ impl Repo {
         if self.repo.index_or_empty()?.entry_by_path(path).is_some() {
             return self.stage_indexed(&[path]);
         }
-        self.git_on_paths(self.writing(&["add", "--"]), &[path])?;
+        self.git_on_paths(self.writing(["add", "--"]), &[path])?;
         Ok(())
     }
 
@@ -1837,7 +1809,7 @@ impl Repo {
         // `git add` refuses a path under a link, which can have taken its directory's place.
         self.remove_from_index(&gone)?;
         // `--update` keeps git from adding what is in a directory that took a file's place.
-        self.git_on_paths(self.writing(&["add", "--update", "--"]), &others)?;
+        self.git_on_paths(self.writing(["add", "--update", "--"]), &others)?;
         Ok(())
     }
 
@@ -1858,7 +1830,7 @@ impl Repo {
             }
         }
         self.remove_from_index(&new)?;
-        self.git_on_paths(self.writing(&["reset", "--"]), &committed)?;
+        self.git_on_paths(self.writing(["reset", "--"]), &committed)?;
         Ok(())
     }
 
@@ -1867,20 +1839,20 @@ impl Repo {
     /// checkout, and while `.gitmodules` has changes.
     fn remove_from_index(&self, paths: &[impl AsRef<BStr>]) -> Result<()> {
         self.git_on_paths(
-            self.writing(&["update-index", "--force-remove", "--"]),
+            self.writing(["update-index", "--force-remove", "--"]),
             paths,
         )?;
         Ok(())
     }
 
     /// A git command in the working tree that only reads.
-    fn reading(&self, args: &[impl AsRef<OsStr>]) -> GitCommand {
-        GitCommand::reading(&self.workdir, args.iter().map(AsRef::as_ref))
+    fn reading(&self, args: impl IntoIterator<Item = impl Into<OsString>>) -> GitCommand {
+        self.git.reading(&self.workdir, args)
     }
 
     /// A git command in the working tree that changes something.
-    fn writing(&self, args: &[impl AsRef<OsStr>]) -> GitCommand {
-        GitCommand::writing(&self.workdir, args.iter().map(AsRef::as_ref))
+    fn writing(&self, args: impl IntoIterator<Item = impl Into<OsString>>) -> GitCommand {
+        self.git.writing(&self.workdir, args)
     }
 
     /// Runs git in the working tree for what it changes rather than what it prints.
@@ -1908,14 +1880,14 @@ fn gix_writes_all_of(index: &gix::index::State) -> bool {
 
 /// The git dir of the repository checked out in `directory`, and the one it shares with its other
 /// worktrees, as git finds them. Fails if git doesn't trust who owns it.
-fn repository_in(directory: &Path) -> Result<[PathBuf; 2]> {
+fn repository_in(git: &GitProgram, directory: &Path) -> Result<[PathBuf; 2]> {
     let args = [
         "rev-parse",
         "--path-format=absolute",
         "--git-dir",
         "--git-common-dir",
     ];
-    let dirs = GitCommand::reading_repository(directory, args).stdout()?;
+    let dirs = git.reading_repository(directory, args).stdout()?;
     let [found, common_dir] = dirs.lines().collect::<Vec<_>>()[..] else {
         bail!("git gave no git dir for {}", directory.display());
     };
@@ -1953,6 +1925,7 @@ fn failure_output(output: &Output) -> &[u8] {
 /// where it is, so that they can be made while it is busy.
 #[derive(Debug, Clone)]
 pub struct Commands {
+    git: GitProgram,
     workdir: PathBuf,
     object_hash: gix::hash::Kind,
     composes_accents: bool,
@@ -1963,10 +1936,25 @@ impl Commands {
         &self.workdir
     }
 
+    /// The git they run.
+    pub fn git(&self) -> &GitProgram {
+        &self.git
+    }
+
+    /// As `Repo::reading`.
+    fn reading(&self, args: impl IntoIterator<Item = impl Into<OsString>>) -> GitCommand {
+        self.git.reading(&self.workdir, args)
+    }
+
+    /// As `Repo::writing`.
+    fn writing(&self, args: impl IntoIterator<Item = impl Into<OsString>>) -> GitCommand {
+        self.git.writing(&self.workdir, args)
+    }
+
     /// git's `core.editor` as its config files set it. gix would fold `$GIT_EDITOR` in, which
     /// lazygit only turns to when `core.editor` is unset.
     pub fn core_editor(&self) -> Option<String> {
-        let command = GitCommand::reading(&self.workdir, ["config", "--get", "core.editor"]);
+        let command = self.reading(["config", "--get", "core.editor"]);
         let editor = command.stdout().ok()?;
         Some(editor.to_str_lossy().trim().to_owned()).filter(|editor| !editor.is_empty())
     }
@@ -1993,7 +1981,7 @@ impl Commands {
         .to_vec();
         args.extend(commit.map(OsString::from));
         args.extend(["--".into(), path.into()]);
-        let mut command = GitCommand::reading(worktree, args);
+        let mut command = self.git.reading(worktree, args);
         // It overrides `--unified`.
         command.env.push(("GIT_DIFF_OPTS".into(), String::new()));
         Ok(command.stdout()?.to_str_lossy().into_owned())
@@ -2089,8 +2077,8 @@ impl Commands {
             "advice.statusHints=false",
             "status",
         ];
-        repository_in(&directory)?;
-        Ok(Some(GitCommand::reading_repository(&directory, args)))
+        repository_in(&self.git, &directory)?;
+        Ok(Some(self.git.reading_repository(&directory, args)))
     }
 
     /// The `git show` of commit `hash`, its stat then its patch, limited to `paths` if there are
@@ -2134,7 +2122,7 @@ impl Commands {
             ToolDiff::Commit(hash) => {
                 let parent = format!("{hash}^");
                 let find = ["rev-parse", "--verify", "--quiet", &parent];
-                let has_parent = GitCommand::reading(&self.workdir, find).stdout().is_ok();
+                let has_parent = self.reading(find).stdout().is_ok();
                 args.extend(self.diff_ends(has_parent.then_some(&parent), hash));
             }
             ToolDiff::Between { from, to } => args.extend(self.diff_ends(from.as_deref(), to)),
@@ -2198,28 +2186,25 @@ impl Commands {
             color_arg(options),
             stash_ref(index).into(),
         ]);
-        GitCommand::reading(&self.workdir, args)
+        self.reading(args)
     }
 
     /// The log of `branch`, or of every ref without one. It is in the format of lazygit's default
     /// log, but with each commit's parents after its hash and in the order of `--graph`, for
     /// `poorgit-renderer`'s `LogGraph` to draw one.
     pub fn log_command(&self, branch: Option<&str>) -> GitCommand {
-        GitCommand::reading(
-            &self.workdir,
-            [
-                "log",
-                "--topo-order",
-                "--parents",
-                "--color=always",
-                "--abbrev-commit",
-                "--decorate",
-                "--date=relative",
-                "--pretty=medium",
-                branch.unwrap_or("--all"),
-                "--",
-            ],
-        )
+        self.reading([
+            "log",
+            "--topo-order",
+            "--parents",
+            "--color=always",
+            "--abbrev-commit",
+            "--decorate",
+            "--date=relative",
+            "--pretty=medium",
+            branch.unwrap_or("--all"),
+            "--",
+        ])
     }
 
     /// The log that `command` shows, a git command as the user's config has it. Without a shell, as
@@ -2230,7 +2215,7 @@ impl Commands {
         else {
             anyhow::bail!("{command:?} isn't a git command");
         };
-        Ok(GitCommand::reading(&self.workdir, args))
+        Ok(self.reading(args))
     }
 
     fn command_on_paths(&self, mut args: Vec<OsString>, paths: &[&BStr]) -> Result<GitCommand> {
@@ -2254,7 +2239,7 @@ impl Commands {
         } else {
             args.extend(paths);
         }
-        Ok(GitCommand::reading(&self.workdir, args))
+        Ok(self.reading(args))
     }
 }
 

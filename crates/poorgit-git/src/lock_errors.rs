@@ -164,7 +164,7 @@ fn was_last_todo_rescheduled(git_dir: &std::path::Path, comment_char: char) -> b
 mod tests {
     use super::*;
     use crate::Repo;
-    use crate::test_support::{ISOLATED, git, open_repo};
+    use crate::test_support::{ISOLATED, git, git_program, open_repo};
     use anyhow::bail;
     use pretty_assertions::assert_eq;
 
@@ -257,7 +257,7 @@ mod tests {
                 git_dir: git_dir.clone(),
                 comment_char: '#',
             },
-            ..GitCommand::writing(dir.path(), ["rebase", "--interactive", "main"])
+            ..git_program().writing(dir.path(), ["rebase", "--interactive", "main"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(
@@ -322,7 +322,7 @@ mod tests {
             on_lock_error: LockRecovery::RetryUntilProgress {
                 progress: progress_file.clone(),
             },
-            ..GitCommand::writing(dir.path(), ["am", "--continue"])
+            ..git_program().writing(dir.path(), ["am", "--continue"])
         };
         let before = progress(&command.on_lock_error);
         assert_eq!(recover(&command, &before), Some(command.clone()));

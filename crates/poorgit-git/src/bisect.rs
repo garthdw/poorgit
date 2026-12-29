@@ -217,7 +217,7 @@ impl Repo {
     /// Tells git that `revision` is `term`, one of the bisect's, or that it can't be tested with
     /// `skip`, after which git checks out the next commit to test.
     pub fn mark_bisected(&self, revision: &str, term: &str) -> Result<()> {
-        let command = self.writing(&["bisect", term, revision]);
+        let command = self.writing(["bisect", term, revision]);
         let output = command.output()?;
         // It also fails once only skipped commits are left to test, which it says on stdout.
         if !output.stderr.trim().is_empty() {

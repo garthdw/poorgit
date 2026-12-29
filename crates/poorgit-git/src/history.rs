@@ -774,7 +774,7 @@ impl Repo {
         let limit = (limit != usize::MAX).then(|| format!("--max-count={limit}"));
         let command = ["rev-list".to_owned()].into_iter().chain(limit);
         let args: Vec<String> = command.chain(args.iter().cloned()).collect();
-        self.reading(&[args.as_slice(), &["--".to_owned()]].concat())
+        self.reading([args.as_slice(), &["--".to_owned()]].concat())
             .stdout()?
             .lines()
             .map(|hash| Ok(ObjectId::from_hex(hash)?))
@@ -1325,7 +1325,7 @@ impl Repo {
     }
 
     fn cli_tags(&self) -> Result<Vec<Tag>> {
-        let output = self.reading(&[
+        let output = self.reading([
             "for-each-ref",
             "--sort=-creatordate",
             "--format=%(refname:strip=2)%01%(objectname)%01%(*objectname)%01%(contents:subject)",
@@ -1385,7 +1385,7 @@ impl Repo {
 
     fn cli_reflog(&self, reference: &str) -> Result<Vec<ReflogEntry>> {
         let output = self
-            .reading(&[
+            .reading([
                 "log",
                 "-g",
                 "-z",
@@ -1604,7 +1604,7 @@ impl Repo {
 
     fn cli_refs(&self) -> Result<Refs> {
         let output = self
-            .reading(&[
+            .reading([
                 "for-each-ref",
                 "--format=%(objectname) %(*objectname) %(objecttype) %(*objecttype) %(refname)",
             ])

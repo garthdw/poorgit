@@ -144,7 +144,7 @@ impl Repo {
         let mut merged = OsString::from("AUTO_MERGE:");
         merged.push(gix::path::from_bstr(path)?.as_os_str());
         let output = self
-            .reading(&["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
+            .reading(["cat-file".as_ref(), "blob".as_ref(), merged.as_os_str()])
             .output()?;
         Ok(output.status.success() && has_conflict_markers(&output.stdout.to_str_lossy(), size))
     }
@@ -187,13 +187,13 @@ impl Repo {
         ];
         let merged = self
             .repo
-            .write_blob(self.reading(&args).stdout()?)?
+            .write_blob(self.reading(args).stdout()?)?
             .to_string();
         let mut filter_path = OsString::from("--path=");
         filter_path.push(os_path.as_os_str());
         // Encoded as the working tree has it, for staging to decode again.
         let merged = self
-            .reading(&[
+            .reading([
                 "cat-file".as_ref(),
                 "--filters".as_ref(),
                 filter_path.as_os_str(),
@@ -209,7 +209,7 @@ impl Repo {
     pub fn resolve_whole(&self, path: &BStr, resolution: Resolution) -> Result<()> {
         if resolution == Resolution::Delete {
             if self.file_at(path)?.is_some() {
-                self.git_on_paths(self.writing(&["rm", "--"]), &[path])?;
+                self.git_on_paths(self.writing(["rm", "--"]), &[path])?;
             } else {
                 // `git rm` would delete what a link in the path leads to.
                 self.remove_from_index(&[path])?;
@@ -239,12 +239,12 @@ impl Repo {
             _ => bail!("Can't keep '{path}', as it isn't there"),
         };
         if let Some(side) = side {
-            self.git_on_paths(self.writing(&["checkout", side, "--"]), &[path])?;
+            self.git_on_paths(self.writing(["checkout", side, "--"]), &[path])?;
         }
         // Without `--ignore-removal` it would stage the deletion of a file that has gone since, and
         // without `--force` it fails in an ignored directory, though it stages the file.
         self.git_on_paths(
-            self.writing(&["add", "--force", "--ignore-removal", "--"]),
+            self.writing(["add", "--force", "--ignore-removal", "--"]),
             &[path],
         )?;
         Ok(())
@@ -327,7 +327,7 @@ impl Repo {
 
     /// `git mergetool`, for the terminal.
     pub fn mergetool_command(&self) -> GitCommand {
-        GitCommand::writing(&self.workdir, ["mergetool"])
+        self.writing(["mergetool"])
     }
 }
 

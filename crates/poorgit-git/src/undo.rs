@@ -83,7 +83,7 @@ impl Repo {
     fn keeps_files_resetting_back(&self, to: &str) -> Result<bool> {
         let between = ["diff-tree", "-r", "-z", "--no-renames", "--name-only"];
         let between = self
-            .reading(&[&between[..], &["HEAD", to, "--"]].concat())
+            .reading([&between[..], &["HEAD", to, "--"]].concat())
             .stdout()?;
         let paths: Vec<BString> = nul_separated(&between).map(BString::from).collect();
         let on_disk = [
@@ -112,7 +112,7 @@ impl Repo {
                 .iter()
                 .filter(|path| !in_index[0].contains(*path))
                 .collect();
-            self.git_on_paths(self.writing(&["reset", "--quiet", to, "--"]), &unstaged)?;
+            self.git_on_paths(self.writing(["reset", "--quiet", to, "--"]), &unstaged)?;
         } else if let Some(path) = changed {
             bail!(
                 "{path} has changed since, and resetting back could conflict with that. Stash it \
@@ -126,7 +126,7 @@ impl Repo {
     /// The files that the index has otherwise than `commit`.
     fn staged_against(&self, commit: &str) -> Result<BTreeSet<BString>> {
         let staged = self
-            .reading(&[
+            .reading([
                 "diff-index",
                 "--cached",
                 "-z",

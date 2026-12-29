@@ -64,7 +64,7 @@ impl Repo {
 
     /// Clones `url` to `path` as submodule `name`, and stages it, as lazygit's `Add`.
     pub fn add_submodule_command(&self, name: &str, path: &str, url: &str) -> GitCommand {
-        self.writing(&[
+        self.writing([
             "submodule",
             "add",
             "--force",
@@ -78,7 +78,7 @@ impl Repo {
 
     /// Has git's config know where submodule `name`, or each of them, is cloned from.
     pub fn init_submodules(&self, name: Option<&str>) -> Result<()> {
-        let init = self.writing(&["submodule", "init", "--"]);
+        let init = self.writing(["submodule", "init", "--"]);
         match name {
             Some(name) => self.on_submodule(init, name)?.stdout()?,
             None => init.stdout()?,
@@ -88,7 +88,7 @@ impl Repo {
 
     /// Checks out the commit that the index has of submodule `name`, cloning it if need be.
     pub fn update_submodule_command(&self, name: &str) -> Result<GitCommand> {
-        self.on_submodule(self.writing(&["submodule", "update", "--init", "--"]), name)
+        self.on_submodule(self.writing(["submodule", "update", "--init", "--"]), name)
     }
 
     /// As `update_submodule_command` of each submodule that is initialised, or `recursively` of
@@ -106,7 +106,7 @@ impl Repo {
     pub fn set_submodule_url(&self, name: &str, url: &str) -> Result<()> {
         let key = format!("submodule.{name}.url");
         self.run_git(&["config", "--file", ".gitmodules", &key, url])?;
-        self.on_submodule(self.writing(&["submodule", "sync", "--"]), name)?
+        self.on_submodule(self.writing(["submodule", "sync", "--"]), name)?
             .stdout()?;
         Ok(())
     }
@@ -135,15 +135,15 @@ impl Repo {
         let git_dir = self.submodule_git_dir(name)?;
         // First, as git refuses while `.gitmodules` has changes that aren't staged.
         if self.is_submodule(path.as_bstr())? {
-            self.git_on_paths(self.writing(&["rm", "--force", "--quiet", "--"]), &[path])?;
+            self.git_on_paths(self.writing(["rm", "--force", "--quiet", "--"]), &[path])?;
         } else {
             let unchanged = ["diff", "--quiet", "--", ".gitmodules"];
-            if self.reading(&unchanged).stdout().is_err() {
+            if self.reading(unchanged).stdout().is_err() {
                 bail!("Stage or discard your changes to .gitmodules first");
             }
             let checkout = self.submodule(name)?.path;
             // `.gitmodules` can name any directory.
-            if let Ok([found, _]) = repository_in(&checkout)
+            if let Ok([found, _]) = repository_in(&self.git, &checkout)
                 && git_dir.exists()
                 && found.canonicalize()? == git_dir.canonicalize()?
             {
@@ -161,7 +161,7 @@ impl Repo {
             self.run_git(&["add", "--update", "--", ".gitmodules"])?;
         }
         let config = self
-            .reading(&["config", "--local", "--name-only", "--list"])
+            .reading(["config", "--local", "--name-only", "--list"])
             .stdout()?;
         let prefix = format!("{section}.");
         if config.lines().any(|key| key.starts_with(prefix.as_bytes())) {
