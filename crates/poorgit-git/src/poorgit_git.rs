@@ -89,6 +89,7 @@ pub use sync::{
     RepoSync, Stopper, Unpushed,
 };
 pub use tags::{RepoTags, Tag};
+pub use undo::RepoUndo;
 pub use watch::Watch;
 pub use worktrees::{RepoWorktrees, Worktree};
 

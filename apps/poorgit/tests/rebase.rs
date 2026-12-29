@@ -1845,10 +1845,10 @@ fn undoes_and_redoes_a_rebase_onto_a_branch() -> Result<()> {
         assert_eq!(rebase_onto(&repo, &onto_main())?, Ran::Done);
         let after = repo.head_hash()?;
         let step = undo::undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
-        repo.take_undo_step(&step, false)?;
+        repo.undo().take_step(&step, false)?;
         assert_eq!(repo.head_hash()?, before, "{script}");
         let step = undo::redo(&repo.history().reflog("HEAD")?).context("nothing to redo")?;
-        repo.take_undo_step(&step, true)?;
+        repo.undo().take_step(&step, true)?;
         assert_eq!(repo.head_hash()?, after, "{script}");
         assert_eq!(git(dir.path(), &["status", "--porcelain"])?, "");
     }

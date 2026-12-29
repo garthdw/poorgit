@@ -1157,7 +1157,7 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 let result = repo
                     .check_head_is_still(head.as_deref())
-                    .and_then(|()| repo.take_undo_step(&step, direction.is_redo()))
+                    .and_then(|()| repo.undo().take_step(&step, direction.is_redo()))
                     .map_err(error_text);
                 Event::Undone { direction, result }
             }
