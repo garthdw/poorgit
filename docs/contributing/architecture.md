@@ -77,6 +77,7 @@ Library crates name their root after the crate (`[lib] path = "src/poorgit_term.
 
 - The frontends are at the top: only `poorgit` depends on `poorgit-ui`, and only the Swift package uses `poorgit-ffi`. `poorgit-bridge` is below the frontends that aren't written in Rust, and never depends on UniFFI. `poorgit-json` only translates its commands and events.
 - `poorgit-core` never depends on ratatui or crossterm. `apps/poorgit/tests/dependencies.rs` fails if any crate but `poorgit` and `poorgit-ui` is built from either.
+- Only `poorgit-term` depends on libghostty-vt, only `poorgit-git` on gix, and only `poorgit-term`, `poorgit-diff`, `poorgit-renderer` and `poorgit-ui` on osc1717e, tests included. The same file checks it. A crate above takes the types of the one that owns the library, such as `poorgit_term::Style`.
 - `poorgit-core` depends on `poorgit-hosting` and `poorgit-agents` only with the [features](internals/core.md#capabilities-and-optional-features) that need them.
 - Frontends (`poorgit-ui`, `poorgit-ffi`, `poorgit-json`) and `poorgit-bridge` keep explicit dependencies on leaf crates rather than importing them through `poorgit-core` re-exports.
 - Leaf crates stay ignorant of `Session`, `Command`, and `Event`.
