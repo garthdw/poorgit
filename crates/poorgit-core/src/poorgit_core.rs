@@ -308,7 +308,7 @@ pub fn read_snapshot(
             aborted_merge: repo.aborted_merge()?,
             bisect,
             worktrees: repo.worktrees()?,
-            submodules: repo.submodules()?,
+            submodules: repo.submodules().list()?,
         };
         let files = status
             .join()

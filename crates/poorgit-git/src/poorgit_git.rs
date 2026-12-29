@@ -71,7 +71,7 @@ pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
 pub use stash::{RepoStash, StashKind};
 pub use status::{File, RepoWorkingTree};
-pub use submodules::Submodule;
+pub use submodules::{RepoSubmodules, Submodule};
 pub use sync::{
     Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
     Stopper, Unpushed,

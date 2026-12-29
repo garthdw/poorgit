@@ -455,23 +455,23 @@ pub fn discard(
         }
         DiscardOp::Submodule(path) => {
             started();
-            repo.reset_submodule(path.as_bytes().as_bstr())?;
+            repo.submodules().reset(path.as_bytes().as_bstr())?;
         }
         DiscardOp::RemoveSubmodule(name) => {
-            let losses = repo.submodule_losses(name)?;
+            let losses = repo.submodules().losses(name)?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.remove_submodule(name, &losses)?;
+            repo.submodules().remove(name, &losses)?;
         }
         DiscardOp::DeinitSubmodules => {
-            let losses = repo.deinit_losses()?;
+            let losses = repo.submodules().deinit_losses()?;
             if asks(&losses) {
                 return Err(LossFailure::Losing(losses));
             }
             started();
-            repo.deinit_submodules(&losses)?;
+            repo.submodules().deinit(&losses)?;
         }
         DiscardOp::Worktree(path) => {
             let losses = repo.worktree_losses(path)?;

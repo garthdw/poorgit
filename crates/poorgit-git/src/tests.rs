@@ -790,14 +790,14 @@ fn lists_worktrees_and_submodules_in_a_reftable_repository() -> Result<()> {
             (Some("linked".into()), String::new()),
         ]
     );
-    assert_eq!(repo.submodules()?, []);
+    assert_eq!(repo.submodules().list()?, []);
     scratch.write(
         ".gitmodules",
         "[submodule \"lib\"]\n\tpath = lib\n\turl = ./lib\n",
     )?;
     scratch.git(&["add", ".gitmodules"])?;
     std::fs::remove_file(scratch.path().join(".gitmodules"))?;
-    let submodules = open_repo(scratch.path())?.submodules()?;
+    let submodules = open_repo(scratch.path())?.submodules().list()?;
     assert_eq!(submodules.len(), 1, "the index still has `.gitmodules`");
     Ok(())
 }
@@ -4275,7 +4275,7 @@ fn lists_submodules_where_they_are() -> Result<()> {
     upstream.write("a", "a\n")?;
     upstream.commit_all("one")?;
     let scratch = Scratch::new(&[])?;
-    assert_eq!(open_repo(scratch.path())?.submodules()?, []);
+    assert_eq!(open_repo(scratch.path())?.submodules().list()?, []);
     scratch.git(&[
         "submodule",
         "-q",
@@ -4285,7 +4285,7 @@ fn lists_submodules_where_they_are() -> Result<()> {
     ])?;
     let repo = open_repo(scratch.path())?;
     assert_eq!(
-        repo.submodules()?,
+        repo.submodules().list()?,
         [Submodule {
             name: "deps/lib".into(),
             path: repo.workdir().join("deps/lib"),

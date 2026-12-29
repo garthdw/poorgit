@@ -665,7 +665,7 @@ fn resets_a_submodule_whose_name_has_decomposed_accents() -> Result<()> {
          git commit -qm sub; git config core.precomposeunicode true; echo 2 >> $N/x",
     )?;
     assert_eq!(statuses(&repo)?, [" M e\u{301}"]);
-    repo.reset_submodule("e\u{301}".into())?;
+    repo.submodules().reset("e\u{301}".into())?;
     assert_eq!(statuses(&repo)?, [""; 0]);
     let stash = git(&dir.path().join("e\u{301}"), &["stash", "list"])?;
     assert_eq!(stash.lines().count(), 1);
@@ -1072,7 +1072,7 @@ fn resets_a_submodule_not_checked_out_without_stashing_around_it() -> Result<()>
     ))?;
     assert_eq!(std::fs::read_dir(dir.path().join("lib"))?.count(), 0);
     // What git then does of the submodule's URL doesn't matter here.
-    drop(repo.reset_submodule(b"lib".as_bstr()));
+    drop(repo.submodules().reset(b"lib".as_bstr()));
     assert_eq!(git(dir.path(), &["stash", "list"])?, "");
     assert!(statuses(&repo)?.contains(&" M x".to_owned()));
     Ok(())
@@ -1082,7 +1082,7 @@ fn resets_a_submodule_not_checked_out_without_stashing_around_it() -> Result<()>
 fn resets_a_new_submodule_to_what_is_staged() -> Result<()> {
     let (dir, repo) = repo_after(&format!("{ADD_SUBMODULE} echo 2 >> lib/x"))?;
     assert_eq!(statuses(&repo)?, ["A  .gitmodules", "AM lib"]);
-    repo.reset_submodule(b"lib".as_bstr())?;
+    repo.submodules().reset(b"lib".as_bstr())?;
     assert_eq!(statuses(&repo)?, ["A  .gitmodules", "A  lib"]);
     let stash = git(&dir.path().join("lib"), &["stash", "list"])?;
     assert_eq!(stash.lines().count(), 1);

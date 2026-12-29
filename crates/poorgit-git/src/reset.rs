@@ -172,7 +172,7 @@ impl RepoReset<'_> {
             Reset::Everything => {
                 self.run("HEAD", ResetMode::Hard, None)?;
                 for path in self.repo.modes_in_head(&plan.submodules)?.keys() {
-                    self.repo.reset_submodule(path.as_bstr())?;
+                    self.repo.submodules().reset(path.as_bstr())?;
                 }
                 Ok(())
             }

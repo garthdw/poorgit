@@ -61,7 +61,7 @@ fn refresh(c: &mut Criterion) {
     group.bench_function("reflog", |b| b.iter(|| repo.reflog("HEAD")));
     group.bench_function("stash", |b| b.iter(|| repo.reflog("refs/stash")));
     group.bench_function("worktrees", |b| b.iter(|| repo.worktrees()));
-    group.bench_function("submodules", |b| b.iter(|| repo.submodules()));
+    group.bench_function("submodules", |b| b.iter(|| repo.submodules().list()));
     group.bench_function("reopen", |b| b.iter(|| repo.reopen()));
     // As the UI's `read_snapshot` reads them: status beside the rest.
     group.bench_function("snapshot", |b| {
@@ -100,7 +100,7 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.rebased_branch();
     repo.rebasing_commits()?;
     repo.worktrees()?;
-    repo.submodules()?;
+    repo.submodules().list()?;
     Ok(())
 }
 
