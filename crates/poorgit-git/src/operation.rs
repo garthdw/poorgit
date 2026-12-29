@@ -86,10 +86,23 @@ pub fn stopped_for_conflicts(output: &str) -> bool {
         .any(|message| output.contains(message))
 }
 
+/// The merge, rebase, cherry-pick or revert under way.
+#[derive(Clone, Copy)]
+pub struct RepoOperation<'repo> {
+    pub(crate) repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The merge, rebase, cherry-pick or revert under way.
+    pub fn operation(&self) -> RepoOperation<'_> {
+        RepoOperation { repo: self }
+    }
+}
+
+impl RepoOperation<'_> {
     /// What is under way, as lazygit's `GetWorkingTreeState` finds it.
-    pub fn operation(&self) -> Option<Operation> {
-        let git_dir = self.gix.git_dir();
+    pub fn current(&self) -> Option<Operation> {
+        let git_dir = self.repo.gix.git_dir();
         let has = |path: &str| git_dir.join(path).exists();
         let sequencer = self.sequencer_command();
         if self.stopped_at("REVERT_HEAD").is_some() || sequencer == Some(TodoCommand::Revert) {
@@ -115,13 +128,13 @@ impl Repo {
 
     /// Where what is under way has stopped, if anything is.
     pub fn stop(&self) -> Option<Stop> {
-        let operation = self.operation()?;
+        let operation = self.current()?;
         let read = |path: &str| {
-            let content = std::fs::read(self.gix.git_dir().join(path)).unwrap_or_default();
+            let content = std::fs::read(self.repo.gix.git_dir().join(path)).unwrap_or_default();
             content.as_bstr().to_string()
         };
         let picking = |head| format!("{:?} {}", self.stopped_at(head), read("sequencer/todo"));
-        let rebase = self.rebase_id();
+        let rebase = self.repo.rebase_id();
         let of_operation = match operation {
             // A merge that a rebase makes again is a step of it.
             Operation::Merge if rebase.is_none() => read("MERGE_HEAD"),
@@ -141,15 +154,15 @@ impl Repo {
     /// The commit that `head`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`, names, if git stopped at
     /// one. It is a file, or in a reftable repository a ref.
     pub(crate) fn stopped_at(&self, head: &str) -> Option<String> {
-        if self.uses_reftable() {
-            return Some(self.cli_root_ref(head).ok()??.to_string());
+        if self.repo.uses_reftable() {
+            return Some(self.repo.cli_root_ref(head).ok()??.to_string());
         }
-        let commit = std::fs::read_to_string(self.gix.git_dir().join(head)).ok()?;
+        let commit = std::fs::read_to_string(self.repo.gix.git_dir().join(head)).ok()?;
         Some(commit.trim().to_owned())
     }
 
     pub(crate) fn check_nothing_under_way(&self) -> Result<()> {
-        if let Some(operation) = self.operation() {
+        if let Some(operation) = self.current() {
             let name = match operation {
                 Operation::ApplyPatches => "patch series",
                 _ => operation.command(),
@@ -165,14 +178,14 @@ impl Repo {
     /// conflicted, which `stopped-sha` names, and where git couldn't commit it, as a lock error
     /// stops it, without writing `stopped-sha`, which the last todo done names.
     pub(crate) fn belongs_to_rebase(&self, head: &str) -> bool {
-        let rebase = self.rebase_merge_dir();
+        let rebase = self.repo.rebase_merge_dir();
         let names = |hash: &str| !hash.is_empty() && head.starts_with(hash);
         if std::fs::read_to_string(rebase.join("stopped-sha"))
             .is_ok_and(|stopped| names(stopped.trim()))
         {
             return true;
         }
-        let done = self.done_todos().ok().flatten().unwrap_or_default();
+        let done = self.repo.done_todos().ok().flatten().unwrap_or_default();
         done.last().is_some_and(|todo| names(&todo.commit))
     }
 
@@ -180,13 +193,14 @@ impl Repo {
     /// copies it from `message-squash` for, rather than of a squash merge.
     fn squash_belongs_to_rebase(&self) -> bool {
         let read = |path: PathBuf| std::fs::read(path).ok();
-        read(self.rebase_merge_dir().join("message-squash"))
-            .is_some_and(|message| read(self.gix.git_dir().join("SQUASH_MSG")) == Some(message))
+        read(self.repo.rebase_merge_dir().join("message-squash")).is_some_and(|message| {
+            read(self.repo.gix.git_dir().join("SQUASH_MSG")) == Some(message)
+        })
     }
 
     /// `git <operation> --continue`, `--skip` or `--abort`, keeping the messages git suggests
     /// rather than opening an editor for them.
-    pub fn operation_command(&self, operation: Operation, step: OperationStep) -> GitCommand {
+    pub fn command(&self, operation: Operation, step: OperationStep) -> GitCommand {
         let step = match step {
             OperationStep::Continue => "--continue",
             OperationStep::Skip => "--skip",
@@ -199,14 +213,14 @@ impl Repo {
             (Operation::SquashMerge, "--abort") => &["reset", "--merge"],
             _ => &[operation.command(), step],
         };
-        let mut command = self.writing(args);
+        let mut command = self.repo.writing(args);
         command.env.extend(english_without_editor());
         let progress = |file: &str| LockRecovery::RetryUntilProgress {
-            progress: self.gix.git_dir().join(file),
+            progress: self.repo.gix.git_dir().join(file),
         };
         command.on_lock_error = match (operation, step) {
             (_, "--abort") | (Operation::Merge | Operation::SquashMerge, _) => LockRecovery::Retry,
-            (Operation::Rebase, _) => self.resume_rebase(),
+            (Operation::Rebase, _) => self.repo.resume_rebase(),
             (Operation::CherryPick | Operation::Revert, _) => progress("sequencer/todo"),
             (Operation::ApplyPatches, _) => progress("rebase-apply/next"),
         };
@@ -222,14 +236,14 @@ impl Repo {
                 return Ok(Ran::Done);
             };
             let message = format!("{error:#}");
-            let operation = self.operation();
+            let operation = self.current();
             let emptied = (message.contains("No changes - did you forget to use")
                 // `git am` says so too of a patch that didn't apply, which skipping would lose.
                 && operation != Some(Operation::ApplyPatches))
                 || message.contains("The previous cherry-pick is now empty");
             match operation {
                 Some(operation) if emptied => {
-                    command = self.operation_command(operation, OperationStep::Skip);
+                    command = self.command(operation, OperationStep::Skip);
                 }
                 // Finished already.
                 _ if message.contains("No rebase in progress?") => return Ok(Ran::Done),
@@ -242,34 +256,33 @@ impl Repo {
     /// What `step` of `operation` would lose for good. To abort or skip, git resets the working tree
     /// over ignored files, and for a rebase over all else that is in the way. To go on, it writes
     /// the files of the commits left, over ignored ones too.
-    pub fn step_losses(
-        &self,
-        operation: Operation,
-        step: OperationStep,
-    ) -> Result<Vec<DiscardLoss>> {
-        if !self.has_commits()? {
+    pub fn losses(&self, operation: Operation, step: OperationStep) -> Result<Vec<DiscardLoss>> {
+        if !self.repo.has_commits()? {
             return Ok(Vec::new());
         }
         let mut losses = match (operation, step) {
             (_, OperationStep::Continue) => Vec::new(),
-            (Operation::Rebase, OperationStep::Skip) => self.reset().hard_losses("HEAD")?,
-            (Operation::Rebase, OperationStep::Abort) => match self.rebase_orig_head() {
-                Some(from) => self.reset().hard_losses(&from)?,
+            (Operation::Rebase, OperationStep::Skip) => self.repo.reset().hard_losses("HEAD")?,
+            (Operation::Rebase, OperationStep::Abort) => match self.repo.rebase_orig_head() {
+                Some(from) => self.repo.reset().hard_losses(&from)?,
                 None => Vec::new(),
             },
             (Operation::ApplyPatches, OperationStep::Abort) => {
-                self.losses().restoring("ORIG_HEAD")?
+                self.repo.losses().restoring("ORIG_HEAD")?
             }
             (Operation::CherryPick | Operation::Revert, OperationStep::Abort) => {
                 let from = self.sequencer_head();
-                self.losses().restoring(from.as_deref().unwrap_or("HEAD"))?
+                self.repo
+                    .losses()
+                    .restoring(from.as_deref().unwrap_or("HEAD"))?
             }
-            _ => self.losses().restoring("HEAD")?,
+            _ => self.repo.losses().restoring("HEAD")?,
         };
         let left = match (operation, step) {
             (_, OperationStep::Abort) => Vec::new(),
             (Operation::Rebase, _) => {
-                read_todos(&self.rebase_todo_path(), self.comment_char())?.unwrap_or_default()
+                read_todos(&self.repo.rebase_todo_path(), self.repo.comment_char())?
+                    .unwrap_or_default()
             }
             (Operation::CherryPick | Operation::Revert, _) => self.sequencer_todos_left(step)?,
             _ => Vec::new(),
@@ -287,8 +300,8 @@ impl Repo {
                 _ => {}
             }
         }
-        losses.extend(self.losses().replaying(&picked, false)?);
-        losses.extend(self.losses().replaying(&reverted, true)?);
+        losses.extend(self.repo.losses().replaying(&picked, false)?);
+        losses.extend(self.repo.losses().replaying(&reverted, true)?);
         Ok(losses)
     }
 }

@@ -56,7 +56,7 @@ impl Repo {
     /// Takes `step`, marked in the reflog as an undo, or as a redo if `redo`.
     pub fn take_undo_step(&self, step: &Step, redo: bool) -> Result<()> {
         // The reflog doesn't tell a rebase under way from a finished one.
-        self.check_nothing_under_way()?;
+        self.operation().check_nothing_under_way()?;
         let action = if redo { REDO_ACTION } else { UNDO_ACTION };
         match step {
             Step::SoftReset(to) => self.reset().run(to, ResetMode::Soft, Some(action)),
@@ -416,7 +416,7 @@ mod tests {
         run(dir.path(), script)?;
         let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
         assert!(repo.take_undo_step(&step, false).is_err());
-        assert!(repo.operation().is_some());
+        assert!(repo.operation().current().is_some());
         Ok(())
     }
 

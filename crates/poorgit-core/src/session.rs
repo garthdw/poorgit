@@ -1177,7 +1177,7 @@ impl Shared {
             let result = Err(error.into());
             return Event::Rebased { op, result };
         }
-        let stop = repo.stop();
+        let stop = repo.operation().stop();
         if let RebaseOp::StageAndContinue { stop: asked_at, .. } = &op
             && stop.as_ref() != Some(asked_at)
         {
@@ -1205,7 +1205,7 @@ impl Shared {
                     Some(RebaseOp::Resume { steps, .. }),
                     Err(RebaseFailure::WouldLose(_) | RebaseFailure::Failed(_)),
                 ) => workflow.not_resumed(steps, stop),
-                _ => workflow.rebased(&op, &result, repo.stop()),
+                _ => workflow.rebased(&op, &result, repo.operation().stop()),
             }
             result
         });

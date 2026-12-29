@@ -67,7 +67,7 @@ fn drops_a_commit() -> Result<()> {
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[0], TodoCommand::Drop)]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[1]), &edit)?)?;
     assert_eq!(subjects(dir.path())?, "three\ntwo\none\n");
-    assert_eq!(repo.operation(), None);
+    assert_eq!(repo.operation().current(), None);
     Ok(())
 }
 
@@ -105,7 +105,7 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
     let (dir, repo, hashes) = four_commits()?;
     let edit = TodoEdit::Change(vec![TodoChange::new(&hashes[2], TodoCommand::Edit)]);
     run(repo.rebase_command(POORGIT.as_ref(), Some(&hashes[3]), &edit)?)?;
-    assert_eq!(repo.operation(), Some(Operation::Rebase));
+    assert_eq!(repo.operation().current(), Some(Operation::Rebase));
     assert_eq!(repo.rebased_branch().as_deref(), Some("main"));
     let todos: Vec<(String, Option<TodoCommand>, CommitStatus)> = repo
         .rebasing_commits()?
@@ -135,8 +135,10 @@ fn stops_to_edit_lists_the_todos_and_continues() -> Result<()> {
         "the commit stopped at isn't a todo, nor a conflict"
     );
     repo.change_rebase_todos(&[TodoChange::new(&hashes[0], TodoCommand::Drop)])?;
-    run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
-    assert_eq!(repo.operation(), None);
+    run(repo
+        .operation()
+        .command(Operation::Rebase, OperationStep::Continue))?;
+    assert_eq!(repo.operation().current(), None);
     assert_eq!(subjects(dir.path())?, "three\ntwo\none\n");
     Ok(())
 }
@@ -156,8 +158,10 @@ fn stops_for_conflicts_naming_the_commit_and_aborts() -> Result<()> {
         .map(|commit| (commit.subject, commit.status))
         .collect();
     assert_eq!(commits, [("four".into(), CommitStatus::Conflicted)]);
-    run(repo.operation_command(Operation::Rebase, OperationStep::Abort))?;
-    assert_eq!(repo.operation(), None);
+    run(repo
+        .operation()
+        .command(Operation::Rebase, OperationStep::Abort))?;
+    assert_eq!(repo.operation().current(), None);
     assert_eq!(subjects(dir.path())?, "four\nthree\ntwo\none\n");
     Ok(())
 }
@@ -166,9 +170,11 @@ fn stops_for_conflicts_naming_the_commit_and_aborts() -> Result<()> {
 fn rebases_from_the_root_to_edit_the_first_commit() -> Result<()> {
     let (dir, repo, _) = four_commits()?;
     run(repo.rebase_command(POORGIT.as_ref(), None, &TodoEdit::Break(Vec::new()))?)?;
-    assert_eq!(repo.operation(), Some(Operation::Rebase));
+    assert_eq!(repo.operation().current(), Some(Operation::Rebase));
     assert_eq!(repo.rebasing_commits()?.len(), 4);
-    run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
+    run(repo
+        .operation()
+        .command(Operation::Rebase, OperationStep::Continue))?;
     assert_eq!(subjects(dir.path())?, "four\nthree\ntwo\none\n");
     Ok(())
 }
@@ -257,7 +263,9 @@ fn sets_the_author_of_a_range_of_commits_by_stopping_at_each() -> Result<()> {
     let author = AuthorChange::Set("Someone <someone@example.com>".into());
     for hash in &range {
         run(repo.commits().amend_attribute_command(hash, &author)?)?;
-        run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
+        run(repo
+            .operation()
+            .command(Operation::Rebase, OperationStep::Continue))?;
     }
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
     assert_eq!(
@@ -305,7 +313,9 @@ fn deletes_an_update_ref_leaving_its_branch_where_it_was() -> Result<()> {
     let lower = ["refs/heads/lower".to_owned()];
     run(repo.delete_update_ref_todos_command(POORGIT.as_ref(), &lower, &[])?)?;
     assert_eq!(repo.rebasing_commits()?.len(), 2);
-    run(repo.operation_command(Operation::Rebase, OperationStep::Continue))?;
+    run(repo
+        .operation()
+        .command(Operation::Rebase, OperationStep::Continue))?;
     assert_eq!(subjects(dir.path())?, "d\nc\nb reworded\na\n");
     assert_eq!(git(dir.path(), &["rev-parse", "lower"])?.trim(), hashes[2]);
     Ok(())
@@ -526,7 +536,7 @@ fn gives_the_steps_left_once_a_patch_conflicts() -> Result<()> {
         ],
     )?;
     assert_eq!(left, [PatchStep::AmendHead, PatchStep::Continue]);
-    assert_eq!(repo.operation(), Some(Operation::Rebase));
+    assert_eq!(repo.operation().current(), Some(Operation::Rebase));
     Ok(())
 }
 
@@ -550,7 +560,7 @@ fn aborts_the_rebase_a_failing_step_started() -> Result<()> {
         ],
     );
     assert!(error.is_err());
-    assert_eq!(repo.operation(), None);
+    assert_eq!(repo.operation().current(), None);
     assert_eq!(subjects(dir.path())?, "d\nc\nb\na\n");
     Ok(())
 }
@@ -610,10 +620,15 @@ impl Rewritten {
     }
 
     fn proceed(&self) -> Result<Ran> {
-        let operation = self.repo.operation().context("nothing is under way")?;
-        self.repo.run_to_conflicts(
+        let operation = self
+            .repo
+            .operation()
+            .current()
+            .context("nothing is under way")?;
+        self.repo.operation().run_to_conflicts(
             self.repo
-                .operation_command(operation, OperationStep::Continue),
+                .operation()
+                .command(operation, OperationStep::Continue),
         )
     }
 
@@ -643,7 +658,7 @@ fn rewords_an_older_commit() -> Result<()> {
         rewritten.reword(&stop_at(&older), "reworded", "and why")?,
         Ran::Done
     );
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(
         rewritten.git(&["log", "--format=%s:%b"])?,
         "newer:\nreworded:and why\n\nbase:\n"
@@ -680,9 +695,12 @@ fn rewords_a_commit_below_a_merge_that_conflicts_again() -> Result<()> {
         Ran::Done,
         "finishing the merge"
     );
-    assert_eq!(rewritten.repo.operation(), Some(Operation::Rebase));
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::Rebase)
+    );
     assert_eq!(rewritten.proceed()?, Ran::Done);
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(
         rewritten.git(&["log", "--first-parent", "--format=%s"])?,
         "newer\nmerge\nreworded\nbase\n"
@@ -699,7 +717,10 @@ fn leaves_the_rebase_stopped_where_the_new_message_is_refused() -> Result<()> {
         rewritten.reword(&stop_at(&older), "", "").is_err(),
         "an empty one"
     );
-    assert_eq!(rewritten.repo.operation(), Some(Operation::Rebase));
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::Rebase)
+    );
     assert_eq!(rewritten.repo.head_hash()?, older);
     Ok(())
 }
@@ -713,7 +734,7 @@ fn amends_staged_changes_into_an_older_commit() -> Result<()> {
     let file = rewritten.dir.path().join("file");
     std::fs::write(&file, "changed since")?;
     assert_eq!(rewritten.amend(&older)?, Ran::Done);
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(subjects(rewritten.dir.path())?, "newer\nolder\nbase\n");
     assert_eq!(rewritten.git(&["show", "HEAD~1:file"])?, "amended");
     assert_eq!(std::fs::read_to_string(file)?, "changed since");
@@ -769,7 +790,7 @@ fn amends_an_older_commit_through_conflicts() -> Result<()> {
     assert_eq!(rewritten.amend(&older)?, Ran::Conflicts, "melding it in");
     assert_eq!(rewritten.resolve("older amended")?, Ran::Conflicts, "newer");
     assert_eq!(rewritten.resolve("newer amended")?, Ran::Done);
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(subjects(rewritten.dir.path())?, "newer\nolder\nbase\n");
     assert_eq!(rewritten.git(&["show", "HEAD~1:file"])?, "older amended");
     assert_eq!(rewritten.git(&["show", "HEAD:file"])?, "newer amended");
@@ -782,7 +803,7 @@ fn starts_no_rebase_with_nothing_to_amend_a_commit_with() -> Result<()> {
     let older = rewritten.commit("older")?;
     let newer = rewritten.commit("newer")?;
     assert!(rewritten.amend(&older).is_err());
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(rewritten.repo.head_hash()?, newer);
     Ok(())
 }
@@ -798,7 +819,7 @@ fn rewords_an_older_merge() -> Result<()> {
         edit: TodoEdit::Break(Vec::new()),
     };
     assert_eq!(rewritten.reword(&stop, "reworded", "")?, Ran::Done);
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(
         rewritten.git(&["log", "--first-parent", "--format=%s"])?,
         "newer\nreworded\nolder\nbase\n"
@@ -822,7 +843,7 @@ fn rewords_an_older_merge_in_the_editor() -> Result<()> {
         .env
         .push(("GIT_EDITOR".to_owned(), "echo reworded >".to_owned()));
     run(command)?;
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(
         rewritten.git(&["log", "--first-parent", "--format=%s"])?,
         "newer\nreworded\nolder\nbase\n"
@@ -867,7 +888,10 @@ fn names_an_aborted_merge_that_has_no_commit_yet() -> Result<()> {
         let start = rewritten
             .repo
             .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
-        assert_eq!(rewritten.repo.run_to_conflicts(start)?, Ran::Conflicts);
+        assert_eq!(
+            rewritten.repo.operation().run_to_conflicts(start)?,
+            Ran::Conflicts
+        );
         rewritten.git(&["merge", "--abort"])?;
         assert_eq!(rewritten.repo.aborted_merge()?.as_deref(), Some(name));
     }
@@ -883,7 +907,10 @@ fn names_no_aborted_merge_without_todos_to_read() -> Result<()> {
         .path()
         .join(".git/rebase-merge/git-rebase-todo");
     std::fs::create_dir_all(todos)?;
-    assert_eq!(rewritten.repo.operation(), Some(Operation::Rebase));
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::Rebase)
+    );
     assert_eq!(rewritten.repo.aborted_merge()?, None);
     Ok(())
 }
@@ -905,11 +932,20 @@ fn tells_a_squash_that_conflicts_in_a_rebase_from_a_squash_merge() -> Result<()>
         .repo
         .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
     start.env.push(("GIT_EDITOR".to_owned(), "true".to_owned()));
-    assert_eq!(rewritten.repo.run_to_conflicts(start)?, Ran::Conflicts);
-    assert_eq!(rewritten.repo.operation(), Some(Operation::Rebase));
+    assert_eq!(
+        rewritten.repo.operation().run_to_conflicts(start)?,
+        Ran::Conflicts
+    );
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::Rebase)
+    );
     rewritten.git(&["reset", "-q", "--hard"])?;
     rewritten.git(&["merge", "-q", "--squash", "topic"])?;
-    assert_eq!(rewritten.repo.operation(), Some(Operation::SquashMerge));
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::SquashMerge)
+    );
     Ok(())
 }
 
@@ -926,7 +962,10 @@ fn takes_a_patchs_steps_once_a_pick_that_couldnt_be_committed_can_be() -> Result
     let start = rewritten
         .repo
         .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
-    assert_eq!(rewritten.repo.run_to_conflicts(start)?, Ran::Conflicts);
+    assert_eq!(
+        rewritten.repo.operation().run_to_conflicts(start)?,
+        Ran::Conflicts
+    );
     rewritten.stage("conflicts")?;
     let hook = rewritten.dir.path().join(".git/hooks/prepare-commit-msg");
     std::fs::create_dir_all(rewritten.dir.path().join(".git/hooks"))?;
@@ -961,7 +1000,10 @@ fn skips_commits_a_patchs_move_stops_at() -> Result<()> {
     let start = rewritten
         .repo
         .rebase_command(POORGIT.as_ref(), Some(&base), &edit)?;
-    assert_eq!(rewritten.repo.run_to_conflicts(start)?, Ran::Conflicts);
+    assert_eq!(
+        rewritten.repo.operation().run_to_conflicts(start)?,
+        Ran::Conflicts
+    );
     let commit = PatchStep::Commit {
         summary: "moved".into(),
         description: String::new(),
@@ -1014,7 +1056,7 @@ fn move_into_conflicting(resolve: impl Fn(&Rewritten) -> Result<()>) -> Result<R
     assert!(run().is_err(), "its conflicts aren't resolved");
     resolve(&rewritten)?;
     assert_eq!(run()?, Ran::Done);
-    assert_eq!(rewritten.repo.operation(), None);
+    assert_eq!(rewritten.repo.operation().current(), None);
     assert_eq!(
         subjects(rewritten.dir.path())?,
         "newer\ntarget\ndropped\nbase\n"
@@ -1243,10 +1285,14 @@ fn stops_where_a_later_commit_needs_what_is_discarded() -> Result<()> {
     let newer = rewritten.commit("newer")?;
     let left = discard_at(&rewritten.repo, &older, &stop_at(&older), &["file"])?;
     assert_eq!(left, [PatchStep::Continue]);
-    assert_eq!(rewritten.repo.operation(), Some(Operation::Rebase));
+    assert_eq!(
+        rewritten.repo.operation().current(),
+        Some(Operation::Rebase)
+    );
     run(rewritten
         .repo
-        .operation_command(Operation::Rebase, OperationStep::Abort))?;
+        .operation()
+        .command(Operation::Rebase, OperationStep::Abort))?;
     assert_eq!(rewritten.repo.head_hash()?, newer);
     Ok(())
 }
@@ -1263,7 +1309,7 @@ fn discards_no_changes_but_those_chosen() -> Result<()> {
         refused.is_err_and(|error| error.to_string().contains("i/inside")),
         "it can't be there beside the file"
     );
-    assert_eq!(repo.operation(), None);
+    assert_eq!(repo.operation().current(), None);
     assert_eq!(repo.head_hash()?, replaced);
     discard_at(&repo, &replaced, &stop_at(&replaced), &["i", "i/inside"])?;
     assert_eq!(std::fs::read_to_string(dir.path().join("i"))?, "changed");
@@ -1488,7 +1534,8 @@ fn onto_main() -> RebaseOnto {
 fn rebase_onto(repo: &Repo, rebase: &RebaseOnto) -> Result<Ran> {
     let losses = repo.rebase_onto_losses(rebase)?;
     anyhow::ensure!(losses.is_empty(), "{losses:?}");
-    repo.run_to_conflicts(repo.rebase_onto_command(POORGIT.as_ref(), rebase)?)
+    repo.operation()
+        .run_to_conflicts(repo.rebase_onto_command(POORGIT.as_ref(), rebase)?)
 }
 
 #[test]
@@ -1529,7 +1576,7 @@ fn rebases_the_checked_out_branch_onto_another() -> Result<()> {
             before,
             "{script}"
         );
-        assert_eq!(repo.operation(), None, "{script}");
+        assert_eq!(repo.operation().current(), None, "{script}");
         Ok(())
     })
 }

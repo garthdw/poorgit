@@ -103,7 +103,7 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.history().reflog("refs/stash")?;
     repo.history().reflog("HEAD")?;
     repo.tags().list()?;
-    repo.operation();
+    repo.operation().current();
     repo.rebased_branch();
     repo.rebasing_commits()?;
     repo.worktrees().list()?;

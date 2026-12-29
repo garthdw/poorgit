@@ -290,7 +290,7 @@ impl<'repo> Commits<'repo> {
     /// it, unless no branch is there, `rebase.updateRefs` is unset, which would leave the stack
     /// behind, something is under way, or the commit is merged already.
     pub(crate) fn fixup_into_branch(&mut self, hash: &str) -> Result<Option<IntoBranch>> {
-        if self.repo.operation().is_some() {
+        if self.repo.operation().current().is_some() {
             return Ok(None);
         }
         let index = self.position(hash)?;

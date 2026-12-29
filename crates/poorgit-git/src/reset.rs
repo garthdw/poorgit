@@ -184,7 +184,7 @@ impl RepoReset<'_> {
     /// What is under way that a reset ends, as git has it do for all but a rebase, which goes on
     /// from where it is reset to. git refuses a soft reset in a merge.
     pub(crate) fn operation_ended_by(&self, mode: ResetMode) -> Option<DiscardLoss> {
-        let operation = self.repo.operation()?;
+        let operation = self.repo.operation().current()?;
         let goes_on = matches!(operation, Operation::Rebase | Operation::ApplyPatches)
             || (operation, mode) == (Operation::Merge, ResetMode::Soft);
         (!goes_on).then_some(DiscardLoss::Operation(operation))
@@ -674,7 +674,7 @@ mod tests {
             let (_dir, repo) = repo_after(&format!("{conflict} git {command} other || true"))?;
             let to = "HEAD".to_owned();
             let mode = ResetMode::Mixed;
-            let before = repo.operation();
+            let before = repo.operation().current();
             let (losses, _) = outcome(
                 &repo,
                 &Reset::To {
@@ -687,7 +687,7 @@ mod tests {
                 ended.map(DiscardLoss::Operation).into_iter().collect();
             assert_eq!(losses, expected, "{command}");
             assert_eq!(
-                repo.operation(),
+                repo.operation().current(),
                 before.filter(|_| ended.is_none()),
                 "{command}"
             );

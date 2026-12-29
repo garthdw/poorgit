@@ -318,8 +318,9 @@ impl Repo {
                     if starts {
                         steps.clear();
                     }
-                    if started && self.operation() == Some(Operation::Rebase) {
-                        self.operation_command(Operation::Rebase, OperationStep::Abort)
+                    if started && self.operation().current() == Some(Operation::Rebase) {
+                        self.operation()
+                            .command(Operation::Rebase, OperationStep::Abort)
                             .run()
                             .context("couldn't abort the rebase after a step failed")?;
                     }
@@ -362,7 +363,7 @@ impl Repo {
                 } else {
                     self.rebase_command(editor, base.as_deref(), edit)?
                 };
-                return self.run_to_conflicts(command);
+                return self.operation().run_to_conflicts(command);
             }
             PatchStep::PickCopyWithPatch { hash, patch } => {
                 let copy = self.copy_commit_with_patch_in_parent(hash, patch)?;
@@ -408,7 +409,9 @@ impl Repo {
                 }
                 return match go_on {
                     OperationStep::Continue => self.continue_rebase(),
-                    _ => self.run_to_conflicts(self.operation_command(Operation::Rebase, go_on)),
+                    _ => self
+                        .operation()
+                        .run_to_conflicts(self.operation().command(Operation::Rebase, go_on)),
                 };
             }
             PatchStep::TakeBack { hash, paths } => self.commit_files().take_back(hash, paths)?,

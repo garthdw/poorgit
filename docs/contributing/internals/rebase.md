@@ -91,7 +91,7 @@ A rebase a lock stopped after it applied a pick, before it committed it, leaves 
 
 ## The commits panel
 
-During a rebase, `Repo::rebasing_commits` reads the todos, the last first, and the commit git stopped at for conflicts below them (lazygit's `getConflictedCommitImpl`), and the refresh puts them above the commits. Todos get no graph. `Repo::operation` tells a rebase from a merge, cherry-pick, revert or `git am` by the files git leaves in the git dir; when two are under way, the one to finish first wins.
+During a rebase, `Repo::rebasing_commits` reads the todos, the last first, and the commit git stopped at for conflicts below them (lazygit's `getConflictedCommitImpl`), and the refresh puts them above the commits. Todos get no graph. `RepoOperation::current` tells a rebase from a merge, cherry-pick, revert or `git am` by the files git leaves in the git dir; when two are under way, the one to finish first wins.
 
 With the whole graph shown, as `git log --all`, the panel has other branches' commits too, marked `Commit::off_head`. `CommitRules` lets them be copied, reverted and reset to, but refuses to change them or to move a commit past one.
 

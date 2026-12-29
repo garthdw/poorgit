@@ -223,7 +223,7 @@ impl Repo {
     /// branch's commits rather than rebase them.
     pub fn rebase_onto_losses(&self, rebase: &RebaseOnto) -> Result<Vec<DiscardLoss>> {
         // `--autostash` has git rebase over a merge or the like, and forget it.
-        self.check_nothing_under_way()?;
+        self.operation().check_nothing_under_way()?;
         if let Some(marked) = &rebase.marked_base {
             if self.history().is_in_head(marked)? != Some(true) {
                 bail!(
@@ -344,7 +344,10 @@ impl Repo {
         if self.commit_stopped_pick()? == Ran::Conflicts {
             return Ok(Ran::Conflicts);
         }
-        self.run_to_conflicts(self.operation_command(Operation::Rebase, OperationStep::Continue))
+        self.operation().run_to_conflicts(
+            self.operation()
+                .command(Operation::Rebase, OperationStep::Continue),
+        )
     }
 
     /// Continues the rebase under way, or skips the commit it stopped at, to where it stops to
@@ -363,7 +366,9 @@ impl Repo {
         if !self.rebase_todos()?.iter().any(stops) {
             bail!("the rebase won't stop to edit {}", crate::short_hash(hash));
         }
-        let ran = self.run_to_conflicts(self.operation_command(Operation::Rebase, step))?;
+        let ran = self
+            .operation()
+            .run_to_conflicts(self.operation().command(Operation::Rebase, step))?;
         if ran == Ran::Done && !self.rebase_reached(hash) {
             bail!("the rebase stopped before {}", crate::short_hash(hash));
         }
@@ -374,7 +379,7 @@ impl Repo {
         let Some(commit) = self.commit_pick_rebase_stopped_at_command() else {
             return Ok(Ran::Done);
         };
-        let ran = self.run_to_conflicts(commit)?;
+        let ran = self.operation().run_to_conflicts(commit)?;
         if ran == Ran::Done {
             // Picked again, it would be empty, which the rebase may keep.
             self.drop_rescheduled_todo()?;
@@ -404,14 +409,17 @@ impl Repo {
         description: &str,
     ) -> Result<Ran> {
         let start = self.rebase_command(editor, stop.base.as_deref(), &stop.edit)?;
-        let ran = self.run_to_conflicts(start)?;
+        let ran = self.operation().run_to_conflicts(start)?;
         if ran == Ran::Conflicts {
             return Ok(ran);
         }
         self.commits()
             .reword_head_command(summary, description)
             .run()?;
-        self.run_to_conflicts(self.operation_command(Operation::Rebase, OperationStep::Continue))
+        self.operation().run_to_conflicts(
+            self.operation()
+                .command(Operation::Rebase, OperationStep::Continue),
+        )
     }
 
     /// Amends commit `hash` with the index by a rebase onto `base`, or from the root, as
@@ -424,7 +432,8 @@ impl Repo {
             fixup: self.head_hash()?,
             change_to_fixup: true,
         };
-        self.run_to_conflicts(self.rebase_command(editor, base, &edit)?)
+        self.operation()
+            .run_to_conflicts(self.rebase_command(editor, base, &edit)?)
     }
 
     /// What tells the rebase under way from others: where it started, what it is onto, and when it
@@ -458,8 +467,9 @@ impl Repo {
     pub fn rebase_stopped_before_committing_pick(&self) -> bool {
         !self.rebase_merge_dir().join("message").exists()
             && self
+                .operation()
                 .stopped_at("CHERRY_PICK_HEAD")
-                .is_some_and(|head| self.belongs_to_rebase(&head))
+                .is_some_and(|head| self.operation().belongs_to_rebase(&head))
     }
 
     /// The todos of the interactive rebase under way, the last first as the commits panel lists
@@ -472,7 +482,7 @@ impl Repo {
         let mut commits = Vec::new();
         // A merge that conflicts in a rebase is under way too, and is the todo it stopped at.
         if matches!(
-            self.operation(),
+            self.operation().current(),
             Some(Operation::Rebase | Operation::Merge | Operation::SquashMerge)
         ) && let Some(conflicted) = self.conflicted_todo(&todos)?
             && let Some(commit) = self.todo_commit(&conflicted, CommitStatus::Conflicted)?
@@ -491,7 +501,7 @@ impl Repo {
     /// The subject of the merge the rebase under way stopped for, where it was aborted rather
     /// than finished: the rebase then goes on without the commits it merged.
     pub fn aborted_merge(&self) -> Result<Option<String>> {
-        if self.operation() != Some(Operation::Rebase) {
+        if self.operation().current() != Some(Operation::Rebase) {
             return Ok(None);
         }
         let Some(todos) = read_todos(&self.rebase_todo_path(), self.comment_char())? else {
@@ -705,8 +715,10 @@ impl Repo {
     /// `commitPickThatRebaseStoppedAt`: `git cherry-pick --continue`, with the pick's author and
     /// message, as the rebase would have, before `git rebase --continue`, which won't.
     pub fn commit_pick_rebase_stopped_at_command(&self) -> Option<GitCommand> {
-        self.rebase_stopped_before_committing_pick()
-            .then(|| self.operation_command(Operation::CherryPick, OperationStep::Continue))
+        self.rebase_stopped_before_committing_pick().then(|| {
+            self.operation()
+                .command(Operation::CherryPick, OperationStep::Continue)
+        })
     }
 }
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 
 use crate::rebase::{Todo, read_todos};
-use crate::{Commit, CommitStatus, OperationStep, Repo, TodoCommand};
+use crate::{Commit, CommitStatus, OperationStep, RepoOperation, TodoCommand};
 
 /// How far git got with the todo the cherry-pick or revert under way stopped at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +19,7 @@ enum TodoState {
     Committed,
 }
 
-/// The todo list as it was before `Repo::repeat_current_sequencer_todo` repeated its first todo.
+/// The todo list as it was before `RepoOperation::repeat_current_todo` repeated its first todo.
 #[derive(Debug)]
 pub struct RepeatedTodo {
     path: PathBuf,
@@ -40,7 +40,7 @@ impl RepeatedTodo {
     }
 }
 
-impl Repo {
+impl RepoOperation<'_> {
     /// The command of the first todo of the cherry-pick or revert of several commits under way,
     /// as lazygit's `sequencerCommand`. git keeps one going where it stopped before applying a
     /// commit, without a `CHERRY_PICK_HEAD` or `REVERT_HEAD`, as `git status` does.
@@ -51,7 +51,7 @@ impl Repo {
     /// The todos of the cherry-pick or revert of several commits under way; none if there is
     /// none, or they can't be read.
     fn sequencer_todos(&self) -> Vec<Todo> {
-        let todos = read_todos(&self.sequencer_todo_path(), self.comment_char());
+        let todos = read_todos(&self.sequencer_todo_path(), self.repo.comment_char());
         todos.ok().flatten().unwrap_or_default()
     }
 
@@ -68,12 +68,12 @@ impl Repo {
 
     /// The commit that the cherry-pick or revert of several commits under way started from.
     pub(crate) fn sequencer_head(&self) -> Option<String> {
-        let path = self.gix.git_dir().join("sequencer").join("head");
+        let path = self.repo.gix.git_dir().join("sequencer").join("head");
         Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
     }
 
     fn sequencer_todo_path(&self) -> PathBuf {
-        self.gix.git_dir().join("sequencer").join("todo")
+        self.repo.gix.git_dir().join("sequencer").join("todo")
     }
 
     /// As lazygit's `getCurrentSequencerTodoState`: without a `CHERRY_PICK_HEAD` or
@@ -88,10 +88,19 @@ impl Repo {
         }
         // An unborn `HEAD`, and a missing file, are the empty string, as git takes them as the
         // null hash.
-        let abort_safety =
-            std::fs::read_to_string(self.gix.git_dir().join("sequencer").join("abort-safety"))
-                .unwrap_or_default();
-        let head = self.head_id()?.map(|id| id.to_string()).unwrap_or_default();
+        let abort_safety = std::fs::read_to_string(
+            self.repo
+                .gix
+                .git_dir()
+                .join("sequencer")
+                .join("abort-safety"),
+        )
+        .unwrap_or_default();
+        let head = self
+            .repo
+            .head_id()?
+            .map(|id| id.to_string())
+            .unwrap_or_default();
         Ok(if head == abort_safety.trim() {
             TodoState::NotStarted
         } else {
@@ -123,7 +132,7 @@ impl Repo {
         }
         let mut commits = Vec::new();
         for (todo, status) in todos.iter().rev() {
-            commits.extend(self.todo_commit(todo, *status)?);
+            commits.extend(self.repo.todo_commit(todo, *status)?);
         }
         Ok(commits)
     }
@@ -150,7 +159,7 @@ impl Repo {
     /// lazygit's `repeatCurrentSequencerTodo`: git takes a todo it stopped before starting for
     /// one the user committed, and would skip it, so a copy goes in front for git to skip
     /// instead. Gives what to undo if git doesn't get that far.
-    pub fn repeat_current_sequencer_todo(&self) -> Result<Option<RepeatedTodo>> {
+    pub fn repeat_current_todo(&self) -> Result<Option<RepeatedTodo>> {
         let path = self.sequencer_todo_path();
         let Ok(before) = std::fs::read_to_string(&path) else {
             return Ok(None);
@@ -158,7 +167,7 @@ impl Repo {
         if self.sequencer_todo_state()? != TodoState::NotStarted {
             return Ok(None);
         }
-        let comment_char = self.comment_char();
+        let comment_char = self.repo.comment_char();
         let Some(current) = before.lines().find(|line| {
             let line = line.trim();
             !line.is_empty() && !line.starts_with(comment_char)
@@ -180,6 +189,7 @@ impl Repo {
 mod tests {
     use super::*;
     use crate::GitCommand;
+    use crate::Repo;
     use crate::test_support::{ISOLATED, git, git_command, open_repo};
     use crate::{Operation, OperationStep};
     use pretty_assertions::assert_eq;
@@ -211,6 +221,7 @@ mod tests {
     /// What the commits panel shows of the cherry-pick or revert under way.
     fn listed(repo: &Repo) -> Result<Vec<(String, CommitStatus)>> {
         Ok(repo
+            .operation()
             .sequencer_commits()?
             .into_iter()
             .map(|commit| (commit.subject, commit.status))
@@ -295,7 +306,7 @@ mod tests {
             }
             git_command(path).args([command, "HEAD~1"]).output()?;
             let repo = open_repo(path)?;
-            assert_eq!(repo.operation(), Some(operation));
+            assert_eq!(repo.operation().current(), Some(operation));
             assert_eq!(listed(&repo)?, [("two".into(), CommitStatus::Conflicted)]);
         }
         Ok(())
@@ -332,7 +343,7 @@ mod tests {
     #[test]
     fn tells_a_rebase_stopped_before_committing_a_pick_from_a_cherry_pick() -> Result<()> {
         let (_dir, repo) = rebase_stopped_before_committing()?;
-        assert_eq!(repo.operation(), Some(Operation::Rebase));
+        assert_eq!(repo.operation().current(), Some(Operation::Rebase));
         assert!(repo.rebase_stopped_before_committing_pick());
         Ok(())
     }
@@ -346,7 +357,10 @@ mod tests {
                 .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
             command.run()
         };
-        let continue_rebase = || repo.operation_command(Operation::Rebase, OperationStep::Continue);
+        let continue_rebase = || {
+            repo.operation()
+                .command(Operation::Rebase, OperationStep::Continue)
+        };
         assert!(
             isolated(continue_rebase()).is_err(),
             "git rebase --continue won't commit it"
@@ -357,14 +371,14 @@ mod tests {
         )?;
         isolated(continue_rebase())?;
         assert_eq!(git(dir.path(), &["log", "--format=%s"])?, "x\nbase\n");
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         Ok(())
     }
 
     #[test]
     fn tells_a_cherry_pick_stopped_before_a_commit_is_under_way() -> Result<()> {
         let (_dir, repo) = stopped_before_the_second()?;
-        assert_eq!(repo.operation(), Some(Operation::CherryPick));
+        assert_eq!(repo.operation().current(), Some(Operation::CherryPick));
         Ok(())
     }
 
@@ -372,9 +386,11 @@ mod tests {
     fn continues_with_the_commit_it_stopped_before() -> Result<()> {
         let (dir, repo) = stopped_before_the_second()?;
         std::fs::remove_file(dir.path().join("two"))?;
-        let repeated = repo.repeat_current_sequencer_todo()?;
+        let repeated = repo.operation().repeat_current_todo()?;
         assert!(repeated.is_some());
-        let mut command = repo.operation_command(Operation::CherryPick, OperationStep::Continue);
+        let mut command = repo
+            .operation()
+            .command(Operation::CherryPick, OperationStep::Continue);
         command
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
@@ -384,7 +400,7 @@ mod tests {
             "two\none\nbase\n",
             "two, not skipped"
         );
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         Ok(())
     }
 
@@ -394,7 +410,8 @@ mod tests {
         let todo = dir.path().join(".git/sequencer/todo");
         let before = std::fs::read_to_string(&todo)?;
         let repeated = repo
-            .repeat_current_sequencer_todo()?
+            .operation()
+            .repeat_current_todo()?
             .context("a todo to repeat")?;
         assert_ne!(std::fs::read_to_string(&todo)?, before);
         repeated.undo()?;

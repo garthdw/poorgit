@@ -3720,7 +3720,7 @@ fn deletes_branches_from_a_remote() -> Result<()> {
 fn resets_and_checks_out_marked_in_the_reflog_keeping_changes() -> Result<()> {
     let (_upstream, clone) = cloned_with_a_feature_branch(&[])?;
     let repo = open_repo(clone.path())?;
-    assert_eq!(repo.operation(), None);
+    assert_eq!(repo.operation().current(), None);
     let commits = repo.history().commits(&repo.refs()?, 3, &[])?;
     repo.take_undo_step(&undo::Step::SoftReset(commits[1].hash.clone()), false)?;
     assert_eq!(
@@ -4082,7 +4082,7 @@ fn stashing_asks_before_it_ends_a_merge() -> Result<()> {
         assert_eq!(repo.stash().push_losses(kind)?, [], "{kind:?}");
     }
     assert!(repo.stash().push_tracked("around something else").is_err());
-    assert_eq!(repo.operation(), Some(Operation::Merge));
+    assert_eq!(repo.operation().current(), Some(Operation::Merge));
     Ok(())
 }
 

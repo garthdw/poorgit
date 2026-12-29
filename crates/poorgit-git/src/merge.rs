@@ -204,7 +204,7 @@ mod tests {
         command
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        repo.run_to_conflicts(command)
+        repo.operation().run_to_conflicts(command)
     }
 
     /// A repository on `main` with `file` committed, and branch `topic` changing it to `topic`;
@@ -495,10 +495,12 @@ mod tests {
         let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Done);
         repo.set_squash_message("Squash merge topic into main")?;
-        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
-        let commit = repo.operation_command(Operation::SquashMerge, OperationStep::Continue);
+        assert_eq!(repo.operation().current(), Some(Operation::SquashMerge));
+        let commit = repo
+            .operation()
+            .command(Operation::SquashMerge, OperationStep::Continue);
         run(&repo, commit)?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(
             git(dir.path(), &["log", "--format=%s", "-1"])?,
             "Squash merge topic into main\n"
@@ -558,7 +560,10 @@ mod tests {
         std::fs::write(dir.path().join("file"), "resolved\n")?;
         git(dir.path(), &["add", "file"])?;
         std::fs::write(dir.path().join("file"), "resolved, then changed\n")?;
-        let abort = || repo.operation_command(Operation::Merge, OperationStep::Abort);
+        let abort = || {
+            repo.operation()
+                .command(Operation::Merge, OperationStep::Abort)
+        };
         assert!(run(&repo, abort()).is_err(), "git won't abort over them");
         let plan = repo.discard().plan(
             crate::Discards::Unstaged,
@@ -567,7 +572,7 @@ mod tests {
         )?;
         repo.discard().carry_out(&plan)?;
         run(&repo, abort())?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
         Ok(())
     }
@@ -577,10 +582,12 @@ mod tests {
         let (dir, repo) = with_topic(true)?;
         let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Conflicts);
-        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
-        let abort = repo.operation_command(Operation::SquashMerge, OperationStep::Abort);
+        assert_eq!(repo.operation().current(), Some(Operation::SquashMerge));
+        let abort = repo
+            .operation()
+            .command(Operation::SquashMerge, OperationStep::Abort);
         run(&repo, abort)?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
         Ok(())
     }

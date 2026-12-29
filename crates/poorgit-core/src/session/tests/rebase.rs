@@ -347,6 +347,7 @@ async fn reads_writes_and_resolves_a_conflicted_file() -> Result<()> {
 
     std::fs::write(dir.path().join("file1"), "edited\n")?;
     let stop = open_repo(dir.path())?
+        .operation()
         .stop()
         .context("nothing is under way")?;
     session.send(Command::FindUnstaged(stop.clone()));

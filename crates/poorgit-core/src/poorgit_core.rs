@@ -210,7 +210,7 @@ fn read_log(
     let mut commits = Vec::new();
     // Todos aren't filtered, so as in lazygit, a filter by path leaves them out.
     if !matches!(filter, Some(LogFilter::Path(_))) {
-        commits.extend(repo.sequencer_commits()?);
+        commits.extend(repo.operation().sequencer_commits()?);
         commits.extend(repo.rebasing_commits()?);
     }
     commits.extend(repo.history().log(
@@ -290,7 +290,7 @@ pub fn read_snapshot(
         };
         let commit_limit = commit_limit.map(|limit| limit + above);
         let commits = read_log(&repo, &refs, git, None, bisect.as_ref(), commit_limit)?;
-        let stop = repo.stop();
+        let stop = repo.operation().stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),
             files: Vec::new(),
