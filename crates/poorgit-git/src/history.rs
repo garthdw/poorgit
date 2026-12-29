@@ -576,7 +576,7 @@ impl RepoHistory<'_> {
         self.changes(parent, &commit, rename_threshold)
     }
 
-    /// The files changed from commit `base`, or from nothing, to commit `hash`, as `commit_files`
+    /// The files changed from commit `base`, or from nothing, to commit `hash`, as `files`
     /// lists them.
     pub fn changes_between(
         &self,
@@ -590,7 +590,7 @@ impl RepoHistory<'_> {
         self.changes(base, &self.repo.find_commit(hash)?, rename_threshold)
     }
 
-    /// The files changed from commit `base`, or from nothing, to `commit`, as `commit_files`
+    /// The files changed from commit `base`, or from nothing, to `commit`, as `files`
     /// lists them.
     fn changes(
         &self,
@@ -693,7 +693,7 @@ impl RepoHistory<'_> {
         })
     }
 
-    /// How many lines commit `hash` changes in each file `commit_files` lists, by path, or `None`
+    /// How many lines commit `hash` changes in each file `files` lists, by path, or `None`
     /// for a binary file.
     pub fn line_counts(
         &self,

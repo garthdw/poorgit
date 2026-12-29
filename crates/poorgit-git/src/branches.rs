@@ -575,7 +575,7 @@ impl RepoBranches<'_> {
     }
 
     /// How `branch`, a full ref name, has moved on from the main branch it came from, as
-    /// `base_branch` finds it, or `None` without one.
+    /// `base_of` finds it, or `None` without one.
     pub fn compare_with_main(
         &self,
         branch: &str,

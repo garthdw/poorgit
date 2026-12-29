@@ -495,7 +495,7 @@ impl RepoSync<'_> {
     /// or bisected in a worktree, whose detached `HEAD` the update would move instead.
     pub fn plan_fast_forward(&self, branch: &str) -> Result<FastForward> {
         let to_upstream = self
-            .to_upstream(branch)
+            .plan_to_upstream(branch)
             .context("Cannot fast-forward a branch with no upstream")?;
         let worktree = self
             .repo
@@ -520,7 +520,7 @@ impl RepoSync<'_> {
     }
 
     /// Bringing `branch`, checked out in no worktree, to its upstream, if it has one.
-    fn to_upstream(&self, branch: &str) -> Option<FastForward> {
+    fn plan_to_upstream(&self, branch: &str) -> Option<FastForward> {
         let config = self.repo.gix.config_snapshot();
         let setting = |key: &str| {
             let value = config.string(format!("branch.{branch}.{key}").as_str())?;
@@ -549,7 +549,7 @@ impl RepoSync<'_> {
             if names.is_some_and(|names| !names.iter().any(|name| name == branch)) {
                 continue;
             }
-            let Some(to_upstream) = self.to_upstream(branch) else {
+            let Some(to_upstream) = self.plan_to_upstream(branch) else {
                 continue;
             };
             let tip = refs.commit(&format!("refs/heads/{branch}"));

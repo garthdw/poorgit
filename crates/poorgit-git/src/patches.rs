@@ -389,7 +389,7 @@ impl Repo {
                 .create_command(summary, description, false)
                 .run()?,
             PatchStep::TakeDiffTo(hash) => {
-                let diff = self.diffs().from_head_to(hash)?;
+                let diff = self.diffs().head_to(hash)?;
                 for step in later {
                     if let PatchStep::Apply { patch, .. } = step
                         && *patch == PatchText::Taken
@@ -516,7 +516,7 @@ mod tests {
         git(&["commit", "-q", "--amend", "--no-edit", "--allow-empty"])?;
         assert!(
             repo.diffs()
-                .from_head_to(&head)?
+                .head_to(&head)?
                 .ends_with("@@ -1 +1,2 @@\n one\n+two\n")
         );
         let copy = repo.copy_commit_with_patch_in_parent(&head, &diff)?;

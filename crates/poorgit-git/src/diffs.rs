@@ -98,7 +98,7 @@ impl RepoDiffs<'_> {
         self.plain_of_changes(&changes, hash, paths, options)
     }
     /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
-    /// `commit_plain_diffs` gives those of one commit.
+    /// `plain_of_commit` gives those of one commit.
     pub fn plain_of_range(
         &self,
         base: Option<&str>,
@@ -150,7 +150,7 @@ impl RepoDiffs<'_> {
     }
 
     /// The diff from `HEAD` to commit `hash`, to apply as a patch.
-    pub fn from_head_to(&self, hash: &str) -> Result<String> {
+    pub fn head_to(&self, hash: &str) -> Result<String> {
         let range = format!("HEAD..{hash}");
         let output = self
             .repo
