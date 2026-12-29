@@ -46,16 +46,20 @@ impl DiffSelection {
             Self::Changes(files) => files
                 .iter()
                 .map(|(file, lines)| {
-                    Ok((lines, repo.plain_diff(&file.paths(), file.side, &options)?))
+                    Ok((
+                        lines,
+                        repo.diffs().plain(&file.paths(), file.side, &options)?,
+                    ))
                 })
                 .collect(),
             Self::Commit { hash, files } => with_diffs(files, |paths| {
-                repo.commit_plain_diffs(hash, paths, &options)
+                repo.diffs().plain_of_commit(hash, paths, &options)
             }),
             Self::Range {
                 base, last, files, ..
             } => with_diffs(files, |paths| {
-                repo.range_plain_diffs(base.as_deref(), last, paths, &options)
+                repo.diffs()
+                    .plain_of_range(base.as_deref(), last, paths, &options)
             }),
         }
     }

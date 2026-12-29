@@ -824,7 +824,8 @@ fn custom_patch_diffs(repo: &Repo, git: &config::Git, patch: &CustomPatch) -> Re
         .files()
         .map(|path| path.as_bytes().as_bstr())
         .collect();
-    repo.commit_plain_diffs(&patch.commit, &paths, &diff_options(None, git))
+    repo.diffs()
+        .plain_of_commit(&patch.commit, &paths, &diff_options(None, git))
 }
 
 /// The custom patch's text, for `git apply`, or with `reverse`, `git apply --reverse`: each of

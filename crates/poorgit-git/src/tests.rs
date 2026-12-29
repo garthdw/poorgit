@@ -49,7 +49,9 @@ fn takes_paths_literally() -> Result<()> {
         extra_args: Vec::new(),
         order: None,
     };
-    let diff = repo.plain_diff(&[chosen], DiffSide::Unstaged, &options)?;
+    let diff = repo
+        .diffs()
+        .plain(&[chosen], DiffSide::Unstaged, &options)?;
     assert!(
         diff.contains("[id].ts") && !diff.contains("a/i.ts"),
         "{diff}"
@@ -1231,13 +1233,17 @@ fn reads_a_plain_diff_whatever_it_is_shown_with() -> Result<()> {
         extra_args: vec!["--color-words".into()],
         ..diff_options()
     };
-    let diff = repo.plain_diff(&["f".as_bytes().as_bstr()], DiffSide::Unstaged, &shown)?;
+    let diff = repo
+        .diffs()
+        .plain(&["f".as_bytes().as_bstr()], DiffSide::Unstaged, &shown)?;
     assert!(
         diff.contains("\n-one\n-same words\n+two\n+same  words\n"),
         "a patch's context must match the file, whitespace and all: {diff}"
     );
     assert!(!diff.contains('\x1b'), "{diff}");
-    let untracked = repo.plain_diff(&["new".as_bytes().as_bstr()], DiffSide::Untracked, &shown)?;
+    let untracked =
+        repo.diffs()
+            .plain(&["new".as_bytes().as_bstr()], DiffSide::Untracked, &shown)?;
     assert!(untracked.contains("+new\n"), "{untracked}");
     Ok(())
 }

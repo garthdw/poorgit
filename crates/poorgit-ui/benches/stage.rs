@@ -41,7 +41,7 @@ fn stage(c: &mut Criterion) {
     let paths: [&BStr; 1] = [file.as_bytes().as_bstr()];
     // The first line the file adds, as selecting it in the diff pane would give it.
     let first_line = || -> anyhow::Result<Vec<poorgit_diff::ChangeLine>> {
-        let diff = repo.plain_diff(&paths, DiffSide::Unstaged, &options)?;
+        let diff = repo.diffs().plain(&paths, DiffSide::Unstaged, &options)?;
         let text: Vec<String> = diff.lines().map(str::to_owned).collect();
         let lines = poorgit_diff::diff_lines::<Vec<osc1717e::Record>>(&[], || text);
         lines
@@ -66,7 +66,7 @@ fn stage(c: &mut Criterion) {
         b.iter_batched(
             || repo.working_tree().unstage(&paths),
             |_| -> anyhow::Result<()> {
-                let diff = repo.plain_diff(&paths, DiffSide::Unstaged, &options)?;
+                let diff = repo.diffs().plain(&paths, DiffSide::Unstaged, &options)?;
                 match poorgit_diff::staging(&diff, &lines, &file, false) {
                     Some(Staging::Lines(patch)) => {
                         repo.working_tree().apply_to_index(&patch, false)

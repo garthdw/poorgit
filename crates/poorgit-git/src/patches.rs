@@ -386,7 +386,7 @@ impl Repo {
                 description,
             } => self.commit_command(summary, description, false).run()?,
             PatchStep::TakeDiffTo(hash) => {
-                let diff = self.diff_head_to(hash)?;
+                let diff = self.diffs().from_head_to(hash)?;
                 for step in later {
                     if let PatchStep::Apply { patch, .. } = step
                         && *patch == PatchText::Taken
@@ -500,16 +500,20 @@ mod tests {
             order: None,
         };
         let diff = repo
-            .commit_plain_diffs(&head, &[b"a".as_bstr()], &options)?
+            .diffs()
+            .plain_of_commit(&head, &[b"a".as_bstr()], &options)?
             .concat();
         assert!(diff.ends_with("@@ -1 +1,2 @@\n one\n+two\n"), "{diff}");
         repo.apply_patch(&diff, true)?;
         assert_eq!(std::fs::read_to_string(dir.path().join("a"))?, "one\n");
-        let staged = repo.plain_diff(&[b"a".as_bstr()], DiffSide::Staged, &options)?;
+        let staged = repo
+            .diffs()
+            .plain(&[b"a".as_bstr()], DiffSide::Staged, &options)?;
         assert!(staged.contains("-two"), "into the index too");
         git(&["commit", "-q", "--amend", "--no-edit", "--allow-empty"])?;
         assert!(
-            repo.diff_head_to(&head)?
+            repo.diffs()
+                .from_head_to(&head)?
                 .ends_with("@@ -1 +1,2 @@\n one\n+two\n")
         );
         let copy = repo.copy_commit_with_patch_in_parent(&head, &diff)?;
@@ -539,11 +543,15 @@ mod tests {
             order: None,
         };
         let head = repo.head_hash()?;
-        let diffs = repo.commit_plain_diffs(&head, &[b"b".as_bstr()], &options)?;
+        let diffs = repo
+            .diffs()
+            .plain_of_commit(&head, &[b"b".as_bstr()], &options)?;
         let diff = diffs.concat();
         assert!(diff.contains("rename from a\nrename to b\n"), "{diff}");
         assert!(diff.ends_with(" four\n+five\n"), "{diff}");
-        let unchanged = repo.commit_plain_diffs(&head, &[b"c".as_bstr()], &options);
+        let unchanged = repo
+            .diffs()
+            .plain_of_commit(&head, &[b"c".as_bstr()], &options);
         assert!(
             unchanged.is_err_and(|error| error.to_string().starts_with("c isn't among the files")),
             "a path the commit doesn't change"
@@ -551,7 +559,7 @@ mod tests {
         std::fs::write(dir.path().join("b"), "one\ntwo\nthree\nfour\nfive\nsix\n")?;
         git(&["commit", "-q", "-am", "three"])?;
         let first = git(&["rev-parse", "HEAD~2"])?;
-        let range = repo.range_plain_diffs(
+        let range = repo.diffs().plain_of_range(
             Some(first.trim()),
             &repo.head_hash()?,
             &[b"b".as_bstr()],

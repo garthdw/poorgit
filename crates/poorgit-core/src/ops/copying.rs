@@ -100,12 +100,12 @@ impl TextToCopy {
                 ensure!(!body.trim().is_empty(), "Commit has no message body");
                 body.trim().to_owned()
             }
-            Self::CommitDiff(hash) => repo.shown_commit(hash)?,
-            Self::Changes(paths) => repo.shown_changes(paths)?,
+            Self::CommitDiff(hash) => repo.diffs().shown_commit(hash)?,
+            Self::Changes(paths) => repo.diffs().shown_changes(paths)?,
             Self::CommitFiles {
                 range: (from, to),
                 paths,
-            } => repo.shown_range(from.as_deref(), to, paths)?,
+            } => repo.diffs().shown_range(from.as_deref(), to, paths)?,
             Self::FileContent { hash, path } => {
                 String::from_utf8(repo.history().content_at(hash, path.as_ref())?)
                     .context("Can't copy a file that isn't text")?

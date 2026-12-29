@@ -5,16 +5,25 @@ use crate::CommitChanges;
 use crate::command::{display_args, only_files};
 use crate::{DiffOptions, DiffSide, Repo};
 
+/// Diffs as git prints them, to build patches from or to copy.
+#[derive(Clone, Copy)]
+pub struct RepoDiffs<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Diffs as git prints them.
+    pub fn diffs(&self) -> RepoDiffs<'_> {
+        RepoDiffs { repo: self }
+    }
+}
+
+impl RepoDiffs<'_> {
     /// The diff of the files at `paths` on `side` as git prints it for patches to be built from:
     /// with the options it is shown with, but no colour, external diff or extra arguments.
-    pub fn plain_diff(
-        &self,
-        paths: &[&BStr],
-        side: DiffSide,
-        options: &DiffOptions,
-    ) -> Result<String> {
+    pub fn plain(&self, paths: &[&BStr], side: DiffSide, options: &DiffOptions) -> Result<String> {
         let mut command = self
+            .repo
             .commands()
             .diff_command(paths, side, &options.plain())?;
         // `--no-index` takes files, not pathspecs.
@@ -37,15 +46,20 @@ impl Repo {
     /// What `git show` prints of commit `hash`, to copy.
     pub fn shown_commit(&self, hash: &str) -> Result<String> {
         let args = ["show", "--no-color", "--no-ext-diff", hash, "--"];
-        Ok(self.reading(args).stdout()?.to_str_lossy().into_owned())
+        Ok(self
+            .repo
+            .reading(args)
+            .stdout()?
+            .to_str_lossy()
+            .into_owned())
     }
 
     /// The diff of the changes to tracked files at `paths`, or to all of them without any, to
     /// copy: those staged, or where none is, the unstaged ones.
     pub fn shown_changes(&self, paths: &[BString]) -> Result<String> {
-        let staged = self.shown_diff(&["--cached"], paths)?;
+        let staged = self.shown(&["--cached"], paths)?;
         if staged.is_empty() {
-            self.shown_diff(&[], paths)
+            self.shown(&[], paths)
         } else {
             Ok(staged)
         }
@@ -54,18 +68,18 @@ impl Repo {
     /// The diff of `paths`, or of everything without any, from commit `from`, or from nothing, to
     /// commit `to`, to copy.
     pub fn shown_range(&self, from: Option<&str>, to: &str, paths: &[BString]) -> Result<String> {
-        let from = from.map_or_else(|| self.empty_tree(), str::to_owned);
-        self.shown_diff(&[&from, to], paths)
+        let from = from.map_or_else(|| self.repo.empty_tree(), str::to_owned);
+        self.shown(&[&from, to], paths)
     }
 
-    fn shown_diff(&self, of: &[&str], paths: &[BString]) -> Result<String> {
+    fn shown(&self, of: &[&str], paths: &[BString]) -> Result<String> {
         let mut args = vec!["-c", "diff.noprefix=false", "diff"];
         args.extend(["--no-color", "--no-ext-diff"]);
         args.extend(of);
         args.push("--");
         let everything = [BString::from(".")];
         let paths = if paths.is_empty() { &everything } else { paths };
-        let diff = self.git_on_paths(self.reading(&args), paths)?;
+        let diff = self.repo.git_on_paths(self.repo.reading(&args), paths)?;
         Ok(diff.to_str_lossy().into_owned())
     }
 
@@ -74,18 +88,18 @@ impl Repo {
     /// commit renamed is diffed along with its previous path, so that git diffs it as the rename
     /// the commit's diffs show, whose lines a patch is built from. A path the commit doesn't
     /// change, such as a stash entry's untracked file, is an error.
-    pub fn commit_plain_diffs(
+    pub fn plain_of_commit(
         &self,
         hash: &str,
         paths: &[&BStr],
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
-        let changes = self.history().files(hash, options.rename_threshold)?;
-        self.plain_diffs_of(&changes, hash, paths, options)
+        let changes = self.repo.history().files(hash, options.rename_threshold)?;
+        self.plain_of_changes(&changes, hash, paths, options)
     }
     /// The diffs of the files at `paths` from commit `base`, or from nothing, to commit `hash`, as
     /// `commit_plain_diffs` gives those of one commit.
-    pub fn range_plain_diffs(
+    pub fn plain_of_range(
         &self,
         base: Option<&str>,
         hash: &str,
@@ -93,11 +107,12 @@ impl Repo {
         options: &DiffOptions,
     ) -> Result<Vec<String>> {
         let changes = self
+            .repo
             .history()
             .changes_between(base, hash, options.rename_threshold)?;
-        self.plain_diffs_of(&changes, hash, paths, options)
+        self.plain_of_changes(&changes, hash, paths, options)
     }
-    fn plain_diffs_of(
+    fn plain_of_changes(
         &self,
         changes: &CommitChanges,
         hash: &str,
@@ -120,7 +135,7 @@ impl Repo {
                         format!("{path} isn't among the files changed from {from} to {to}")
                     })?;
                 let paths: Vec<&BStr> = file.paths().collect();
-                let mut command = self.commands().commit_diff_command(
+                let mut command = self.repo.commands().commit_diff_command(
                     hash,
                     changes.parent.as_deref(),
                     &paths,
@@ -135,9 +150,10 @@ impl Repo {
     }
 
     /// The diff from `HEAD` to commit `hash`, to apply as a patch.
-    pub fn diff_head_to(&self, hash: &str) -> Result<String> {
+    pub fn from_head_to(&self, hash: &str) -> Result<String> {
         let range = format!("HEAD..{hash}");
         let output = self
+            .repo
             .reading([
                 "-c",
                 "diff.noprefix=false",
