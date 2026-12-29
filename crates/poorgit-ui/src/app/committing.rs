@@ -6,9 +6,10 @@ use std::ops::RangeInclusive;
 use poorgit_config::{Log, LogOrder, ScreenMode, ShowGraph};
 use poorgit_core::amended::{self, MarkedBase};
 use poorgit_core::pull_requests::commit_page;
+use poorgit_core::rules::{self, CommitRules};
 use poorgit_core::{
-    Change, Command, CommitOp, CommitRules, FixupsOf, PatchOp, RebaseFailure, RebaseOp, Source,
-    Unfinished, rules, wording,
+    Change, Command, CommitOp, FixupsOf, PatchOp, RebaseFailure, RebaseOp, Source, Unfinished,
+    wording,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
