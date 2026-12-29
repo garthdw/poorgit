@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 use gix::index::entry::Mode;
 
-use crate::discard::{exists, is_directory, nul_separated};
+use crate::paths::{exists, is_directory, nul_separated};
 use crate::{File, Repo};
 
 /// Where to say that git is to ignore a file.
@@ -32,7 +32,7 @@ impl Repo {
     pub fn ignore(&self, path: &BStr, untrack: bool, ignore_in: IgnoreIn) -> Result<()> {
         let list = match ignore_in {
             IgnoreIn::Gitignore => self.workdir.join(".gitignore"),
-            IgnoreIn::Exclude => self.repo.common_dir().join("info/exclude"),
+            IgnoreIn::Exclude => self.gix.common_dir().join("info/exclude"),
         };
         let pattern = ignore_pattern(path)?;
         if untrack {
@@ -85,7 +85,7 @@ impl Repo {
 
     /// Whether the index has a commit of another repository at `path`.
     pub fn is_submodule(&self, path: &BStr) -> Result<bool> {
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let entry = index.entry_by_path(path);
         Ok(entry.is_some_and(|entry| entry.mode == Mode::COMMIT))
     }
@@ -213,7 +213,7 @@ impl Repo {
     }
 
     pub fn stage_file(&self, path: &BStr) -> Result<()> {
-        if self.repo.index_or_empty()?.entry_by_path(path).is_some() {
+        if self.gix.index_or_empty()?.entry_by_path(path).is_some() {
             return self.stage_indexed(&[path]);
         }
         self.git_on_paths(self.writing(["add", "--"]), &[path])?;
@@ -318,7 +318,7 @@ fn append_line(path: &PathBuf, line: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commit_files::is_within;
+    use crate::paths::is_within;
     use crate::test_support::{check_each, git, open_repo, seed_repo};
     use pretty_assertions::assert_eq;
     use std::path::Path;
@@ -727,7 +727,7 @@ mod tests {
         for (label, bytes) in files {
             out.push_str(&format!("{label}:{bytes:?}\n"));
         }
-        let index = repo.repo.open_index()?;
+        let index = repo.gix.open_index()?;
         let mut entries: Vec<String> = index
             .entries()
             .iter()
@@ -764,7 +764,7 @@ mod tests {
                 .collect();
             repo.stage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
-            let index = repo.repo.open_index()?;
+            let index = repo.gix.open_index()?;
             let is_staged = index
                 .entries()
                 .iter()
@@ -772,8 +772,8 @@ mod tests {
             assert_eq!(!is_staged, is_taken, "{place}");
             repo.unstage_files(&shown)?;
             assert_eq!(surroundings(&repo)?, before, "{place}");
-            let index = repo.repo.open_index()?;
-            let head_tree = repo.repo.head_commit()?.tree()?;
+            let index = repo.gix.open_index()?;
+            let head_tree = repo.gix.head_commit()?.tree()?;
             let head_entry = head_tree.lookup_entry_by_path("dir/y")?;
             let index_entry = index.entry_by_path(b"dir/y".as_bstr());
             let matches_head = match (head_entry, index_entry) {
@@ -817,7 +817,7 @@ mod tests {
                 let resolves = resolution == Delete || !is_taken;
                 assert_eq!(resolved.is_ok(), resolves, "{name}: {resolved:?}");
                 assert_eq!(surroundings(&repo)?, before, "{name}");
-                let index = repo.repo.open_index()?;
+                let index = repo.gix.open_index()?;
                 let has_unmerged = index.entries().iter().any(|entry| {
                     entry.path(&index) == b"dir/y".as_bstr() && entry.stage_raw() != 0
                 });

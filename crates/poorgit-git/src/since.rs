@@ -5,7 +5,7 @@ use bstr::ByteSlice;
 use gix::ObjectId;
 use gix::bstr;
 
-use crate::discard::nul_separated;
+use crate::paths::nul_separated;
 use crate::sync::MergedTree;
 use crate::{Commands, Credential, Repo};
 
@@ -82,7 +82,7 @@ impl Repo {
         };
         let message = "An earlier head of a pull request, on its merge base\n";
         let parent = ObjectId::from_hex(merge_base.as_bytes())?;
-        let commit = (self.repo).new_commit_as(author, author, message, tree, [parent])?;
+        let commit = (self.gix).new_commit_as(author, author, message, tree, [parent])?;
         Ok(commit.id.to_string())
     }
 
@@ -90,7 +90,7 @@ impl Repo {
     /// isn't there.
     fn without_conflicts(&self, merged: &MergedTree, since: &str) -> Result<ObjectId> {
         let since = self.find_commit(since)?.tree()?;
-        let mut tree = (self.repo).edit_tree(ObjectId::from_hex(merged.hash.as_bytes())?)?;
+        let mut tree = (self.gix).edit_tree(ObjectId::from_hex(merged.hash.as_bytes())?)?;
         for path in &merged.conflicts {
             let entry = since.lookup_entry(path.split_str("/"))?;
             match entry.filter(|entry| !entry.mode().is_tree()) {

@@ -30,7 +30,7 @@ type Stamp = (SystemTime, u64);
 impl Repo {
     /// Watches the repository from the first call to `Watch::changed` on. Needs a tokio runtime.
     pub fn watch(&self) -> Result<Watch> {
-        let monitor = self.repo.monitor(Options {
+        let monitor = self.gix.monitor(Options {
             worktree_batch_interval: WORKTREE_INTERVAL,
             ..Options::default()
         })?;

@@ -6,7 +6,8 @@ use gix::bstr::{BStr, BString, ByteSlice};
 use gix::status::index_worktree;
 use gix::status::plumbing::index_as_worktree::{Change, Conflict as StageConflict, EntryStatus};
 
-use crate::{MARKER_SIZE, Repo, discard};
+use crate::paths::nul_separated;
+use crate::{MARKER_SIZE, Repo};
 
 /// A path that `git status` reports, as lazygit's `models.File` has it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -136,7 +137,7 @@ impl Repo {
     /// stamp. A directory gets none, as what is in it can change without it showing.
     pub fn stamp_files(&self, files: &mut [File], reading: u64) -> Result<()> {
         let head = self.head_id()?;
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         for file in files {
             let on_disk = self
                 .workdir
@@ -168,7 +169,7 @@ impl Repo {
 
     /// Like lazygit, list every untracked file unless the user has configured otherwise.
     pub(crate) fn configured_untracked_files(&self) -> Option<BString> {
-        self.repo
+        self.gix
             .config_snapshot()
             .string("status.showUntrackedFiles")
     }
@@ -184,7 +185,7 @@ impl Repo {
             ..gix::diff::Rewrites::default()
         });
         let mut platform = self
-            .repo
+            .gix
             .status(gix::progress::Discard)?
             .index_worktree_submodules(gix::status::Submodule::AsConfigured { check_dirty: true })
             .tree_index_track_renames(renames);
@@ -285,6 +286,20 @@ impl Repo {
             .stdout()?;
         parse_porcelain(&output)
     }
+
+    /// Whether tracked files, in the working tree or the index, differ from `HEAD`, leaving out
+    /// submodules, as lazygit's `HasChangesToTrackedFiles`.
+    pub fn has_changes_to_tracked_files(&self) -> Result<bool> {
+        let status = self
+            .reading([
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules",
+            ])
+            .stdout()?;
+        Ok(!status.trim().is_empty())
+    }
 }
 
 /// Whether gix would keep everything git put in `index` when writing it. It writes no version 4,
@@ -357,7 +372,7 @@ fn conflict_status(conflict: StageConflict) -> [u8; 2] {
 /// gives it: a copy as an added file, and a rename between the index and the working tree, to a
 /// file intended to be added, as a deleted file and an added one.
 pub(crate) fn parse_porcelain(output: &[u8]) -> Result<Vec<File>> {
-    let mut records = discard::nul_separated(output);
+    let mut records = nul_separated(output);
     let mut files: Vec<File> = Vec::new();
     let mut moved = Vec::new();
     while let Some(record) = records.next() {

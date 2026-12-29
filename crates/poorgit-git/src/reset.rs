@@ -10,8 +10,9 @@ use gix::bstr::{BStr, BString, ByteSlice as _};
 use gix::index::entry::{Flags, Mode};
 
 use crate::command::with_temporary_index;
-use crate::commit_files::DELETED;
-use crate::discard::{exists, is_directory, is_git_dir, loss, nul_separated};
+use crate::discard::{is_git_dir, loss};
+use crate::losses::DELETED;
+use crate::paths::{exists, is_directory, nul_separated};
 use crate::status::parse_porcelain;
 use crate::{DiscardLoss, DiscardPlan, Discards, File, Operation, Repo};
 
@@ -64,7 +65,7 @@ impl Repo {
     /// How to do `reset`. It never deletes a repository in this one, nor a linked worktree.
     pub fn plan_reset(&self, reset: &Reset) -> Result<ResetPlan> {
         let status = self.reading(STATUS).stdout()?;
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let (submodules, files): (Vec<File>, Vec<File>) =
             parse_porcelain(&status)?.into_iter().partition(|file| {
                 index
@@ -283,7 +284,7 @@ impl Repo {
 
     /// The assume-unchanged files that are edited, which git overwrites without showing it.
     pub(crate) fn hidden_edits(&self) -> Result<BTreeSet<BString>> {
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let mut hidden = Vec::new();
         for entry in index.entries() {
             let path = entry.path(&index);
@@ -343,7 +344,7 @@ impl Repo {
         })?;
         let committed: BTreeSet<&[u8]> = nul_separated(&committed).collect();
         let differing: BTreeSet<&[u8]> = nul_separated(&differing).collect();
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let mut changed = BTreeSet::new();
         for path in paths {
             let is_there = self.file_at(path.as_bstr())?.is_some();

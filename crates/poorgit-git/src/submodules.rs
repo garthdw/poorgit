@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, BString, ByteSlice};
 
+use crate::paths::exists;
 use crate::repo::repository_in;
 use crate::{DiscardLoss, GitCommand, Repo, loses_more};
 
@@ -25,16 +26,16 @@ impl Repo {
         // With the file in neither the working tree nor the index, gix looks for it in `HEAD`,
         // which it can't read from a reftable.
         if self.uses_reftable()
-            && self.repo.open_modules_file()?.is_none()
+            && self.gix.open_modules_file()?.is_none()
             && self
-                .repo
+                .gix
                 .index_or_empty()?
                 .entry_by_path(b".gitmodules".as_bstr())
                 .is_none()
         {
             return Ok(Vec::new());
         }
-        let Some(submodules) = self.repo.submodules()? else {
+        let Some(submodules) = self.gix.submodules()? else {
             return Ok(Vec::new());
         };
         // gix gives the URLs of git's config in their place, which has relative ones made absolute.
@@ -224,7 +225,29 @@ impl Repo {
         if name.is_empty() || !Path::new(name).components().all(is_inside) {
             bail!("'{name}' isn't a name git gives a submodule");
         }
-        Ok(self.repo.git_dir().join("modules").join(name))
+        Ok(self.gix.git_dir().join("modules").join(name))
+    }
+
+    /// Stashes the uncommitted changes in submodule `path`, untracked ones too, and checks out
+    /// the commit the repository has for it, as lazygit's `ResetSubmodule`, taking out of the
+    /// index a change of the commit staged for it. A new submodule only has the staged one.
+    pub fn reset_submodule(&self, path: &BStr) -> Result<()> {
+        let submodule = self.full_path(path)?;
+        // One not checked out has no changes to keep, and git there would stash this repository's.
+        let git_dir = submodule.join(".git");
+        if exists(&git_dir) && self.file_above(&git_dir).is_none() {
+            self.git
+                .writing(&submodule, ["stash", "--include-untracked"])
+                .run()?;
+        }
+        if !self.modes_in_head(&[path])?.is_empty() {
+            self.git_on_paths(self.writing(["reset", "--"]), &[path])?;
+        }
+        self.git_on_paths(
+            self.writing(["submodule", "update", "--init", "--force", "--"]),
+            &[path],
+        )?;
+        Ok(())
     }
 }
 
@@ -376,7 +399,7 @@ mod tests {
         }
         assert!(
             repo.submodule_git_dir("deps/lib")?
-                .starts_with(repo.repo.git_dir())
+                .starts_with(repo.gix.git_dir())
         );
         drop(dir);
         Ok(())

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use gix::bstr::ByteSlice as _;
 use poorgit_platform::shell::quote_for_sh;
 use serde::{Deserialize, Serialize};
@@ -319,7 +319,7 @@ impl Repo {
     /// What resumes a rebase a lock stopped partway through.
     fn resume_rebase(&self) -> LockRecovery {
         LockRecovery::ResumeRebase {
-            git_dir: self.repo.git_dir().to_owned(),
+            git_dir: self.gix.git_dir().to_owned(),
             comment_char: self.comment_char(),
         }
     }
@@ -405,106 +405,13 @@ impl Repo {
         command
     }
 
-    /// Rewords `HEAD`, keeping what it changes, as lazygit's `RewordLastCommit`.
-    pub fn reword_head_command(&self, summary: &str, description: &str) -> GitCommand {
-        let mut args = vec![
-            "commit",
-            "--allow-empty",
-            "--amend",
-            "--only",
-            "-m",
-            summary,
-        ];
-        if !description.is_empty() {
-            args.extend(["-m", description]);
-        }
-        self.writing(&args)
-    }
-
-    /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
-    pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
-        let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
-        args.extend(crate::commits::editing(message));
-        self.writing(args)
-    }
-
-    /// Commits the index as a `fixup!` of `hash`.
-    pub fn fixup_commit_command(&self, hash: &str) -> GitCommand {
-        self.writing(["commit", &format!("--fixup={hash}")])
-    }
-
-    /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
-    /// with the index's changes if `with_changes`, as lazygit's `CreateAmendCommit`.
-    pub fn amend_commit_command(
-        &self,
-        hash: &str,
-        summary: &str,
-        description: &str,
-        with_changes: bool,
-    ) -> Result<GitCommand> {
-        let original = self.commit_message(hash)?;
-        let amend = format!("amend! {}", original.lines().next().unwrap_or_default());
-        let message = if description.is_empty() {
-            summary.to_owned()
-        } else {
-            format!("{summary}\n\n{description}")
-        };
-        let mut args = vec!["commit", "-m", &amend, "-m", &message];
-        if !with_changes {
-            args.extend(["--only", "--allow-empty"]);
-        }
-        Ok(self.writing(&args))
-    }
-
     /// Whether a rebase moves the branches pointing at the commits it rebases, as
     /// `rebase.updateRefs` has it.
     pub fn updates_refs(&self) -> bool {
-        self.repo
+        self.gix
             .config_snapshot()
             .boolean("rebase.updateRefs")
             .unwrap_or(false)
-    }
-
-    /// The commit `HEAD` is at, in full.
-    pub fn head_hash(&self) -> Result<String> {
-        let id = self.head_id()?.context("there are no commits yet")?;
-        Ok(id.to_string())
-    }
-
-    /// Fails if `HEAD` has moved from the commit `head`, if any, that something was planned on.
-    pub fn check_head_is_still(&self, head: Option<&str>) -> Result<()> {
-        if head.is_some() {
-            let now = self.head_id()?.map(|id| id.to_string());
-            ensure!(
-                now.as_deref() == head,
-                "HEAD has moved since you chose this, so nothing was done. Look at the commits \
-                 again before you retry."
-            );
-        }
-        Ok(())
-    }
-
-    /// The first paragraph of commit `hash`'s message, on one line.
-    pub fn commit_subject(&self, hash: &str) -> Result<String> {
-        let commit = self.find_commit(hash)?;
-        Ok(commit.message()?.summary().to_str_lossy().into_owned())
-    }
-
-    /// The author of commit `hash`, as `Name <email>`.
-    pub fn commit_author(&self, hash: &str) -> Result<String> {
-        let commit = self.find_commit(hash)?;
-        let author = commit.author()?;
-        Ok(format!("{} <{}>", author.name, author.email))
-    }
-
-    /// Commit `hash`'s whole message, with its line breaks as `\n`.
-    pub fn commit_message(&self, hash: &str) -> Result<String> {
-        Ok(self
-            .find_commit(hash)?
-            .message_raw()?
-            .to_str_lossy()
-            .trim()
-            .replace("\r\n", "\n"))
     }
 
     /// Runs `command`, a rebase or a step of what is under way, skipping on past commits that
@@ -638,7 +545,7 @@ impl Repo {
         let mut command = self.writing(args);
         command.env.extend(english_without_editor());
         let progress = |file: &str| LockRecovery::RetryUntilProgress {
-            progress: self.repo.git_dir().join(file),
+            progress: self.gix.git_dir().join(file),
         };
         command.on_lock_error = match (operation, step) {
             (_, "--abort") | (Operation::Merge | Operation::SquashMerge, _) => LockRecovery::Retry,
@@ -706,7 +613,7 @@ impl Repo {
     pub fn stop(&self) -> Option<Stop> {
         let operation = self.operation()?;
         let read = |path: &str| {
-            let content = std::fs::read(self.repo.git_dir().join(path)).unwrap_or_default();
+            let content = std::fs::read(self.gix.git_dir().join(path)).unwrap_or_default();
             content.as_bstr().to_string()
         };
         let picking = |head| format!("{:?} {}", self.stopped_at(head), read("sequencer/todo"));
@@ -733,7 +640,7 @@ impl Repo {
         ["rebase-merge", "rebase-apply"]
             .into_iter()
             .find_map(|dir| {
-                let dir = self.repo.git_dir().join(dir);
+                let dir = self.gix.git_dir().join(dir);
                 let from = std::fs::read_to_string(dir.join("orig-head")).ok()?;
                 let onto = std::fs::read_to_string(dir.join("onto")).ok()?;
                 let started = dir.metadata().and_then(|metadata| metadata.created()).ok();
@@ -746,14 +653,14 @@ impl Repo {
         ["rebase-merge", "rebase-apply"]
             .into_iter()
             .find_map(|dir| {
-                let path = self.repo.git_dir().join(dir).join("orig-head");
+                let path = self.gix.git_dir().join(dir).join("orig-head");
                 Some(std::fs::read_to_string(path).ok()?.trim().to_owned())
             })
     }
 
     /// What is under way, as lazygit's `GetWorkingTreeState` finds it.
     pub fn operation(&self) -> Option<Operation> {
-        let git_dir = self.repo.git_dir();
+        let git_dir = self.gix.git_dir();
         let has = |path: &str| git_dir.join(path).exists();
         let sequencer = self.sequencer_command();
         if self.stopped_at("REVERT_HEAD").is_some() || sequencer == Some(TodoCommand::Revert) {
@@ -782,7 +689,7 @@ impl Repo {
     fn squash_belongs_to_rebase(&self) -> bool {
         let read = |path: PathBuf| std::fs::read(path).ok();
         read(self.rebase_merge_dir().join("message-squash"))
-            .is_some_and(|message| read(self.repo.git_dir().join("SQUASH_MSG")) == Some(message))
+            .is_some_and(|message| read(self.gix.git_dir().join("SQUASH_MSG")) == Some(message))
     }
 
     /// The commit that `head`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`, names, if git stopped at
@@ -791,7 +698,7 @@ impl Repo {
         if self.uses_reftable() {
             return Some(self.cli_root_ref(head).ok()??.to_string());
         }
-        let commit = std::fs::read_to_string(self.repo.git_dir().join(head)).ok()?;
+        let commit = std::fs::read_to_string(self.gix.git_dir().join(head)).ok()?;
         Some(commit.trim().to_owned())
     }
 
@@ -898,31 +805,6 @@ impl Repo {
         Ok(())
     }
 
-    /// Whether `HEAD` has `revision` among its ancestors, or `None` if there is no such revision.
-    pub fn is_in_head(&self, revision: &str) -> Result<Option<bool>> {
-        if self.uses_reftable() {
-            return self.cli_is_in_head(revision);
-        }
-        let commit = format!("{revision}^{{commit}}");
-        let (Ok(commit), Some(head)) =
-            (self.repo.rev_parse_single(commit.as_str()), self.head_id()?)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(self.repo.is_ancestor(commit, head)?))
-    }
-
-    fn cli_is_in_head(&self, revision: &str) -> Result<Option<bool>> {
-        let output = self
-            .reading(["merge-base", "--is-ancestor", revision, "HEAD"])
-            .output()?;
-        Ok(match output.status.code() {
-            Some(0) => Some(true),
-            Some(1) => Some(false),
-            _ => None,
-        })
-    }
-
     /// Changes the todos of the interactive rebase under way, as lazygit's `EditRebaseTodo`.
     pub fn change_rebase_todos(&self, changes: &[TodoChange]) -> Result<()> {
         let edit = TodoEdit::Change(changes.to_vec());
@@ -987,11 +869,11 @@ impl Repo {
     /// The branch the rebase under way rebases, as lazygit's `NameOfBranchBeingRebased`:
     /// `None` for one started on a detached `HEAD`.
     pub fn rebased_branch(&self) -> Option<String> {
-        rebased_branch_in(self.repo.git_dir())
+        rebased_branch_in(self.gix.git_dir())
     }
 
     fn rebase_merge_dir(&self) -> PathBuf {
-        self.repo.git_dir().join("rebase-merge")
+        self.gix.git_dir().join("rebase-merge")
     }
 
     /// The commit git stopped at as it failed to apply it, as lazygit's
@@ -1082,14 +964,14 @@ impl Repo {
                 gix::ObjectId::from_hex(output.stdout.trim()).ok()?
             }
         };
-        self.repo.find_commit(id).ok()
+        self.gix.find_commit(id).ok()
     }
 
     /// `core.commentChar`, which git starts the todo list's comments with: `#` unless set to a
     /// single other character.
     pub(crate) fn comment_char(&self) -> char {
         comment_char_from(
-            self.repo
+            self.gix
                 .config_snapshot()
                 .string("core.commentChar")
                 .map(|value| value.to_str_lossy().into_owned()),

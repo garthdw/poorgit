@@ -1088,7 +1088,7 @@ fn discard_at(
     paths: &[&str],
 ) -> Result<Vec<PatchStep>> {
     let paths: Vec<_> = paths.iter().map(|path| (*path).into()).collect();
-    run_steps(repo, &Repo::discard_steps(hash, stop, &paths))
+    run_steps(repo, &PatchStep::discarding_files(hash, stop, &paths))
 }
 
 fn write(dir: &Path, files: &[(&str, &str)]) -> Result<()> {

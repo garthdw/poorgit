@@ -106,7 +106,7 @@ pub(crate) fn start_in(git_dir: &Path) -> Option<String> {
 impl Repo {
     /// The bisect under way, with its marks as `refs` has them.
     pub fn bisect(&self, refs: &Refs) -> Result<Option<Bisect>> {
-        let git_dir = self.repo.git_dir();
+        let git_dir = self.gix.git_dir();
         let Some(start) = start_in(git_dir) else {
             return Ok(None);
         };
@@ -183,7 +183,7 @@ impl Repo {
         }
         // The branch may have been deleted since.
         let has_new = match refs.branch_or_commit(&start) {
-            Ok(tip) => (self.repo.merge_base(tip, new)?).is_some_and(|base| base == new),
+            Ok(tip) => (self.gix.merge_base(tip, new)?).is_some_and(|base| base == new),
             Err(_) => false,
         };
         Ok(Some(Bisect {
@@ -209,7 +209,7 @@ impl Repo {
             Some((revision, term)) => self.mark_bisected(revision, term),
             None => Ok(()),
         });
-        if started.is_err() && start_in(self.repo.git_dir()).is_some() {
+        if started.is_err() && start_in(self.gix.git_dir()).is_some() {
             self.reset_bisect()?;
         }
         started

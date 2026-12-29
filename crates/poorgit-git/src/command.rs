@@ -8,9 +8,10 @@ use anyhow::{Context as _, Result, bail};
 use gix::bstr::{BStr, ByteSlice};
 
 use crate::command_log::{self, CommandLog};
+use crate::paths::{as_spelled, exists, is_directory};
 use crate::repo::repository_in;
 use crate::stash::stash_ref;
-use crate::{GitProgram, LockRecovery, discard, lock_errors};
+use crate::{GitProgram, LockRecovery, lock_errors};
 
 /// A git command to run in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,7 +288,7 @@ impl Commands {
         let mut command = self.diff_command(paths, DiffSide::Unstaged, options)?;
         let mut directories = Vec::new();
         for path in paths {
-            if discard::is_directory(&self.workdir.join(gix::path::from_bstr(*path)?)) {
+            if is_directory(&self.workdir.join(gix::path::from_bstr(*path)?)) {
                 directories.push(*path);
             }
         }
@@ -328,10 +329,10 @@ impl Commands {
     /// files in it, as its `UntrackedFilesCmdObj`. None if there is no directory.
     pub fn untracked_directory_command(&self, path: &BStr) -> Result<Option<GitCommand>> {
         let directory = self.workdir.join(gix::path::from_bstr(path)?);
-        if !discard::is_directory(&directory) {
+        if !is_directory(&directory) {
             return Ok(None);
         }
-        if !discard::exists(&directory.join(".git")) {
+        if !exists(&directory.join(".git")) {
             let args = ["ls-files", "--others", "--exclude-standard", "--"];
             let args = args.map(OsString::from).to_vec();
             return Ok(Some(self.command_on_paths(args, &[path])?));
@@ -491,7 +492,7 @@ impl Commands {
             .iter()
             .map(|path| Ok(gix::path::from_bstr(*path)?.into_owned().into_os_string()))
             .collect::<Result<Vec<_>>>()?;
-        let as_spelled = discard::as_spelled(&args, &paths, self.composes_accents);
+        let as_spelled = as_spelled(&args, &paths, self.composes_accents);
         args.splice(0..0, as_spelled.iter().map(OsString::from));
         let size: usize = paths.iter().map(|path| size_in_arguments(path)).sum();
         if size > PATHS_SIZE_LIMIT {

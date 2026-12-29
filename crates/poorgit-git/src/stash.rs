@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use gix::bstr::{BStr, ByteSlice};
 
 use crate::command::{check_output, display_args, failure_output, with_temporary_index};
+use crate::paths::nul_separated;
 use crate::{DiscardLoss, Head, Repo, Reset, ResetMode, discard};
 
 /// Which changes a stash takes.
@@ -98,7 +99,7 @@ impl Repo {
         if takes_untracked {
             let untracked = ["ls-files", "-z", "--others", "--exclude-standard", "--"];
             let untracked = self.git_on_paths(self.reading(untracked), &overwritten)?;
-            let stashed: HashSet<&[u8]> = discard::nul_separated(&untracked).collect();
+            let stashed: HashSet<&[u8]> = nul_separated(&untracked).collect();
             overwritten.retain(|path| !stashed.contains(path.as_slice()));
         }
         let mut losses = Vec::from_iter(self.operation_ended_by(ResetMode::Hard));
@@ -131,7 +132,7 @@ impl Repo {
             .reading(["ls-files", "-z", "--others", "--exclude-standard"])
             .stdout()?;
         // Those that end so are repositories, which git doesn't stash either.
-        let untracked: Vec<&BStr> = discard::nul_separated(&untracked)
+        let untracked: Vec<&BStr> = nul_separated(&untracked)
             .filter(|path| !path.ends_with(b"/"))
             .map(BStr::new)
             .collect();
@@ -295,7 +296,7 @@ impl Repo {
     }
 
     fn conflicted_paths(&self) -> Result<Vec<String>> {
-        let index = self.repo.open_index()?;
+        let index = self.gix.open_index()?;
         let mut paths: Vec<String> = index
             .entries()
             .iter()
@@ -304,6 +305,13 @@ impl Repo {
             .collect();
         paths.dedup();
         Ok(paths)
+    }
+
+    /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
+    /// put back untracked files over others.
+    pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
+        let entry = stash_ref(index);
+        self.losses_applying([(format!("{entry}^1"), entry)])
     }
 }
 

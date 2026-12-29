@@ -585,7 +585,7 @@ impl<'run> Runner<'run> {
                 let stop = commits.stop_at(hash)?;
                 let losses = repo.rebase_losses(hash, stop.base.as_deref(), paths)?;
                 Plan::new(losses, move || {
-                    self.run_patch_steps(Repo::discard_steps(hash, &stop, paths))
+                    self.run_patch_steps(PatchStep::discarding_files(hash, &stop, paths))
                 })
                 .committing_partway()
             }

@@ -52,9 +52,9 @@ impl Repo {
     /// needn't be checked out, as a pull request's seldom is.
     pub fn mark_generated(&self, hash: &str, mut changes: CommitChanges) -> Result<CommitChanges> {
         let index = self
-            .repo
+            .gix
             .index_from_tree(&self.find_commit(hash)?.tree_id()?)?;
-        let mut stack = self.repo.attributes_only(&index, Source::IdMapping)?;
+        let mut stack = self.gix.attributes_only(&index, Source::IdMapping)?;
         let mut outcome = stack.selected_attribute_matches(["linguist-generated"]);
         for file in &mut changes.files {
             stack

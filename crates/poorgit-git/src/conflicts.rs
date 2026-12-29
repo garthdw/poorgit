@@ -9,7 +9,7 @@ use gix::attrs::StateRef;
 use gix::bstr::{BStr, ByteSlice as _};
 use gix::index::entry::{Mode, Stage};
 
-use crate::discard::{exists, is_directory};
+use crate::paths::{exists, is_directory};
 use crate::{File, GitCommand, Repo};
 
 /// The length of git's markers, unless a `conflict-marker-size` attribute says otherwise.
@@ -161,11 +161,11 @@ impl Repo {
         {
             bail!("Can't write '{path}', as something else has taken its place");
         }
-        let index = self.repo.open_index()?;
+        let index = self.gix.open_index()?;
         let side = |stage| -> Result<tempfile::NamedTempFile> {
             let mut file = tempfile::NamedTempFile::new()?;
             if let Some(entry) = index.entry_by_path_and_stage(path, stage) {
-                file.write_all(&self.repo.find_object(entry.id)?.data)?;
+                file.write_all(&self.gix.find_object(entry.id)?.data)?;
             }
             Ok(file)
         };
@@ -186,7 +186,7 @@ impl Repo {
             theirs.path().as_os_str(),
         ];
         let merged = self
-            .repo
+            .gix
             .write_blob(self.reading(args).stdout()?)?
             .to_string();
         let mut filter_path = OsString::from("--path=");
@@ -217,7 +217,7 @@ impl Repo {
             return Ok(());
         }
         let full = self.workdir.join(gix::path::from_bstr(path)?);
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let side = |stage| index.entry_by_path_and_stage(path, stage);
         let (ours, theirs) = (side(Stage::Ours), side(Stage::Theirs));
         let is_submodule = [ours, theirs]
@@ -254,7 +254,7 @@ impl Repo {
     /// say otherwise. It puts no markers in links, submodules and binary files, nor where only the
     /// file's mode differs, but leaves our side there.
     pub(crate) fn merges_as_text(&self, path: &BStr) -> Result<bool> {
-        let index = self.repo.index_or_empty()?;
+        let index = self.gix.index_or_empty()?;
         let side = |stage| index.entry_by_path_and_stage(path, stage);
         let (Some(ours), Some(theirs)) = (side(Stage::Ours), side(Stage::Theirs)) else {
             return Ok(false);
@@ -269,7 +269,7 @@ impl Repo {
             if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) {
                 return Ok(false);
             }
-            if is_binary(&self.repo.find_object(entry.id)?.data) {
+            if is_binary(&self.gix.find_object(entry.id)?.data) {
                 return Ok(false);
             }
         }
@@ -279,9 +279,9 @@ impl Repo {
     /// How git merges each of `paths`, as their attributes say, read once for all of them as
     /// lazygit asks `git check-attr` once.
     pub(crate) fn merge_attributes(&self, paths: &[&BStr]) -> Result<Vec<MergeAttributes>> {
-        let default_driver = self.repo.config_snapshot().string("merge.default");
-        let index = self.repo.index_or_empty()?;
-        let mut stack = self.repo.attributes_only(
+        let default_driver = self.gix.config_snapshot().string("merge.default");
+        let index = self.gix.index_or_empty()?;
+        let mut stack = self.gix.attributes_only(
             &index,
             gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
         )?;

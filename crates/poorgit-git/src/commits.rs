@@ -82,6 +82,57 @@ impl Repo {
         args.extend(editing(message));
         self.writing(args)
     }
+
+    /// Rewords `HEAD`, keeping what it changes, as lazygit's `RewordLastCommit`.
+    pub fn reword_head_command(&self, summary: &str, description: &str) -> GitCommand {
+        let mut args = vec![
+            "commit",
+            "--allow-empty",
+            "--amend",
+            "--only",
+            "-m",
+            summary,
+        ];
+        if !description.is_empty() {
+            args.extend(["-m", description]);
+        }
+        self.writing(&args)
+    }
+
+    /// Rewords `HEAD` in git's editor, which starts with `message`, or with the one it has.
+    pub fn reword_head_in_editor_command(&self, message: Option<&str>) -> GitCommand {
+        let mut args = vec!["commit", "--allow-empty", "--amend", "--only"];
+        args.extend(crate::commits::editing(message));
+        self.writing(args)
+    }
+
+    /// Commits the index as a `fixup!` of `hash`.
+    pub fn fixup_commit_command(&self, hash: &str) -> GitCommand {
+        self.writing(["commit", &format!("--fixup={hash}")])
+    }
+
+    /// Commits an `amend!` of commit `hash`, giving it the message `summary` and `description`,
+    /// with the index's changes if `with_changes`, as lazygit's `CreateAmendCommit`.
+    pub fn amend_commit_command(
+        &self,
+        hash: &str,
+        summary: &str,
+        description: &str,
+        with_changes: bool,
+    ) -> Result<GitCommand> {
+        let original = self.commit_message(hash)?;
+        let amend = format!("amend! {}", original.lines().next().unwrap_or_default());
+        let message = if description.is_empty() {
+            summary.to_owned()
+        } else {
+            format!("{summary}\n\n{description}")
+        };
+        let mut args = vec!["commit", "-m", &amend, "-m", &message];
+        if !with_changes {
+            args.extend(["--only", "--allow-empty"]);
+        }
+        Ok(self.writing(&args))
+    }
 }
 
 pub(crate) fn with_co_author(message: &str, author: &str) -> String {

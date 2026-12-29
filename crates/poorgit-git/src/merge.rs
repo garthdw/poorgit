@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result};
 use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
 
-use crate::commit_files::Written;
+use crate::losses::Written;
 use crate::{DiscardLoss, GitCommand, LockRecovery, Repo};
 
 /// How a merge goes, as lazygit's `MergeVariant`.
@@ -100,7 +100,7 @@ impl Repo {
         // anything, or after staging its changes, which a retry refuses over.
         if hashes.len() > 1 {
             command.on_lock_error = LockRecovery::AbortSequence {
-                git_dir: self.repo.git_dir().to_owned(),
+                git_dir: self.gix.git_dir().to_owned(),
             };
         }
         command
@@ -116,7 +116,7 @@ impl Repo {
     fn losses_merging(&self, tip: ObjectId) -> Result<Vec<DiscardLoss>> {
         let head = self.head_id()?;
         let bases = match head {
-            Some(head) => self.repo.merge_bases_many(head, &[tip])?,
+            Some(head) => self.gix.merge_bases_many(head, &[tip])?,
             None => Vec::new(),
         };
         let mut bases: Vec<String> = bases.iter().map(ToString::to_string).collect();
@@ -160,28 +160,10 @@ impl Repo {
         self.losses_replaying(hashes, true)
     }
 
-    /// What applying stash entry `index` would lose for good, as `merge_losses`. git refuses to
-    /// put back untracked files over others.
-    pub fn stash_losses(&self, index: usize) -> Result<Vec<DiscardLoss>> {
-        let entry = crate::stash::stash_ref(index);
-        self.losses_applying([(format!("{entry}^1"), entry)])
-    }
-
-    /// The tree with no files, which a root commit's changes are from.
-    pub fn empty_tree(&self) -> String {
-        self.repo.object_hash().empty_tree().to_string()
-    }
-
-    /// The commit checked out, or the empty tree if there are no commits yet.
-    pub fn head_or_empty_tree(&self) -> Result<String> {
-        let head = self.head_id()?;
-        Ok(head.map_or_else(|| self.empty_tree(), |id| id.to_string()))
-    }
-
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
     /// A merge that failed without writing it didn't start, and is left so.
     pub fn set_squash_message(&self, message: &str) -> Result<()> {
-        let path = self.repo.git_dir().join("SQUASH_MSG");
+        let path = self.gix.git_dir().join("SQUASH_MSG");
         if path.exists() {
             std::fs::write(&path, format!("{message}\n"))
                 .with_context(|| format!("couldn't write {}", path.display()))?;
@@ -199,7 +181,7 @@ impl Repo {
             return FastForwardPreference::NonFastForward;
         }
         let configured = self
-            .repo
+            .gix
             .config_snapshot()
             .string("merge.ff")
             .map(|value| value.to_str_lossy().into_owned());

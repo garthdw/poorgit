@@ -50,6 +50,25 @@ pub enum PatchStep {
     TakeBack { hash: String, paths: Vec<BString> },
 }
 
+impl PatchStep {
+    /// The steps that take the changes to the files at `paths` out of commit `hash`, stopped at by
+    /// `stop`, as lazygit's `DiscardOldFileChanges`.
+    pub fn discarding_files(hash: &str, stop: &RebaseStop, paths: &[BString]) -> Vec<Self> {
+        vec![
+            Self::Rebase {
+                stop: stop.clone(),
+                keep_emptied: false,
+            },
+            Self::TakeBack {
+                hash: hash.to_owned(),
+                paths: paths.to_vec(),
+            },
+            Self::AmendHead,
+            Self::Continue,
+        ]
+    }
+}
+
 /// Where a rebase stops to change the commits: onto `base`, or from the root, with its todos
 /// changed as `edit` says.
 #[derive(Debug, Clone, PartialEq, Eq)]

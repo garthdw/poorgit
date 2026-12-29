@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use gix::ObjectId;
 
+use crate::paths::exists;
 use crate::rebase::rebased_branch_in;
 use crate::{DiscardLoss, Head, Repo, loses_more};
 
@@ -32,9 +33,9 @@ pub struct Worktree {
 impl Repo {
     /// The main worktree, then the linked ones.
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
-        let main = self.repo.main_repo()?;
+        let main = self.gix.main_repo()?;
         let mut repos = vec![(main.workdir().map(PathBuf::from), main, true)];
-        for proxy in self.repo.worktrees()? {
+        for proxy in self.gix.worktrees()? {
             let path = proxy.base()?;
             let repo = proxy.into_repo_with_possibly_inaccessible_worktree()?;
             repos.push((Some(path), repo, false));
@@ -116,6 +117,22 @@ impl Repo {
             bail!("{} has changed since it was checked", path.display());
         }
         Ok(())
+    }
+
+    /// What removing the linked worktree at `path` would lose for good, its directory being there
+    /// or not.
+    pub fn worktree_losses(&self, path: &Path) -> Result<Vec<DiscardLoss>> {
+        let mut losses = Vec::new();
+        if exists(path) {
+            self.find_losses(path, &mut losses)?;
+            return Ok(losses);
+        }
+        for worktree in self.gix.worktrees()? {
+            if worktree.base()? == path {
+                self.find_prunable_losses(worktree.git_dir(), &self.shown_path(path), &mut losses)?;
+            }
+        }
+        Ok(losses)
     }
 }
 

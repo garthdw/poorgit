@@ -12,7 +12,7 @@ use crate::{Commands, GitCommand, GitProgram};
 #[derive(Clone)]
 pub struct Repo {
     pub(crate) git: GitProgram,
-    pub(crate) repo: gix::Repository,
+    pub(crate) gix: gix::Repository,
     pub(crate) workdir: PathBuf,
     pub(crate) decoded_commits: Arc<Mutex<DecodedCommits>>,
 }
@@ -28,12 +28,12 @@ pub enum Head {
 impl Repo {
     /// Opens the repository at `path`, to run `git` in.
     pub fn open(path: &Path, git: &GitProgram) -> Result<Self> {
-        let repo = discover(path)
+        let gix = discover(path)
             .with_context(|| format!("{} is not in a git repository", path.display()))?;
-        let Some(workdir) = repo.workdir() else {
+        let Some(workdir) = gix.workdir() else {
             bail!(
                 "{} is a bare repository, which has no files to show",
-                repo.git_dir().display()
+                gix.git_dir().display()
             );
         };
         // gix gives the worktree relative to `path`, which names nothing when `path` is `.`.
@@ -42,7 +42,7 @@ impl Repo {
             .with_context(|| format!("couldn't resolve {}", workdir.display()))?;
         Ok(Self {
             git: git.clone(),
-            repo,
+            gix,
             workdir,
             decoded_commits: Arc::default(),
         })
@@ -79,7 +79,7 @@ impl Repo {
         Commands {
             git: self.git.clone(),
             workdir: self.workdir.clone(),
-            object_hash: self.repo.object_hash(),
+            object_hash: self.gix.object_hash(),
             composes_accents: self.composes_accents(),
         }
     }
@@ -130,7 +130,7 @@ impl Repo {
     }
 
     pub fn head(&self) -> Result<Head> {
-        self.worktree_head(&self.repo)
+        self.worktree_head(&self.gix)
     }
 
     /// What is checked out in `worktree`, one of this repository's.
@@ -188,7 +188,7 @@ impl Repo {
         if self.uses_reftable() {
             return self.cli_root_ref("HEAD");
         }
-        let id = self.repo.head()?.try_into_peeled_id()?;
+        let id = self.gix.head()?.try_into_peeled_id()?;
         Ok(id.map(gix::Id::detach))
     }
 
@@ -196,7 +196,7 @@ impl Repo {
         if self.uses_reftable() {
             return self.reading(["rev-parse", "--verify", name]).line();
         }
-        Ok(self.repo.find_reference(name)?.peel_to_id()?.to_string())
+        Ok(self.gix.find_reference(name)?.peel_to_id()?.to_string())
     }
 
     /// What `name`, a ref outside `refs/` such as `HEAD`, points at. Unlike `git rev-parse`,
@@ -238,7 +238,7 @@ impl Repo {
 
     /// gix can't read reftable refs, so it can't find `HEAD`'s tree there.
     pub(crate) fn uses_reftable(&self) -> bool {
-        self.repo
+        self.gix
             .config_snapshot()
             .string("extensions.refStorage")
             .is_some_and(|storage| storage == "reftable")

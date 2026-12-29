@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use gix::bstr::BString;
 use regex::Regex;
 
-use crate::discard::nul_separated;
+use crate::paths::nul_separated;
 use crate::{ReflogEntry, Repo, ResetMode, short_hash};
 
 /// What git records an undo and a redo as in the reflog. lazygit's markers, so that undoing in
