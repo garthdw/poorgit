@@ -3012,10 +3012,10 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
         let repo = open_repo(scratch.path())?;
         assert_eq!(repo.reflog("refs/stash")?, [], "no stash yet");
         scratch.write("a", "first\n")?;
-        repo.stash_push(StashKind::Tracked, "first")?;
+        repo.stash().push(StashKind::Tracked, "first")?;
         scratch.write("a", "second\n")?;
         scratch.write("new", "untracked\n")?;
-        repo.stash_push(StashKind::Tracked, "")?;
+        repo.stash().push(StashKind::Tracked, "")?;
         let messages = |repo: &Repo| -> Result<Vec<String>> {
             Ok(repo
                 .reflog("refs/stash")?
@@ -3024,8 +3024,8 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
                 .collect())
         };
         let oldest = repo.reflog("refs/stash")?.remove(1).hash;
-        assert_eq!(repo.stash_index(&oldest)?, 1);
-        assert!(repo.stash_index("gone").is_err());
+        assert_eq!(repo.stash().index_of(&oldest)?, 1);
+        assert!(repo.stash().index_of("gone").is_err());
         let listed = messages(&repo)?;
         assert_eq!(listed.len(), 2, "{init_args:?}");
         assert!(listed[0].starts_with("WIP on main: "), "{listed:?}");
@@ -3044,22 +3044,22 @@ fn stashes_lists_renames_applies_pops_and_drops() -> Result<()> {
             .output()?;
         let shown = output.stdout.to_str_lossy();
         assert!(shown.contains("-one\n+first\n"), "{shown}");
-        repo.stash_rename(1, "renamed")?;
+        repo.stash().rename(1, "renamed")?;
         assert_eq!(messages(&repo)?[0], "renamed", "the renamed one is newest");
-        repo.stash_apply(0)?;
+        repo.stash().apply(0)?;
         assert_eq!(
             std::fs::read_to_string(scratch.path().join("a"))?,
             "first\n"
         );
         assert_eq!(messages(&repo)?.len(), 2, "applying keeps it");
         scratch.git(&["checkout", "-q", "--", "a"])?;
-        repo.stash_pop(1)?;
+        repo.stash().pop(1)?;
         assert_eq!(
             std::fs::read_to_string(scratch.path().join("new"))?,
             "untracked\n"
         );
         assert_eq!(messages(&repo)?.len(), 1);
-        repo.stash_drop(0)?;
+        repo.stash().drop(0)?;
         assert_eq!(messages(&repo)?, Vec::<String>::new());
     }
     Ok(())
@@ -3081,10 +3081,10 @@ fn stashes_the_changes_its_kind_takes() -> Result<()> {
         scratch.write("unstaged", "two\n")?;
         scratch.write("new", "untracked\n")?;
         let repo = open_repo(scratch.path())?;
-        repo.stash_push(kind, "wip")?;
+        repo.stash().push(kind, "wip")?;
         let status = || test_support::git(scratch.path(), &["status", "--porcelain"]);
         assert_eq!(status()?, left, "{kind:?}");
-        repo.stash_pop(0)?;
+        repo.stash().pop(0)?;
         for (name, content) in [
             ("staged", "two\n"),
             ("unstaged", "two\n"),
@@ -3112,7 +3112,7 @@ fn stashed_after(changes: &str, kind: StashKind) -> Result<(Scratch, String, Res
         .status()?;
     assert!(script.success(), "{changes}");
     let before = changes_in(&scratch)?;
-    let stashed = open_repo(scratch.path())?.stash_push(kind, "wip");
+    let stashed = open_repo(scratch.path())?.stash().push(kind, "wip");
     Ok((scratch, before, stashed))
 }
 
@@ -3235,7 +3235,7 @@ fn pops_the_unstaged_changes_it_stashed_back() -> Result<()> {
         let (scratch, before, stashed) = stashed_after(changes, StashKind::Unstaged)?;
         stashed.with_context(|| changes.to_owned())?;
         assert_eq!(git(scratch.path(), &["diff"])?, "", "{changes}");
-        open_repo(scratch.path())?.stash_pop(0)?;
+        open_repo(scratch.path())?.stash().pop(0)?;
         assert_eq!(changes_in(&scratch)?, before, "{changes}");
     }
     Ok(())
@@ -3302,7 +3302,7 @@ fn snapshots_every_change_without_touching_them() -> Result<()> {
         };
         let before = state()?;
         let repo = open_repo(scratch.path())?;
-        repo.stash_push(StashKind::Snapshot, message)?;
+        repo.stash().push(StashKind::Snapshot, message)?;
         assert_eq!(state()?, before, "{changes}");
         let entry = repo.reflog("refs/stash")?.remove(0).message;
         assert!(entry.starts_with(listed), "{entry}");
@@ -3440,9 +3440,10 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
         assert!(refused.is::<ChangesInTheWay>(), "{advises}: {refused:#}");
     }
     let repo = open_repo(scratch.path())?;
-    repo.with_auto_stash("Auto-stashing changes for checking out topic", || {
-        repo.checkout("topic", &[])
-    })?;
+    repo.stash()
+        .with_auto_stash("Auto-stashing changes for checking out topic", || {
+            repo.checkout("topic", &[])
+        })?;
     assert_eq!(head_name(scratch.path())?, "topic");
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("a"))?,
@@ -3654,10 +3655,10 @@ fn says_why_git_failed_when_it_says_so_on_stdout() -> Result<()> {
     scratch.commit_all("one")?;
     scratch.write("a", "two\n")?;
     let repo = open_repo(scratch.path())?;
-    repo.stash_push(StashKind::Tracked, "")?;
+    repo.stash().push(StashKind::Tracked, "")?;
     scratch.write("a", "three\n")?;
     scratch.commit_all("three")?;
-    let error = repo.stash_pop(0).err().map(|error| error.to_string());
+    let error = repo.stash().pop(0).err().map(|error| error.to_string());
     assert!(
         error.as_deref().is_some_and(|error| {
             error.contains("CONFLICT: a")
@@ -3666,7 +3667,7 @@ fn says_why_git_failed_when_it_says_so_on_stdout() -> Result<()> {
         "{error:?}"
     );
     scratch.git(&["reset", "-q", "--hard"])?;
-    let error = repo.stash_apply(0).err().map(|error| error.to_string());
+    let error = repo.stash().apply(0).err().map(|error| error.to_string());
     assert!(
         error
             .as_deref()
@@ -3931,7 +3932,7 @@ fn says_what_stashing_overwrites() -> Result<()> {
     scratch.git(&["commit", "-q", "-m", "base"])?;
     scratch.git(&["update-index", "--assume-unchanged", "hidden"])?;
     scratch.write("hidden", "mine")?;
-    let losses = |kind| open_repo(scratch.path())?.stash_push_losses(kind);
+    let losses = |kind| open_repo(scratch.path())?.stash().push_losses(kind);
     assert_eq!(losses(StashKind::Tracked)?, [], "there is nothing to stash");
     scratch.write("file", "changed")?;
     let overwritten = [DiscardLoss::Overwritten(vec!["hidden".into()])];
@@ -3963,13 +3964,13 @@ fn stashing_asks_before_it_ends_a_merge() -> Result<()> {
         StashKind::KeepIndex,
         StashKind::IncludeUntracked,
     ] {
-        assert_eq!(repo.stash_push_losses(kind)?, ends, "{kind:?}");
+        assert_eq!(repo.stash().push_losses(kind)?, ends, "{kind:?}");
     }
-    assert_eq!(repo.stash_push_losses(StashKind::Staged)?, ends);
+    assert_eq!(repo.stash().push_losses(StashKind::Staged)?, ends);
     for kind in [StashKind::Snapshot, StashKind::Unstaged] {
-        assert_eq!(repo.stash_push_losses(kind)?, [], "{kind:?}");
+        assert_eq!(repo.stash().push_losses(kind)?, [], "{kind:?}");
     }
-    assert!(repo.stash_tracked("around something else").is_err());
+    assert!(repo.stash().push_tracked("around something else").is_err());
     assert_eq!(repo.operation(), Some(Operation::Merge));
     Ok(())
 }

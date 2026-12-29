@@ -68,7 +68,7 @@ pub use reset::{Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
 pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
-pub use stash::StashKind;
+pub use stash::{RepoStash, StashKind};
 pub use status::{File, RepoWorkingTree};
 pub use submodules::Submodule;
 pub use sync::{

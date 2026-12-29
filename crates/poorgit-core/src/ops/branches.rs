@@ -167,7 +167,8 @@ pub fn check_out(
     let result = if stashes {
         // lazygit's `AutoStashForCheckout`.
         let message = format!("Auto-stashing changes for checking out {target}");
-        repo.with_auto_stash(&message, || checkout(repo, op, &accepted))
+        repo.stash()
+            .with_auto_stash(&message, || checkout(repo, op, &accepted))
     } else {
         checkout(repo, op, &accepted)
     };

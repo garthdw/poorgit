@@ -10,7 +10,7 @@ impl Repo {
     /// Checks out `to` with `reflog_action` naming why in the reflog, stashing the changes to
     /// tracked files around it.
     pub(crate) fn checkout_for(&self, to: &str, reflog_action: &str) -> Result<()> {
-        self.with_auto_stash(&undo::stash_message(to), || {
+        self.stash().with_auto_stash(&undo::stash_message(to), || {
             self.writing(["checkout", "--no-overwrite-ignore", to, "--"])
                 .with_env(&[("GIT_REFLOG_ACTION", reflog_action)])
                 .stdout()?;

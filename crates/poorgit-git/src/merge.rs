@@ -450,10 +450,10 @@ mod tests {
         std::fs::write(path.join("kept"), "stashed\n")?;
         git(path, &["stash", "push", "-q"])?;
         git(path, &["commit", "-q", "--allow-empty", "-m", "later"])?;
-        assert_eq!(repo.stash_losses(0)?, [], "nothing in the way");
+        assert_eq!(repo.stash().losses(0)?, [], "nothing in the way");
         std::fs::write(path.join("new"), "since\n")?;
-        assert_eq!(repo.stash_losses(0)?, ignored(&["new"]));
-        repo.stash_pop(0)?;
+        assert_eq!(repo.stash().losses(0)?, ignored(&["new"]));
+        repo.stash().pop(0)?;
         assert_eq!(std::fs::read_to_string(path.join("new"))?, "mine\n");
         Ok(())
     }

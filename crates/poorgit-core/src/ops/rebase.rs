@@ -796,12 +796,12 @@ fn stashed_around(
     if !repo.working_tree().has_changes_to_tracked_files()? {
         return run();
     }
-    repo.stash_tracked(message)?;
+    repo.stash().push_tracked(message)?;
     let ran = run();
     if ran.is_err() && repo.operation().is_some() {
         return ran;
     }
-    match (ran, repo.unstash(message).map_err(error_text)) {
+    match (ran, repo.stash().unstash(message).map_err(error_text)) {
         (ran, Ok(())) => ran,
         (Ok(()), Err(kept)) => Err(RebaseFailure::NotPutBack(kept)),
         (Err(RebaseFailure::Failed(error)), Err(kept)) => {

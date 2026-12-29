@@ -423,7 +423,7 @@ impl Repo {
         match step {
             PatchStep::Stash(message) => {
                 if self.working_tree().has_changes_to_tracked_files()? {
-                    self.stash_tracked(message)?;
+                    self.stash().push_tracked(message)?;
                     let stashed = self.ref_id("refs/stash")?;
                     for step in later {
                         if let PatchStep::StashPop(entry) = step {
@@ -433,7 +433,7 @@ impl Repo {
                 }
             }
             PatchStep::StashPop(None) => {}
-            PatchStep::StashPop(Some(entry)) => self.stash_pop(self.stash_index(entry)?)?,
+            PatchStep::StashPop(Some(entry)) => self.stash().pop(self.stash().index_of(entry)?)?,
             PatchStep::Rebase {
                 stop: RebaseStop { base, edit },
                 keep_emptied,

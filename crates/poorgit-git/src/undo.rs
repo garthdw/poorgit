@@ -62,7 +62,7 @@ impl Repo {
             Step::SoftReset(to) => self.reset(to, ResetMode::Soft, Some(action)),
             Step::HardReset(to) => {
                 self.check_overwrites_nothing(to)?;
-                self.with_auto_stash(&stash_message(to), || {
+                self.stash().with_auto_stash(&stash_message(to), || {
                     self.reset(to, ResetMode::Hard, Some(action))
                 })
             }
@@ -490,10 +490,12 @@ mod tests {
     fn says_where_changes_are_that_it_could_not_put_back() -> Result<()> {
         let (dir, repo) = with_a_stash()?;
         std::fs::write(dir.path().join("file"), "mine\n")?;
-        let failed = repo.with_auto_stash("Auto-stashing changes for undoing to HEAD", || {
-            std::fs::write(dir.path().join("file"), "theirs\n")?;
-            bail!("no undoing this")
-        });
+        let failed =
+            repo.stash()
+                .with_auto_stash("Auto-stashing changes for undoing to HEAD", || {
+                    std::fs::write(dir.path().join("file"), "theirs\n")?;
+                    bail!("no undoing this")
+                });
         let error = failed.err().context("it succeeded")?.to_string();
         assert!(error.contains("no undoing this"), "{error}");
         assert!(error.contains("still in the stash"), "{error}");
