@@ -165,9 +165,10 @@ mod tests {
         commit("ours")?;
         let repo = open_repo(dir.path())?.logging_to(log);
 
-        repo.merge_losses("topic")?;
+        repo.merge().losses("topic")?;
         assert_eq!(take(), [""; 0], "what a merge would lose");
-        repo.merge_command("topic", MergeVariant::Regular, "")?
+        repo.merge()
+            .command("topic", MergeVariant::Regular, "")?
             .run()?;
         let merged = take();
         assert_eq!(merged.len(), 1, "{merged:?}");

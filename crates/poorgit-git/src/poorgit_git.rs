@@ -66,7 +66,7 @@ pub use history::{
 };
 pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;
-pub use merge::{FastForwardPreference, MergeVariant};
+pub use merge::{FastForwardPreference, MergeVariant, RepoMerge};
 pub use operation::{Operation, OperationStep, Ran, RepoOperation, Stop, stopped_for_conflicts};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{

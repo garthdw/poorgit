@@ -300,7 +300,7 @@ pub fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>
 pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergePlan> {
     Ok(MergePlan {
         can_fast_forward: repo.branches().can_fast_forward_to(branch)?,
-        preference: repo.fast_forward_preference(&git.merging.args),
+        preference: repo.merge().fast_forward_preference(&git.merging.args),
     })
 }
 
@@ -513,10 +513,10 @@ impl<'run> Runner<'run> {
                 })
             }
             RebaseOp::CherryPick(hashes) => {
-                Plan::new(repo.cherry_pick_losses(hashes)?, move || {
+                Plan::new(repo.merge().cherry_pick_losses(hashes)?, move || {
                     let message = "Auto-stashing changes for cherry-picking commits";
                     stashed_around(repo, message, || {
-                        run_through(repo, repo.cherry_pick_command(hashes)?)
+                        run_through(repo, repo.merge().cherry_pick_command(hashes)?)
                     })
                 })
             }
@@ -537,18 +537,18 @@ impl<'run> Runner<'run> {
                     stashed_around(repo, &message, || {
                         repo.sync()
                             .leave_unpushed(&unpushed, name, Some(base), &losses)?;
-                        run_through(repo, repo.cherry_pick_command(&unpushed.hashes)?)
+                        run_through(repo, repo.merge().cherry_pick_command(&unpushed.hashes)?)
                     })
                 })
             }
-            RebaseOp::Revert(hashes) => Plan::new(repo.revert_losses(hashes)?, move || {
+            RebaseOp::Revert(hashes) => Plan::new(repo.merge().revert_losses(hashes)?, move || {
                 stashed_around(repo, "Auto-stashing changes for reverting commits", || {
-                    run_through(repo, repo.revert_command(hashes)?)
+                    run_through(repo, repo.merge().revert_command(hashes)?)
                 })
             }),
             RebaseOp::Merge { branch, variant } => {
-                Plan::new(repo.merge_losses(branch)?, move || {
-                    let merge = repo.merge_command(branch, *variant, &git.merging.args)?;
+                Plan::new(repo.merge().losses(branch)?, move || {
+                    let merge = repo.merge().command(branch, *variant, &git.merging.args)?;
                     run_through(repo, merge)
                 })
             }
@@ -558,10 +558,12 @@ impl<'run> Runner<'run> {
                 branch,
                 message,
                 after,
-            } => Plan::new(repo.merge_losses(branch)?, move || {
-                let merge = repo.merge_command(branch, MergeVariant::Squash, &git.merging.args)?;
+            } => Plan::new(repo.merge().losses(branch)?, move || {
+                let merge =
+                    repo.merge()
+                        .command(branch, MergeVariant::Squash, &git.merging.args)?;
                 let merge = run_through(repo, merge);
-                repo.set_squash_message(message)?;
+                repo.merge().set_squash_message(message)?;
                 merge?;
                 if *after == AfterSquashMerge::Commit {
                     let finish = repo
