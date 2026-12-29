@@ -1110,6 +1110,8 @@ pub fn edit_todo_file(path: &Path) -> Result<()> {
     })?;
     let edit: TodoEdit = serde_json::from_str(&edit).context("reading how to edit the todos")?;
     // git runs the sequence editor in the repository, with its config, and variables that name it.
+    // It also puts its own programs first on `PATH`, so a plain `git` is the one that rebases,
+    // while this process hasn't read poorgit's config to know its `git.path`.
     let output = std::process::Command::new("git")
         .args(["config", "--get", "core.commentChar"])
         .output()
