@@ -39,7 +39,7 @@ cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
 | To test | Write |
 |---------|-------|
 | What a key does | A unit test in `poorgit-ui`. `update` takes a message and returns effects, so it needs no terminal. |
-| What a panel draws | A unit test in `poorgit-ui`'s `view.rs`, which draws into a buffer. |
+| What a panel draws | A unit test in `poorgit-ui`'s `view/tests.rs`, which draws into a buffer. |
 | What a git command does | A test in `poorgit-git`, on a scratch repository. |
 | What a command or change does in any UI | A test in `poorgit-core`, which sends it to a session and reads the events. Prefer this to a test of the same rule in a UI. |
 | The command line's flags | A test in `apps/poorgit/tests/cli.rs`. |
@@ -47,6 +47,8 @@ cargo zigbuild --bin poorgit --target x86_64-pc-windows-gnu
 | A call from Swift into the core | A test in `apps/mac/Tests/PoorgitBindingsTests`, for what crosses the bridge. Test the bridge's logic in `poorgit-bridge`. |
 | How the extension uses VS Code | A test in `extensions/vscode/src/test`. |
 | A renderer's real output | A recorded fixture in `crates/poorgit-term/tests/fixtures`, with a snapshot. |
+
+Unit tests go at the end of the file they test. Once they pass about 1,000 lines, move them to a file of their own, such as `app/panes/tests.rs` for `app/panes.rs`, and leave `#[cfg(test)] mod tests;` in their place.
 
 For a bug, write the failing test first. For a lazygit feature, port the scenario of its [integration test](porting.md#where-to-look).
 
