@@ -297,7 +297,7 @@ pub fn read_snapshot(
             commits: GraphedCommits::default(),
             commit_limit,
             branches: repo.branches().list(&refs)?,
-            remotes: repo.remotes(&refs)?,
+            remotes: repo.remotes().list(&refs)?,
             pushes_to_current: repo.pushes_to_current(),
             updates_refs: repo.updates_refs(),
             stash: repo.history().reflog("refs/stash")?,

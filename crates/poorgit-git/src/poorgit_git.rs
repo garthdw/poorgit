@@ -71,7 +71,7 @@ pub use rebase::{
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use refs::{Refs, short_ref_name};
-pub use remotes::{Remote, RemoteBranch};
+pub use remotes::{Remote, RemoteBranch, RepoRemotes};
 pub use repo::{Head, Repo, short_hash};
 pub use reset::{RepoReset, Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;

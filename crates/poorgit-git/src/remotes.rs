@@ -24,11 +24,24 @@ pub struct RemoteBranch {
     pub timestamp: i64,
 }
 
+/// The remotes, the branches fetched from them, and changing them.
+#[derive(Clone, Copy)]
+pub struct RepoRemotes<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// The remotes.
+    pub fn remotes(&self) -> RepoRemotes<'_> {
+        RepoRemotes { repo: self }
+    }
+}
+
+impl RepoRemotes<'_> {
     /// The configured remotes by name, each with its remote-tracking branches newest first.
-    pub fn remotes(&self, refs: &Refs) -> Result<Vec<Remote>> {
+    pub fn list(&self, refs: &Refs) -> Result<Vec<Remote>> {
         let refs = &refs.map;
-        let mut remotes: Vec<Remote> = (self.remote_urls().into_iter())
+        let mut remotes: Vec<Remote> = (self.urls().into_iter())
             .map(|(name, url)| Remote {
                 name,
                 url,
@@ -54,7 +67,7 @@ impl Repo {
             remote.branches.push(RemoteBranch {
                 name: branch.to_owned(),
                 hash: id.to_string(),
-                timestamp: self.history().commit_time(id)?,
+                timestamp: self.repo.history().commit_time(id)?,
             });
         }
         for remote in &mut remotes {
@@ -69,13 +82,13 @@ impl Repo {
     }
 
     /// The configured remotes' names and URLs.
-    pub fn remote_urls(&self) -> Vec<(String, String)> {
+    pub fn urls(&self) -> Vec<(String, String)> {
         let url = |name: &gix::bstr::BStr| {
-            let remote = self.gix.find_remote(name).ok()?;
+            let remote = self.repo.gix.find_remote(name).ok()?;
             let url = remote.url(gix::remote::Direction::Fetch)?;
             Some(url.to_bstring().to_str_lossy().into_owned())
         };
-        (self.gix.remote_names().iter())
+        (self.repo.gix.remote_names().iter())
             .map(|name| {
                 let url = url(name.as_bstr()).unwrap_or_default();
                 (name.to_str_lossy().into_owned(), url)
@@ -83,29 +96,30 @@ impl Repo {
             .collect()
     }
 
-    pub fn add_remote(&self, name: &str, url: &str) -> Result<()> {
-        self.run_git(&["remote", "add", name, url])
+    pub fn add(&self, name: &str, url: &str) -> Result<()> {
+        self.repo.run_git(&["remote", "add", name, url])
     }
 
-    pub fn remove_remote(&self, name: &str) -> Result<()> {
-        self.run_git(&["remote", "remove", name])
+    pub fn remove(&self, name: &str) -> Result<()> {
+        self.repo.run_git(&["remote", "remove", name])
     }
 
     /// Renames remote `name` to `new_name`, if that differs, and points it at `url`.
-    pub fn edit_remote(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
+    pub fn edit(&self, name: &str, new_name: &str, url: &str) -> Result<()> {
         if name != new_name {
-            self.run_git(&["remote", "rename", name, new_name])?;
+            self.repo.run_git(&["remote", "rename", name, new_name])?;
         }
-        self.run_git(&["remote", "set-url", new_name, url])
+        self.repo.run_git(&["remote", "set-url", new_name, url])
     }
 
     /// `git fetch` of `remote` alone.
-    pub fn fetch_remote_command(&self, remote: &str) -> GitCommand {
-        self.writing(["fetch", "--no-write-fetch-head", remote])
+    pub fn fetch_command(&self, remote: &str) -> GitCommand {
+        self.repo
+            .writing(["fetch", "--no-write-fetch-head", remote])
     }
 
     /// `git push --delete` of `branches`, a command for each remote.
-    pub fn delete_remote_branches_commands(&self, branches: &[NewUpstream]) -> Vec<GitCommand> {
+    pub fn delete_branches_commands(&self, branches: &[NewUpstream]) -> Vec<GitCommand> {
         let remotes = distinct(branches.iter().map(|branch| branch.remote.as_str()));
         remotes
             .iter()
@@ -115,17 +129,17 @@ impl Repo {
                     .filter(|branch| branch.remote == *remote)
                     .map(|branch| format!("refs/heads/{}", branch.branch));
                 let args = ["push", remote, "--delete"].map(String::from);
-                self.writing(args.into_iter().chain(refs))
+                self.repo.writing(args.into_iter().chain(refs))
             })
             .collect()
     }
 
     /// The first remote with the setting `key`, `remote.<name>.<key>`, of this repository. git
     /// reads it, as another program may have set it since the repository was opened.
-    pub fn remote_with_setting(&self, key: &str) -> Result<Option<String>> {
+    pub fn with_setting(&self, key: &str) -> Result<Option<String>> {
         let pattern = format!(r"^remote\..*\.{key}$");
         let args = ["config", "--local", "--get-regexp", &pattern];
-        let output = self.reading(args).output()?;
+        let output = self.repo.reading(args).output()?;
         // git exits with 1 when no key matches.
         if output.status.code() == Some(1) {
             return Ok(None);
@@ -139,12 +153,13 @@ impl Repo {
     }
 
     /// Gives `remote` the setting `key`, and takes it from any other remote.
-    pub fn move_remote_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
-        while let Some(marked) = self.remote_with_setting(key)? {
+    pub fn move_setting(&self, remote: &str, key: &str, value: &str) -> Result<()> {
+        while let Some(marked) = self.with_setting(key)? {
             let key = format!("remote.{marked}.{key}");
-            self.run_git(&["config", "--local", "--unset-all", &key])?;
+            self.repo
+                .run_git(&["config", "--local", "--unset-all", &key])?;
         }
         let key = format!("remote.{remote}.{key}");
-        self.run_git(&["config", "--local", &key, value])
+        self.repo.run_git(&["config", "--local", &key, value])
     }
 }

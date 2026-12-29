@@ -162,9 +162,9 @@ pub fn sync(
                 };
             }
             SyncOp::PushTag { remote, tag } => locked.tags().push_command(remote, tag),
-            SyncOp::FetchRemote(remote) => locked.fetch_remote_command(remote),
+            SyncOp::FetchRemote(remote) => locked.remotes().fetch_command(remote),
             SyncOp::DeleteRemoteBranches(branches) => {
-                let deletes = locked.delete_remote_branches_commands(branches);
+                let deletes = locked.remotes().delete_branches_commands(branches);
                 drop(locked);
                 for delete in deletes {
                     delete.run_with_credentials(&mut ask)?;
@@ -173,7 +173,9 @@ pub fn sync(
             }
             SyncOp::DeleteBranches(deletion) => {
                 check_deletion(&locked, deletion).map_err(SyncFailure::Deleting)?;
-                let deletes = locked.delete_remote_branches_commands(&deletion.upstreams);
+                let deletes = locked
+                    .remotes()
+                    .delete_branches_commands(&deletion.upstreams);
                 drop(locked);
                 for delete in deletes {
                     delete.run_with_credentials(&mut ask)?;
@@ -225,13 +227,13 @@ fn fast_forward(
 /// Applies `op` to `repo`'s remotes.
 pub fn change_remote(repo: &Repo, op: &RemoteOp) -> Result<()> {
     match op {
-        RemoteOp::Add { name, url } => repo.add_remote(name, url),
+        RemoteOp::Add { name, url } => repo.remotes().add(name, url),
         RemoteOp::Edit {
             name,
             new_name,
             url,
-        } => repo.edit_remote(name, new_name, url),
-        RemoteOp::Remove(name) => repo.remove_remote(name),
+        } => repo.remotes().edit(name, new_name, url),
+        RemoteOp::Remove(name) => repo.remotes().remove(name),
     }
 }
 

@@ -2340,7 +2340,7 @@ fn lists_branches_with_their_upstreams() -> Result<()> {
                 "{init_args:?}: {expected:?} in {rest:?}"
             );
         }
-        let remotes = repo.remotes(&repo.refs()?)?;
+        let remotes = repo.remotes().list(&repo.refs()?)?;
         let names: Vec<(&str, Vec<&str>)> = remotes
             .iter()
             .map(|remote| {
@@ -3429,19 +3429,21 @@ fn adds_renames_repoints_fetches_and_removes_remotes() -> Result<()> {
     let (upstream, clone) = cloned_with_a_feature_branch(&[])?;
     let url = upstream.path().to_string_lossy().into_owned();
     let mut repo = open_repo(clone.path())?;
-    repo.add_remote("second", "/nowhere")?;
-    repo.edit_remote("second", "mirror", &url)?;
-    repo.fetch_remote_command("mirror")
+    repo.remotes().add("second", "/nowhere")?;
+    repo.remotes().edit("second", "mirror", &url)?;
+    repo.remotes()
+        .fetch_command("mirror")
         .run_with_credentials(|_| None)?;
     repo.reopen()?;
-    let remotes = repo.remotes(&repo.refs()?)?;
+    let remotes = repo.remotes().list(&repo.refs()?)?;
     let mirror = remotes.iter().find(|remote| remote.name == "mirror");
     assert_eq!(mirror.map(|remote| remote.url.as_str()), Some(url.as_str()));
     assert_eq!(mirror.map(|remote| remote.branches.len()), Some(2));
-    repo.remove_remote("mirror")?;
+    repo.remotes().remove("mirror")?;
     repo.reopen()?;
     let names: Vec<String> = repo
-        .remotes(&repo.refs()?)?
+        .remotes()
+        .list(&repo.refs()?)?
         .into_iter()
         .map(|remote| remote.name)
         .collect();
@@ -3669,7 +3671,7 @@ fn deletes_branches_from_a_remote() -> Result<()> {
         remote: "origin".into(),
         branch: "feature".into(),
     };
-    for delete in repo.delete_remote_branches_commands(&[feature]) {
+    for delete in repo.remotes().delete_branches_commands(&[feature]) {
         delete.run_with_credentials(|_| None)?;
     }
     let left = git_program()
@@ -3680,7 +3682,8 @@ fn deletes_branches_from_a_remote() -> Result<()> {
     assert_eq!(left.stdout.to_str_lossy(), "main\n");
     repo.reopen()?;
     let tracked: Vec<String> = repo
-        .remotes(&repo.refs()?)?
+        .remotes()
+        .list(&repo.refs()?)?
         .into_iter()
         .flat_map(|remote| remote.branches)
         .map(|branch| branch.name)

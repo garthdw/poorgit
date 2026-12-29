@@ -1119,7 +1119,7 @@ mod tests {
             upstream("origin", "c"),
         ];
         assert_eq!(
-            args(&repo.delete_remote_branches_commands(&branches)),
+            args(&repo.remotes().delete_branches_commands(&branches)),
             [
                 "push origin --delete refs/heads/a refs/heads/c",
                 "push fork --delete refs/heads/b",
@@ -1149,16 +1149,18 @@ mod tests {
         let dir = tempfile::tempdir()?;
         crate::test_support::git(dir.path(), &["init", "-q"])?;
         let repo = open_repo(dir.path())?;
-        assert_eq!(repo.remote_with_setting("gh-resolved")?, None);
-        repo.move_remote_setting("my.upstream", "gh-resolved", "base")?;
+        assert_eq!(repo.remotes().with_setting("gh-resolved")?, None);
+        repo.remotes()
+            .move_setting("my.upstream", "gh-resolved", "base")?;
         assert_eq!(
-            repo.remote_with_setting("gh-resolved")?,
+            repo.remotes().with_setting("gh-resolved")?,
             Some("my.upstream".into())
         );
-        assert_eq!(repo.remote_with_setting("resolved")?, None);
-        repo.move_remote_setting("origin", "gh-resolved", "base")?;
+        assert_eq!(repo.remotes().with_setting("resolved")?, None);
+        repo.remotes()
+            .move_setting("origin", "gh-resolved", "base")?;
         assert_eq!(
-            repo.remote_with_setting("gh-resolved")?,
+            repo.remotes().with_setting("gh-resolved")?,
             Some("origin".into()),
             "only the last one marked"
         );

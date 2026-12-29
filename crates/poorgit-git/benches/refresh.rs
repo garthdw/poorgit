@@ -62,7 +62,7 @@ fn refresh(c: &mut Criterion) {
         })
     });
     group.bench_function("branches", |b| b.iter(|| repo.branches().list(&refs)));
-    group.bench_function("remotes", |b| b.iter(|| repo.remotes(&refs)));
+    group.bench_function("remotes", |b| b.iter(|| repo.remotes().list(&refs)));
     group.bench_function("tags", |b| b.iter(|| repo.tags().list()));
     group.bench_function("reflog", |b| b.iter(|| repo.history().reflog("HEAD")));
     group.bench_function("stash", |b| b.iter(|| repo.history().reflog("refs/stash")));
@@ -98,7 +98,7 @@ fn read_the_rest(repo: &Repo) -> anyhow::Result<()> {
     repo.history()
         .commits(&refs, COMMIT_LIMIT, &main_branches())?;
     repo.branches().list(&refs)?;
-    repo.remotes(&refs)?;
+    repo.remotes().list(&refs)?;
     repo.pushes_to_current();
     repo.history().reflog("refs/stash")?;
     repo.history().reflog("HEAD")?;

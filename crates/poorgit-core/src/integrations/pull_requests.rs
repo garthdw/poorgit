@@ -63,7 +63,8 @@ impl Follower {
             format!("No remote {remote} is on a service enabled for pull requests")
         })?;
         let setting = self.forges.for_repo(&hosted.repo)?.base_setting();
-        repo.move_remote_setting(remote, setting.key, setting.value)
+        repo.remotes()
+            .move_setting(remote, setting.key, setting.value)
     }
 
     /// Reads the cache the first time, tells the frontend of any news, and returns the fetch to
@@ -120,7 +121,7 @@ pub(crate) fn hosted_remotes(
     services: &BTreeMap<String, String>,
 ) -> Result<Vec<HostedRemote>> {
     repo.reopen()?;
-    let remotes = repo.remote_urls();
+    let remotes = repo.remotes().urls();
     let remotes = (remotes.iter()).map(|(name, url)| (name.as_str(), url.as_str()));
     Ok(forges.remotes(remotes, services))
 }
@@ -154,7 +155,7 @@ pub(crate) fn fetch(
 ) -> Result<Fetched<Vec<PullRequest>>> {
     let fetched = forges.fetch_from_base(
         fetch.remotes,
-        |key| lock(repo).remote_with_setting(key),
+        |key| lock(repo).remotes().with_setting(key),
         |forge, base| forge.pull_requests(&base.repo, &fetch.branches),
     )?;
     if let Fetched::Found(pull_requests) = &fetched
