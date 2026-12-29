@@ -19,6 +19,7 @@ mod history;
 mod lock_errors;
 mod losses;
 mod merge;
+mod operation;
 mod patches;
 mod paths;
 mod rebase;
@@ -66,10 +67,10 @@ pub use history::{
 pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;
 pub use merge::{FastForwardPreference, MergeVariant};
+pub use operation::{Operation, OperationStep, Ran, Stop, stopped_for_conflicts};
 pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
 pub use rebase::{
-    EDIT_TODO_ARG, Operation, OperationStep, Ran, RebaseOnto, Stop, TodoChange, TodoCommand,
-    TodoEdit, TodoTarget, edit_todo_file, stopped_for_conflicts,
+    EDIT_TODO_ARG, RebaseOnto, TodoChange, TodoCommand, TodoEdit, TodoTarget, edit_todo_file,
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use refs::{Refs, short_ref_name};

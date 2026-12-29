@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 
 use crate::rebase::{Todo, read_todos};
-use crate::{Commit, CommitStatus, GitCommand, Operation, OperationStep, Repo, TodoCommand};
+use crate::{Commit, CommitStatus, OperationStep, Repo, TodoCommand};
 
 /// How far git got with the todo the cherry-pick or revert under way stopped at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,14 +146,6 @@ impl Repo {
         Some((todo, CommitStatus::Conflicted))
     }
 
-    /// What commits the pick the rebase under way stopped before committing, as lazygit's
-    /// `commitPickThatRebaseStoppedAt`: `git cherry-pick --continue`, with the pick's author and
-    /// message, as the rebase would have, before `git rebase --continue`, which won't.
-    pub fn commit_pick_rebase_stopped_at_command(&self) -> Option<GitCommand> {
-        self.rebase_stopped_before_committing_pick()
-            .then(|| self.operation_command(Operation::CherryPick, OperationStep::Continue))
-    }
-
     /// Readies the cherry-pick or revert of several commits under way for `--continue`, as
     /// lazygit's `repeatCurrentSequencerTodo`: git takes a todo it stopped before starting for
     /// one the user committed, and would skip it, so a copy goes in front for git to skip
@@ -187,6 +179,7 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GitCommand;
     use crate::test_support::{ISOLATED, git, git_command, open_repo};
     use crate::{Operation, OperationStep};
     use pretty_assertions::assert_eq;
