@@ -52,28 +52,41 @@ pub enum Step {
     Checkout(String),
 }
 
+/// Undoing and redoing what the reflog says was done.
+#[derive(Clone, Copy)]
+pub struct RepoUndo<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Undoing and redoing.
+    pub fn undo(&self) -> RepoUndo<'_> {
+        RepoUndo { repo: self }
+    }
+}
+
+impl RepoUndo<'_> {
     /// Takes `step`, marked in the reflog as an undo, or as a redo if `redo`.
-    pub fn take_undo_step(&self, step: &Step, redo: bool) -> Result<()> {
+    pub fn take_step(&self, step: &Step, redo: bool) -> Result<()> {
         // The reflog doesn't tell a rebase under way from a finished one.
-        self.check_nothing_under_way()?;
+        self.repo.operation().check_nothing_under_way()?;
         let action = if redo { REDO_ACTION } else { UNDO_ACTION };
         match step {
-            Step::SoftReset(to) => self.reset().run(to, ResetMode::Soft, Some(action)),
+            Step::SoftReset(to) => self.repo.reset().run(to, ResetMode::Soft, Some(action)),
             Step::HardReset(to) => {
-                self.reset().check_overwrites_nothing(to)?;
-                self.stash().with_auto_stash(&stash_message(to), || {
-                    self.reset().run(to, ResetMode::Hard, Some(action))
+                self.repo.reset().check_overwrites_nothing(to)?;
+                self.repo.stash().with_auto_stash(&stash_message(to), || {
+                    self.repo.reset().run(to, ResetMode::Hard, Some(action))
                 })
             }
             Step::ResetBack(to) => {
                 if self.keeps_files_resetting_back(to)? {
-                    self.reset().run(to, ResetMode::Soft, Some(action))
+                    self.repo.reset().run(to, ResetMode::Soft, Some(action))
                 } else {
-                    self.take_undo_step(&Step::HardReset(to.clone()), redo)
+                    self.take_step(&Step::HardReset(to.clone()), redo)
                 }
             }
-            Step::Checkout(to) => self.branches().checkout_for(to, action),
+            Step::Checkout(to) => self.repo.branches().checkout_for(to, action),
         }
     }
 
@@ -83,12 +96,13 @@ impl Repo {
     fn keeps_files_resetting_back(&self, to: &str) -> Result<bool> {
         let between = ["diff-tree", "-r", "-z", "--no-renames", "--name-only"];
         let between = self
+            .repo
             .reading([&between[..], &["HEAD", to, "--"]].concat())
             .stdout()?;
         let paths: Vec<BString> = nul_separated(&between).map(BString::from).collect();
         let on_disk = [
-            self.reset().changed_from("HEAD", &paths)?,
-            self.reset().changed_from(to, &paths)?,
+            self.repo.reset().changed_from("HEAD", &paths)?,
+            self.repo.reset().changed_from(to, &paths)?,
         ];
         let in_index = [self.staged_against("HEAD")?, self.staged_against(to)?];
         let mut kept = false;
@@ -112,7 +126,8 @@ impl Repo {
                 .iter()
                 .filter(|path| !in_index[0].contains(*path))
                 .collect();
-            self.git_on_paths(self.writing(["reset", "--quiet", to, "--"]), &unstaged)?;
+            self.repo
+                .git_on_paths(self.repo.writing(["reset", "--quiet", to, "--"]), &unstaged)?;
         } else if let Some(path) = changed {
             bail!(
                 "{path} has changed since, and resetting back could conflict with that. Stash it \
@@ -126,6 +141,7 @@ impl Repo {
     /// The files that the index has otherwise than `commit`.
     fn staged_against(&self, commit: &str) -> Result<BTreeSet<BString>> {
         let staged = self
+            .repo
             .reading([
                 "diff-index",
                 "--cached",
@@ -294,7 +310,7 @@ mod tests {
             &["commit", "-q", "--allow-empty", "-m", "new"],
         )?;
         let head = git(path, &["rev-parse", "HEAD"])?.trim().to_owned();
-        repo.take_undo_step(&Step::HardReset(head), false)?;
+        repo.undo().take_step(&Step::HardReset(head), false)?;
         assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
         Ok(())
     }
@@ -304,7 +320,7 @@ mod tests {
         let (dir, repo) = with_a_stash()?;
         let path = dir.path();
         std::fs::write(path.join("file"), "changed\n")?;
-        let undone = repo.take_undo_step(&Step::Checkout("gone".into()), false);
+        let undone = repo.undo().take_step(&Step::Checkout("gone".into()), false);
         assert!(undone.is_err());
         assert_eq!(std::fs::read_to_string(path.join("file"))?, "changed\n");
         assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
@@ -324,7 +340,7 @@ mod tests {
         git(path, &["reset", "-q", mode, "HEAD~"])?;
         run(path, change)?;
         let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
-        let undone = repo.take_undo_step(&step, false);
+        let undone = repo.undo().take_step(&step, false);
         let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
         let status = git(path, &["status", "--porcelain"])?;
         assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
@@ -415,8 +431,8 @@ mod tests {
             git rebase -q --force-rebase --keep-empty --exec false HEAD~1 || true";
         run(dir.path(), script)?;
         let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
-        assert!(repo.take_undo_step(&step, false).is_err());
-        assert!(repo.operation().is_some());
+        assert!(repo.undo().take_step(&step, false).is_err());
+        assert!(repo.operation().current().is_some());
         Ok(())
     }
 
@@ -435,7 +451,7 @@ mod tests {
             } else {
                 Step::HardReset("HEAD".into())
             };
-            assert!(repo.take_undo_step(&step, false).is_err());
+            assert!(repo.undo().take_step(&step, false).is_err());
             assert_eq!(std::fs::read_to_string(path.join("hidden"))?, "mine\n");
         }
         Ok(())
@@ -450,7 +466,8 @@ mod tests {
             "seq 9 > lines; git add .; git commit -qm lines; (echo a; seq 2 9) > lines
             git add .; (echo a; seq 2 8; echo b) > lines",
         )?;
-        repo.take_undo_step(&Step::HardReset("HEAD".into()), false)?;
+        repo.undo()
+            .take_step(&Step::HardReset("HEAD".into()), false)?;
         assert_eq!(git(path, &["status", "--porcelain"])?, "MM lines\n");
         assert_eq!(git(path, &["stash", "list"])?.lines().count(), 1);
         Ok(())
@@ -477,7 +494,7 @@ mod tests {
                     (echo a; echo 2; echo {on_disk}; seq 4 9) > lines"
                 ),
             )?;
-            let undone = repo.take_undo_step(&Step::HardReset("to".into()), false);
+            let undone = repo.undo().take_step(&Step::HardReset("to".into()), false);
             assert_eq!(undone.is_err(), entries == 2, "{undone:?}");
             let lines = std::fs::read_to_string(path.join("lines"))?;
             assert_eq!(lines, format!("1\n2\n{on_disk}\n4\n5\n6\n7\n8\n9\n"));
@@ -532,10 +549,10 @@ mod tests {
             let after = git(path, &["rev-parse", "HEAD"])?;
             let repo = open_repo(path)?;
             let step = undo(&repo.history().reflog("HEAD")?).context("nothing to undo")?;
-            repo.take_undo_step(&step, false)?;
+            repo.undo().take_step(&step, false)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, before, "{pull}");
             let step = redo(&repo.history().reflog("HEAD")?).context("nothing to redo")?;
-            repo.take_undo_step(&step, true)?;
+            repo.undo().take_step(&step, true)?;
             assert_eq!(git(path, &["rev-parse", "HEAD"])?, after, "{pull}");
         }
         Ok(())

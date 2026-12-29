@@ -19,6 +19,7 @@ mod history;
 mod lock_errors;
 mod losses;
 mod merge;
+mod operation;
 mod patches;
 mod paths;
 mod rebase;
@@ -41,7 +42,7 @@ pub mod undo;
 mod watch;
 mod worktrees;
 
-pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit};
+pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit, RepoBisect};
 pub use branches::{
     Branch, ChangesInTheWay, MainComparison, RepoBranches, Upstream, UpstreamStatus, WouldLose,
     stack_branch_heads, update_ref_branches,
@@ -65,11 +66,12 @@ pub use history::{
 };
 pub use lock_errors::LockRecovery;
 pub use losses::RepoLosses;
-pub use merge::{FastForwardPreference, MergeVariant};
-pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop};
+pub use merge::{FastForwardPreference, MergeVariant, RepoMerge};
+pub use operation::{Operation, OperationStep, Ran, RepoOperation, Stop, stopped_for_conflicts};
+pub use patches::{PatchOp, PatchStep, PatchText, RebaseStop, RepoPatches};
 pub use rebase::{
-    EDIT_TODO_ARG, Operation, OperationStep, Ran, RebaseOnto, Stop, TodoChange, TodoCommand,
-    TodoEdit, TodoTarget, edit_todo_file, stopped_for_conflicts,
+    EDIT_TODO_ARG, RebaseOnto, RepoRebase, TodoChange, TodoCommand, TodoEdit, TodoTarget,
+    edit_todo_file,
 };
 pub use recent_repositories::{RecentRepository, recent_repositories};
 pub use refs::{Refs, short_ref_name};
@@ -87,6 +89,7 @@ pub use sync::{
     RepoSync, Stopper, Unpushed,
 };
 pub use tags::{RepoTags, Tag};
+pub use undo::RepoUndo;
 pub use watch::Watch;
 pub use worktrees::{RepoWorktrees, Worktree};
 

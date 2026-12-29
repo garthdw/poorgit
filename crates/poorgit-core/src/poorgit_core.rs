@@ -210,8 +210,8 @@ fn read_log(
     let mut commits = Vec::new();
     // Todos aren't filtered, so as in lazygit, a filter by path leaves them out.
     if !matches!(filter, Some(LogFilter::Path(_))) {
-        commits.extend(repo.sequencer_commits()?);
-        commits.extend(repo.rebasing_commits()?);
+        commits.extend(repo.operation().sequencer_commits()?);
+        commits.extend(repo.rebase().commits()?);
     }
     commits.extend(repo.history().log(
         refs,
@@ -231,7 +231,7 @@ fn read_filtered_commits(
     limit: Option<usize>,
 ) -> Result<GraphedCommits> {
     let refs = repo.refs()?;
-    let bisect = repo.bisect(&refs)?;
+    let bisect = repo.bisect().current(&refs)?;
     let commits = read_log(repo, &refs, git, Some(filter), bisect.as_ref(), limit)?;
     Ok(GraphedCommits::without_graph(commits))
 }
@@ -279,7 +279,7 @@ pub fn read_snapshot(
             Ok(files)
         });
         let refs = repo.refs()?;
-        let bisect = repo.bisect(&refs)?;
+        let bisect = repo.bisect().current(&refs)?;
         let from = bisect
             .as_ref()
             .and_then(|bisect| bisect.log_from.as_deref());
@@ -290,7 +290,7 @@ pub fn read_snapshot(
         };
         let commit_limit = commit_limit.map(|limit| limit + above);
         let commits = read_log(&repo, &refs, git, None, bisect.as_ref(), commit_limit)?;
-        let stop = repo.stop();
+        let stop = repo.operation().stop();
         let snapshot = Snapshot {
             head: refs.head().clone(),
             files: Vec::new(),
@@ -299,13 +299,13 @@ pub fn read_snapshot(
             branches: repo.branches().list(&refs)?,
             remotes: repo.remotes().list(&refs)?,
             pushes_to_current: repo.sync().pushes_to_current(),
-            updates_refs: repo.updates_refs(),
+            updates_refs: repo.rebase().updates_refs(),
             stash: repo.history().reflog("refs/stash")?,
             reflog: repo.history().reflog("HEAD")?,
             tags: repo.tags().list()?,
             stop,
-            rebased_branch: repo.rebased_branch(),
-            aborted_merge: repo.aborted_merge()?,
+            rebased_branch: repo.rebase().branch(),
+            aborted_merge: repo.rebase().aborted_merge()?,
             bisect,
             worktrees: repo.worktrees().list()?,
             submodules: repo.submodules().list()?,

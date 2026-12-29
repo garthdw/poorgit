@@ -129,7 +129,7 @@ impl RepoCommitFiles<'_> {
     /// others, or overwrite an untracked file.
     pub(crate) fn take_back(&self, hash: &str, paths: &[BString]) -> Result<()> {
         let head = self.repo.head_hash()?;
-        if head != hash && !self.repo.rebase_reached(hash) {
+        if head != hash && !self.repo.rebase().reached(hash) {
             bail!("the rebase isn't at {}", crate::short_hash(hash));
         }
         let parent = self.repo.history().first_parent(&head)?;
@@ -164,7 +164,10 @@ impl RepoCommitFiles<'_> {
             }
         }
         let update = ["update-index", "-z", "--index-info"];
-        let tree = self.repo.changed_tree("HEAD", &update, &entries)?;
+        let tree = self
+            .repo
+            .patches()
+            .changed_tree("HEAD", &update, &entries)?;
 
         let diff = [
             "diff-tree",

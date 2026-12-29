@@ -940,7 +940,7 @@ impl Shared {
         let repo = lock(&self.head_repo);
         match repo.head() {
             Ok(Head::Branch(name)) => Branches::only([&name]),
-            Ok(Head::Detached(_)) => Branches::only(&repo.rebased_branch()),
+            Ok(Head::Detached(_)) => Branches::only(&repo.rebase().branch()),
             Err(_) => Branches::Any,
         }
     }
@@ -1157,7 +1157,7 @@ impl Shared {
                 let repo = &lock(&self.repo);
                 let result = repo
                     .check_head_is_still(head.as_deref())
-                    .and_then(|()| repo.take_undo_step(&step, direction.is_redo()))
+                    .and_then(|()| repo.undo().take_step(&step, direction.is_redo()))
                     .map_err(error_text);
                 Event::Undone { direction, result }
             }
@@ -1177,7 +1177,7 @@ impl Shared {
             let result = Err(error.into());
             return Event::Rebased { op, result };
         }
-        let stop = repo.stop();
+        let stop = repo.operation().stop();
         if let RebaseOp::StageAndContinue { stop: asked_at, .. } = &op
             && stop.as_ref() != Some(asked_at)
         {
@@ -1205,7 +1205,7 @@ impl Shared {
                     Some(RebaseOp::Resume { steps, .. }),
                     Err(RebaseFailure::WouldLose(_) | RebaseFailure::Failed(_)),
                 ) => workflow.not_resumed(steps, stop),
-                _ => workflow.rebased(&op, &result, repo.stop()),
+                _ => workflow.rebased(&op, &result, repo.operation().stop()),
             }
             result
         });

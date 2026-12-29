@@ -27,19 +27,28 @@ pub enum FastForwardPreference {
     Either,
 }
 
+/// Merging, cherry-picking and reverting.
+#[derive(Clone, Copy)]
+pub struct RepoMerge<'repo> {
+    repo: &'repo Repo,
+}
+
 impl Repo {
+    /// Merging, cherry-picking and reverting.
+    pub fn merge(&self) -> RepoMerge<'_> {
+        RepoMerge { repo: self }
+    }
+}
+
+impl RepoMerge<'_> {
     /// `git merge` of `branch` into the checked-out branch, with `args` from `git.merging.args`,
     /// as lazygit's `Merge`.
-    pub fn merge_command(
-        &self,
-        branch: &str,
-        variant: MergeVariant,
-        args: &str,
-    ) -> Result<GitCommand> {
+    pub fn command(&self, branch: &str, variant: MergeVariant, args: &str) -> Result<GitCommand> {
         // Git takes a tag of the same name for the branch, and puts the name it is given in the
         // message.
-        let (full_name, _) = self.branches().find(branch)?;
+        let (full_name, _) = self.repo.branches().find(branch)?;
         let name = self
+            .repo
             .reading(["rev-parse", "--abbrev-ref=strict", &full_name])
             .stdout()?;
         let name = String::from_utf8(name)?;
@@ -49,12 +58,12 @@ impl Repo {
             MergeVariant::NonFastForward => &["--no-ff"],
             MergeVariant::Squash => &["--squash", "--ff"],
         };
-        let mut command = self.writing(
+        let mut command = self.repo.writing(
             ["merge", "--no-edit"]
                 .into_iter()
                 .chain(args.split_whitespace())
                 .chain(variant_args.iter().copied())
-                .chain(self.losses().without_losing_staged()?)
+                .chain(self.repo.losses().without_losing_staged()?)
                 .chain([name.trim_end()]),
         );
         command.env.extend(crate::rebase::english_without_editor());
@@ -83,7 +92,7 @@ impl Repo {
 
     fn has_merge(&self, hashes: &[String]) -> Result<bool> {
         for hash in hashes {
-            if self.find_commit(hash)?.parent_ids().count() > 1 {
+            if self.repo.find_commit(hash)?.parent_ids().count() > 1 {
                 return Ok(true);
             }
         }
@@ -94,13 +103,13 @@ impl Repo {
     /// the messages git suggests kept.
     fn picking_command(&self, args: Vec<&str>, hashes: &[String]) -> GitCommand {
         let args = args.into_iter().chain(hashes.iter().map(String::as_str));
-        let mut command = self.writing(args);
+        let mut command = self.repo.writing(args);
         command.env.extend(crate::rebase::english_without_editor());
         // Git doesn't use `.git/sequencer` for one commit, and a lock stops it before it changes
         // anything, or after staging its changes, which a retry refuses over.
         if hashes.len() > 1 {
             command.on_lock_error = LockRecovery::AbortSequence {
-                git_dir: self.gix.git_dir().to_owned(),
+                git_dir: self.repo.gix.git_dir().to_owned(),
             };
         }
         command
@@ -108,21 +117,21 @@ impl Repo {
 
     /// What merging `branch` into the checked-out branch, squashed or not, would lose for good of
     /// the ignored files in its way, which git overwrites.
-    pub fn merge_losses(&self, branch: &str) -> Result<Vec<DiscardLoss>> {
-        let (_, tip) = self.branches().find(branch)?;
-        self.losses_merging(tip)
+    pub fn losses(&self, branch: &str) -> Result<Vec<DiscardLoss>> {
+        let (_, tip) = self.repo.branches().find(branch)?;
+        self.losses_of(tip)
     }
 
-    fn losses_merging(&self, tip: ObjectId) -> Result<Vec<DiscardLoss>> {
-        let head = self.head_id()?;
+    fn losses_of(&self, tip: ObjectId) -> Result<Vec<DiscardLoss>> {
+        let head = self.repo.head_id()?;
         let bases = match head {
-            Some(head) => self.gix.merge_bases_many(head, &[tip])?,
+            Some(head) => self.repo.gix.merge_bases_many(head, &[tip])?,
             None => Vec::new(),
         };
         let mut bases: Vec<String> = bases.iter().map(ToString::to_string).collect();
         let has_diverged = head.is_some_and(|head| !bases.contains(&head.to_string()));
         if bases.is_empty() {
-            bases.push(self.empty_tree());
+            bases.push(self.repo.empty_tree());
         }
         let tip = tip.to_string();
         let elsewhere = if has_diverged {
@@ -131,7 +140,7 @@ impl Repo {
             Vec::new()
         };
         let changes = bases.into_iter().map(|base| (base, tip.clone()));
-        self.losses().applying_to(changes, elsewhere)
+        self.repo.losses().applying_to(changes, elsewhere)
     }
 
     /// The files that merging `tip` writes where it doesn't have them, as `HEAD` renamed their
@@ -139,31 +148,31 @@ impl Repo {
     /// unrelated histories.
     fn written_elsewhere(&self, tip: &str) -> Result<Vec<Written>> {
         let args = ["merge-tree", "--write-tree", "--no-messages", "HEAD", tip];
-        let merged = self.reading(args).output()?;
+        let merged = self.repo.reading(args).output()?;
         // git exits with 1 for conflicts, having written the tree with them.
         if !matches!(merged.status.code(), Some(0 | 1)) {
             return Ok(Vec::new());
         }
         match merged.stdout.lines().next() {
-            Some(tree) => self.losses().deleted_between(tree.to_str()?, "HEAD"),
+            Some(tree) => self.repo.losses().deleted_between(tree.to_str()?, "HEAD"),
             None => Ok(Vec::new()),
         }
     }
 
-    /// What cherry-picking `hashes` would lose for good, as `merge_losses`.
+    /// What cherry-picking `hashes` would lose for good, as `losses`.
     pub fn cherry_pick_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses().replaying(hashes, false)
+        self.repo.losses().replaying(hashes, false)
     }
 
-    /// What reverting `hashes` would lose for good, as `merge_losses`.
+    /// What reverting `hashes` would lose for good, as `losses`.
     pub fn revert_losses(&self, hashes: &[String]) -> Result<Vec<DiscardLoss>> {
-        self.losses().replaying(hashes, true)
+        self.repo.losses().replaying(hashes, true)
     }
 
     /// Gives the squash merge under way `message`, which `git commit` takes from `SQUASH_MSG`.
     /// A merge that failed without writing it didn't start, and is left so.
     pub fn set_squash_message(&self, message: &str) -> Result<()> {
-        let path = self.gix.git_dir().join("SQUASH_MSG");
+        let path = self.repo.gix.git_dir().join("SQUASH_MSG");
         if path.exists() {
             std::fs::write(&path, format!("{message}\n"))
                 .with_context(|| format!("couldn't write {}", path.display()))?;
@@ -181,6 +190,7 @@ impl Repo {
             return FastForwardPreference::NonFastForward;
         }
         let configured = self
+            .repo
             .gix
             .config_snapshot()
             .string("merge.ff")
@@ -204,7 +214,7 @@ mod tests {
         command
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        repo.run_to_conflicts(command)
+        repo.operation().run_to_conflicts(command)
     }
 
     /// A repository on `main` with `file` committed, and branch `topic` changing it to `topic`;
@@ -233,21 +243,21 @@ mod tests {
         let (dir, repo) = with_topic(false)?;
         assert!(repo.branches().can_fast_forward_to("topic")?);
         assert_eq!(
-            repo.fast_forward_preference(""),
+            repo.merge().fast_forward_preference(""),
             FastForwardPreference::Either
         );
         assert_eq!(
-            repo.fast_forward_preference("--ff-only"),
+            repo.merge().fast_forward_preference("--ff-only"),
             FastForwardPreference::FastForward
         );
         assert_eq!(
-            repo.fast_forward_preference("--no-ff"),
+            repo.merge().fast_forward_preference("--no-ff"),
             FastForwardPreference::NonFastForward
         );
         git(dir.path(), &["config", "merge.ff", "false"])?;
         let repo = open_repo(dir.path())?;
         assert_eq!(
-            repo.fast_forward_preference(""),
+            repo.merge().fast_forward_preference(""),
             FastForwardPreference::NonFastForward
         );
         git(dir.path(), &["checkout", "-q", "--orphan", "unborn"])?;
@@ -266,7 +276,9 @@ mod tests {
         let (dir, repo) = with_topic(true)?;
         git(dir.path(), &["tag", "topic", "main~1"])?;
         git(dir.path(), &["reset", "-q", "--hard", "main~1"])?;
-        let merge = repo.merge_command("topic", MergeVariant::NonFastForward, "")?;
+        let merge = repo
+            .merge()
+            .command("topic", MergeVariant::NonFastForward, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Done);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "topic\n");
         Ok(())
@@ -292,7 +304,7 @@ mod tests {
         std::fs::write(path.join("other"), "staged\n")?;
         git(path, &["add", "other"])?;
         std::fs::write(path.join("other"), "changed since\n")?;
-        let merge = || repo.merge_command("topic", MergeVariant::Regular, "");
+        let merge = || repo.merge().command("topic", MergeVariant::Regular, "");
         // git refuses to merge over them.
         assert!(run(&repo, merge()?).is_err());
         assert_eq!(git(path, &["show", ":other"])?, "staged\n");
@@ -361,7 +373,7 @@ mod tests {
         std::fs::write(path.join("new/conf"), "mine\n")?;
         let repo = open_repo(path)?;
         assert_eq!(
-            repo.merge_losses("topic")?,
+            repo.merge().losses("topic")?,
             [DiscardLoss::Ignored(vec!["new/conf".into()])]
         );
         Ok(())
@@ -409,22 +421,25 @@ mod tests {
         };
         let overwritten = ["dir", "edited", "new"];
         let (_dir, repo) = with_ignored_files()?;
-        assert_eq!(repo.merge_losses("topic")?, ignored(&overwritten));
+        assert_eq!(repo.merge().losses("topic")?, ignored(&overwritten));
         let picked = [hash(&repo, "topic")?];
-        assert_eq!(repo.cherry_pick_losses(&picked)?, ignored(&overwritten));
+        assert_eq!(
+            repo.merge().cherry_pick_losses(&picked)?,
+            ignored(&overwritten)
+        );
         let reverted = [hash(&repo, "main")?];
         assert_eq!(
-            repo.revert_losses(&reverted)?,
+            repo.merge().revert_losses(&reverted)?,
             ignored(&["dropped", "edited"])
         );
         let root = [hash(&repo, "main~")?];
         assert_eq!(
-            repo.cherry_pick_losses(&root)?,
+            repo.merge().cherry_pick_losses(&root)?,
             ignored(&["dropped", "edited"])
         );
 
         // Those are what git overwrites: it stops for `edited`, deleted here and changed there.
-        let command = repo.merge_command("topic", MergeVariant::Regular, "")?;
+        let command = repo.merge().command("topic", MergeVariant::Regular, "")?;
         run(&repo, command)?;
         let contents = |path: &str| std::fs::read_to_string(repo.workdir().join(path));
         for path in ["edited", "new", "dir/new"] {
@@ -439,7 +454,7 @@ mod tests {
         git(repo.workdir(), &["rm", "-q", "--cached", "kept"])?;
         let repo = open_repo(repo.workdir())?;
         assert_eq!(
-            repo.merge_losses("topic")?,
+            repo.merge().losses("topic")?,
             ignored(&["dir", "dropped", "edited", "kept", "new"]),
             "with no commits in common, all of them"
         );
@@ -492,13 +507,16 @@ mod tests {
     #[test]
     fn squash_merges_with_the_message_given_and_commits_it() -> Result<()> {
         let (dir, repo) = with_topic(false)?;
-        let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
+        let merge = repo.merge().command("topic", MergeVariant::Squash, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Done);
-        repo.set_squash_message("Squash merge topic into main")?;
-        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
-        let commit = repo.operation_command(Operation::SquashMerge, OperationStep::Continue);
+        repo.merge()
+            .set_squash_message("Squash merge topic into main")?;
+        assert_eq!(repo.operation().current(), Some(Operation::SquashMerge));
+        let commit = repo
+            .operation()
+            .command(Operation::SquashMerge, OperationStep::Continue);
         run(&repo, commit)?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(
             git(dir.path(), &["log", "--format=%s", "-1"])?,
             "Squash merge topic into main\n"
@@ -523,7 +541,10 @@ mod tests {
             .map(str::to_owned)
             .collect();
         git(dir.path(), &["checkout", "-q", "main"])?;
-        assert_eq!(run(&repo, repo.cherry_pick_command(&picked)?)?, Ran::Done);
+        assert_eq!(
+            run(&repo, repo.merge().cherry_pick_command(&picked)?)?,
+            Ran::Done
+        );
         assert_eq!(
             git(dir.path(), &["log", "--format=%s", "-2"])?,
             "empty\nsecond\n"
@@ -541,7 +562,10 @@ mod tests {
             .lines()
             .map(str::to_owned)
             .collect();
-        assert_eq!(run(&repo, repo.revert_command(&reverted)?)?, Ran::Done);
+        assert_eq!(
+            run(&repo, repo.merge().revert_command(&reverted)?)?,
+            Ran::Done
+        );
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "base\n");
         assert_eq!(
             git(dir.path(), &["log", "--format=%s", "-2"])?,
@@ -553,12 +577,15 @@ mod tests {
     #[test]
     fn aborts_a_merge_once_changes_made_since_it_stopped_are_discarded() -> Result<()> {
         let (dir, repo) = with_topic(true)?;
-        let merge = repo.merge_command("topic", MergeVariant::Regular, "")?;
+        let merge = repo.merge().command("topic", MergeVariant::Regular, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Conflicts);
         std::fs::write(dir.path().join("file"), "resolved\n")?;
         git(dir.path(), &["add", "file"])?;
         std::fs::write(dir.path().join("file"), "resolved, then changed\n")?;
-        let abort = || repo.operation_command(Operation::Merge, OperationStep::Abort);
+        let abort = || {
+            repo.operation()
+                .command(Operation::Merge, OperationStep::Abort)
+        };
         assert!(run(&repo, abort()).is_err(), "git won't abort over them");
         let plan = repo.discard().plan(
             crate::Discards::Unstaged,
@@ -567,7 +594,7 @@ mod tests {
         )?;
         repo.discard().carry_out(&plan)?;
         run(&repo, abort())?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
         Ok(())
     }
@@ -575,12 +602,14 @@ mod tests {
     #[test]
     fn aborts_a_squash_merge_that_conflicts() -> Result<()> {
         let (dir, repo) = with_topic(true)?;
-        let merge = repo.merge_command("topic", MergeVariant::Squash, "")?;
+        let merge = repo.merge().command("topic", MergeVariant::Squash, "")?;
         assert_eq!(run(&repo, merge)?, Ran::Conflicts);
-        assert_eq!(repo.operation(), Some(Operation::SquashMerge));
-        let abort = repo.operation_command(Operation::SquashMerge, OperationStep::Abort);
+        assert_eq!(repo.operation().current(), Some(Operation::SquashMerge));
+        let abort = repo
+            .operation()
+            .command(Operation::SquashMerge, OperationStep::Abort);
         run(&repo, abort)?;
-        assert_eq!(repo.operation(), None);
+        assert_eq!(repo.operation().current(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("file"))?, "main\n");
         Ok(())
     }

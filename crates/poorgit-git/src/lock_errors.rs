@@ -298,7 +298,7 @@ mod tests {
         git(path, &["checkout", "-q", "main"])?;
         std::fs::write(path.join("two"), "untracked\n")?;
         let repo = open_repo(path)?;
-        let mut command = repo.cherry_pick_command(&picked)?;
+        let mut command = repo.merge().cherry_pick_command(&picked)?;
         command
             .env
             .extend(ISOLATED.map(|(name, value)| (name.to_owned(), value.to_owned())));

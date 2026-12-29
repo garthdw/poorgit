@@ -300,7 +300,7 @@ pub fn signs_in_terminal(git: &config::Git, signs: impl FnOnce() -> Result<bool>
 pub fn plan_merge(repo: &Repo, git: &config::Git, branch: &str) -> Result<MergePlan> {
     Ok(MergePlan {
         can_fast_forward: repo.branches().can_fast_forward_to(branch)?,
-        preference: repo.fast_forward_preference(&git.merging.args),
+        preference: repo.merge().fast_forward_preference(&git.merging.args),
     })
 }
 
@@ -387,7 +387,8 @@ impl<'run> Runner<'run> {
         let editor = self.sequence_editor()?;
         let start = self
             .repo
-            .rebase_command(editor, stop.base.as_deref(), &stop.edit)?;
+            .rebase()
+            .command(editor, stop.base.as_deref(), &stop.edit)?;
         run_through(self.repo, start)
     }
 
@@ -396,7 +397,10 @@ impl<'run> Runner<'run> {
     }
 
     fn run_patch_steps(self, mut steps: Vec<PatchStep>) -> Result<(), RebaseFailure> {
-        match (self.repo).run_patch_steps(|| self.sequence_editor(), &mut steps) {
+        match (self.repo)
+            .patches()
+            .run_steps(|| self.sequence_editor(), &mut steps)
+        {
             Ok(Ran::Done) => Ok(()),
             Ok(Ran::Conflicts) => Err(stopped_for_conflicts(self.repo, steps)),
             Err(error) => Err(RebaseFailure::StepFailed {
@@ -442,46 +446,52 @@ impl<'run> Runner<'run> {
             } => editing(commits.edit(hashes, *command, flag)?)?,
             RebaseOp::EditBranch => editing(commits.edit_branch()?)?,
             RebaseOp::Move { hashes, to, .. } => editing(commits.move_to(hashes, to)?)?,
-            RebaseOp::Onto(rebase) => Plan::new(repo.rebase_onto_losses(rebase)?, move || {
-                let command = repo.rebase_onto_command(self.sequence_editor()?, rebase)?;
+            RebaseOp::Onto(rebase) => Plan::new(repo.rebase().onto_losses(rebase)?, move || {
+                let command = repo
+                    .rebase()
+                    .onto_command(self.sequence_editor()?, rebase)?;
                 run_through(repo, command)
             }),
             RebaseOp::ChangeTodos(changes) => {
-                Plan::losing_nothing(move || Ok(repo.change_rebase_todos(changes)?))
+                Plan::losing_nothing(move || Ok(repo.rebase().change_todos(changes)?))
             }
             RebaseOp::MoveTodos { targets, by } => {
-                Plan::losing_nothing(move || Ok(repo.move_rebase_todos(targets, *by)?))
+                Plan::losing_nothing(move || Ok(repo.rebase().move_todos(targets, *by)?))
             }
             RebaseOp::DeleteUpdateRefs {
                 references,
                 changes,
             } => Plan::losing_nothing(move || {
                 let editor = self.sequence_editor()?;
-                repo.delete_update_ref_todos_command(editor, references, changes)?
+                repo.rebase()
+                    .delete_update_ref_todos_command(editor, references, changes)?
                     .run()?;
                 Ok(())
             }),
-            RebaseOp::Step(operation, step) => {
-                Plan::new(repo.step_losses(*operation, *step)?, move || match step {
+            RebaseOp::Step(operation, step) => Plan::new(
+                repo.operation().losses(*operation, *step)?,
+                move || match step {
                     OperationStep::Continue => continue_operation(repo, *operation),
                     OperationStep::Skip | OperationStep::Abort => {
-                        run_through(repo, repo.operation_command(*operation, *step))
+                        run_through(repo, repo.operation().command(*operation, *step))
                     }
-                })
-            }
+                },
+            ),
             RebaseOp::StageAndContinue { stop, stage } => {
-                let losses = repo.step_losses(stop.operation, OperationStep::Continue)?;
+                let losses = repo
+                    .operation()
+                    .losses(stop.operation, OperationStep::Continue)?;
                 Plan::new(losses, move || {
                     repo.working_tree().stage_unstaged(stage)?;
                     continue_operation(repo, stop.operation)
                 })
             }
             RebaseOp::DiscardAndAbort { operation, files } => {
-                let losses = repo.step_losses(*operation, OperationStep::Abort)?;
+                let losses = repo.operation().losses(*operation, OperationStep::Abort)?;
                 Plan::new(losses, move || {
                     let plan = repo.discard().plan(Discards::Unstaged, files, &[])?;
                     repo.discard().carry_out(&plan)?;
-                    let abort = repo.operation_command(*operation, OperationStep::Abort);
+                    let abort = repo.operation().command(*operation, OperationStep::Abort);
                     run_through(repo, abort)
                 })
             }
@@ -493,7 +503,7 @@ impl<'run> Runner<'run> {
                 });
                 let losses = step.map_or_else(
                     || Ok(Vec::new()),
-                    |step| repo.step_losses(Operation::Rebase, step),
+                    |step| repo.operation().losses(Operation::Rebase, step),
                 )?;
                 Plan::new(losses, move || {
                     repo.working_tree().stage_unstaged(stage).map_err(|error| {
@@ -506,10 +516,10 @@ impl<'run> Runner<'run> {
                 })
             }
             RebaseOp::CherryPick(hashes) => {
-                Plan::new(repo.cherry_pick_losses(hashes)?, move || {
+                Plan::new(repo.merge().cherry_pick_losses(hashes)?, move || {
                     let message = "Auto-stashing changes for cherry-picking commits";
                     stashed_around(repo, message, || {
-                        run_through(repo, repo.cherry_pick_command(hashes)?)
+                        run_through(repo, repo.merge().cherry_pick_command(hashes)?)
                     })
                 })
             }
@@ -530,18 +540,18 @@ impl<'run> Runner<'run> {
                     stashed_around(repo, &message, || {
                         repo.sync()
                             .leave_unpushed(&unpushed, name, Some(base), &losses)?;
-                        run_through(repo, repo.cherry_pick_command(&unpushed.hashes)?)
+                        run_through(repo, repo.merge().cherry_pick_command(&unpushed.hashes)?)
                     })
                 })
             }
-            RebaseOp::Revert(hashes) => Plan::new(repo.revert_losses(hashes)?, move || {
+            RebaseOp::Revert(hashes) => Plan::new(repo.merge().revert_losses(hashes)?, move || {
                 stashed_around(repo, "Auto-stashing changes for reverting commits", || {
-                    run_through(repo, repo.revert_command(hashes)?)
+                    run_through(repo, repo.merge().revert_command(hashes)?)
                 })
             }),
             RebaseOp::Merge { branch, variant } => {
-                Plan::new(repo.merge_losses(branch)?, move || {
-                    let merge = repo.merge_command(branch, *variant, &git.merging.args)?;
+                Plan::new(repo.merge().losses(branch)?, move || {
+                    let merge = repo.merge().command(branch, *variant, &git.merging.args)?;
                     run_through(repo, merge)
                 })
             }
@@ -551,14 +561,17 @@ impl<'run> Runner<'run> {
                 branch,
                 message,
                 after,
-            } => Plan::new(repo.merge_losses(branch)?, move || {
-                let merge = repo.merge_command(branch, MergeVariant::Squash, &git.merging.args)?;
+            } => Plan::new(repo.merge().losses(branch)?, move || {
+                let merge =
+                    repo.merge()
+                        .command(branch, MergeVariant::Squash, &git.merging.args)?;
                 let merge = run_through(repo, merge);
-                repo.set_squash_message(message)?;
+                repo.merge().set_squash_message(message)?;
                 merge?;
                 if *after == AfterSquashMerge::Commit {
-                    let finish =
-                        repo.operation_command(Operation::SquashMerge, OperationStep::Continue);
+                    let finish = repo
+                        .operation()
+                        .command(Operation::SquashMerge, OperationStep::Continue);
                     run_through(repo, finish)?;
                 }
                 Ok(())
@@ -572,7 +585,7 @@ impl<'run> Runner<'run> {
                 for path in stage {
                     repo.working_tree().stage_file(path.as_bytes().as_bstr())?;
                 }
-                Ok(repo.apply_patch(&text, reverse)?)
+                Ok(repo.patches().apply(&text, reverse)?)
             }),
             RebaseOp::Patch { patch, op } => {
                 let op = commits.patch(op, &patch.commit)?;
@@ -630,7 +643,7 @@ impl<'run> Runner<'run> {
                     let editor = self.sequence_editor()?;
                     ended(
                         repo,
-                        repo.reword_commit(editor, &stop, summary, description),
+                        repo.rebase().reword(editor, &stop, summary, description),
                     )
                 })
                 .committing_partway(),
@@ -663,7 +676,7 @@ impl<'run> Runner<'run> {
                     // The commit keeps its message where the editor gave none, and the rebase
                     // isn't left for the user to finish.
                     let step = OperationStep::Continue;
-                    run_through(repo, repo.operation_command(Operation::Rebase, step))?;
+                    run_through(repo, repo.operation().command(Operation::Rebase, step))?;
                     reworded
                 })
                 .committing_partway()
@@ -677,7 +690,8 @@ impl<'run> Runner<'run> {
                     let reword = TodoEdit::Change(vec![TodoChange::new(hash, TodoCommand::Reword)]);
                     let editor = self.sequence_editor()?;
                     let command =
-                        repo.rebase_in_editor_command(editor, base.as_deref(), &reword)?;
+                        repo.rebase()
+                            .in_editor_command(editor, base.as_deref(), &reword)?;
                     self.run_in_terminal(command)
                 })
             }
@@ -688,13 +702,16 @@ impl<'run> Runner<'run> {
                 let base = commits.base_of(hash)?;
                 Plan::new(repo.losses().amending(base.as_deref())?, move || {
                     let editor = self.sequence_editor()?;
-                    ended(repo, repo.amend_into_commit(editor, base.as_deref(), hash))
+                    ended(
+                        repo,
+                        repo.rebase().amend_into(editor, base.as_deref(), hash),
+                    )
                 })
             }
             RebaseOp::Autosquash(of) => {
                 let base = commits.fixups_base(of)?;
                 Plan::new(replaying(&base)?, move || {
-                    run_through(repo, repo.autosquash_command(base.as_deref()))
+                    run_through(repo, repo.rebase().autosquash_command(base.as_deref()))
                 })
             }
             RebaseOp::CreateFixup(hash) => {
@@ -784,13 +801,13 @@ pub fn patch_text(
 /// or revert of several commits so that git doesn't skip the commit it stopped before.
 fn continue_operation(repo: &Repo, operation: Operation) -> Result<(), RebaseFailure> {
     let repeated = match operation {
-        Operation::CherryPick | Operation::Revert => repo.repeat_current_sequencer_todo()?,
-        Operation::Rebase => return ended(repo, repo.continue_rebase()),
+        Operation::CherryPick | Operation::Revert => repo.operation().repeat_current_todo()?,
+        Operation::Rebase => return ended(repo, repo.rebase().go_on()),
         _ => None,
     };
     let continued = run_through(
         repo,
-        repo.operation_command(operation, OperationStep::Continue),
+        repo.operation().command(operation, OperationStep::Continue),
     );
     if continued.is_err()
         && let Some(repeated) = repeated
@@ -813,7 +830,7 @@ fn stashed_around(
     }
     repo.stash().push_tracked(message)?;
     let ran = run();
-    if ran.is_err() && repo.operation().is_some() {
+    if ran.is_err() && repo.operation().current().is_some() {
         return ran;
     }
     match (ran, repo.stash().unstash(message).map_err(error_text)) {
@@ -859,7 +876,7 @@ fn custom_patch_text(patch: &CustomPatch, diffs: &[String], reverse: bool) -> Re
 /// Runs `command`, a rebase or a step of what is under way, through to the conflicts it may
 /// stop for.
 fn run_through(repo: &Repo, command: GitCommand) -> Result<(), RebaseFailure> {
-    ended(repo, repo.run_to_conflicts(command))
+    ended(repo, repo.operation().run_to_conflicts(command))
 }
 
 fn ended(repo: &Repo, ran: Result<Ran>) -> Result<(), RebaseFailure> {
@@ -872,7 +889,7 @@ fn ended(repo: &Repo, ran: Result<Ran>) -> Result<(), RebaseFailure> {
 
 fn stopped_for_conflicts(repo: &Repo, left: Vec<PatchStep>) -> RebaseFailure {
     RebaseFailure::Conflicts {
-        operation: repo.operation(),
+        operation: repo.operation().current(),
         left,
     }
 }
@@ -980,7 +997,7 @@ mod tests {
             "{unedited:?}"
         );
         assert_eq!(
-            (subjects()?.as_str(), dir.repo.operation()),
+            (subjects()?.as_str(), dir.repo.operation().current()),
             ("newer\nolder\n", None)
         );
 
@@ -989,7 +1006,10 @@ mod tests {
             Ok(())
         );
         let edited = "newer\ntyped and edited\n";
-        assert_eq!((subjects()?.as_str(), dir.repo.operation()), (edited, None));
+        assert_eq!(
+            (subjects()?.as_str(), dir.repo.operation().current()),
+            (edited, None)
+        );
         Ok(())
     }
 
@@ -1166,7 +1186,7 @@ mod tests {
         let go_on = || stopped.step(Operation::Rebase, OperationStep::Continue);
         assert_eq!(go_on(), conflicts(Operation::Merge));
         assert_eq!(stopped.step(Operation::Merge, OperationStep::Abort), Ok(()));
-        assert_eq!(stopped.repo.operation(), Some(Operation::Rebase));
+        assert_eq!(stopped.repo.operation().current(), Some(Operation::Rebase));
         assert_eq!(
             go_on(),
             conflicts(Operation::Rebase),
@@ -1176,7 +1196,7 @@ mod tests {
             stopped.step(Operation::Rebase, OperationStep::Abort),
             Ok(())
         );
-        assert_eq!(stopped.repo.operation(), None);
+        assert_eq!(stopped.repo.operation().current(), None);
         assert_eq!(stopped.repo.head_hash()?, head);
         Ok(())
     }
