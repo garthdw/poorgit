@@ -100,14 +100,7 @@ pub type BranchOp = poorgit_core::BranchOp;
 
 #[uniffi::remote(Enum)]
 pub enum BranchOp {
-    Checkout(String),
-    ForceCheckout(String),
-    CheckoutPrevious,
-    CheckoutRemote(String),
-    Create {
-        name: String,
-        base: Option<String>,
-    },
+    Checkout(CheckoutOp),
     Rename {
         from: String,
         to: String,
@@ -118,6 +111,17 @@ pub enum BranchOp {
     },
     UnsetUpstream(String),
     Delete(BranchDeletion),
+}
+
+pub type CheckoutOp = poorgit_core::CheckoutOp;
+
+#[uniffi::remote(Enum)]
+pub enum CheckoutOp {
+    Checkout(String),
+    ForceCheckout(String),
+    CheckoutPrevious,
+    CheckoutRemote(String),
+    Create { name: String, base: Option<String> },
 }
 
 pub type BranchDeletion = poorgit_core::BranchDeletion;

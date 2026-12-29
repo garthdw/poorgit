@@ -238,7 +238,7 @@ final class PoorgitModel {
     }
 
     func checkoutBranch(name: String) {
-        session?.send(command: .branch(op: .checkout(name)))
+        session?.send(command: .branch(op: .checkout(.checkout(name))))
     }
 
     func commit() {

@@ -275,7 +275,9 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use poorgit_core::{BranchOp, Change, Command, DiscardOp, Event, Snapshot, Source, StashOp};
+    use poorgit_core::{
+        BranchOp, Change, CheckoutOp, Command, DiscardOp, Event, Snapshot, Source, StashOp,
+    };
     use poorgit_diff::FileInPatch;
     use poorgit_git::{Reset, ResetMode};
     use poorgit_term::Row;
@@ -381,7 +383,7 @@ mod tests {
         let effects = key(&mut app, "<space>");
         assert!(
             effects.contains(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("feature".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("feature".into()))
             )))),
             "{effects:?}"
         );

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use poorgit_git::{Reset, Stopper, undo};
 
-use crate::branches::{BranchOp, Checkout};
+use crate::branches::{BranchOp, Checkout, CheckoutOp};
 use crate::commits::CommitOp;
 use crate::protocol::{Cancelled, Change};
 use crate::rebase::RebaseOp;
@@ -51,13 +51,14 @@ impl Lane {
             | Change::Bisect(_)
             | Change::Commit(_) => Self::Local,
             Change::Branch(op) => match op {
-                BranchOp::Checkout(_) | BranchOp::ForceCheckout(_) | BranchOp::CheckoutPrevious => {
-                    Self::Local
-                }
+                BranchOp::Checkout(
+                    CheckoutOp::Checkout(_)
+                    | CheckoutOp::ForceCheckout(_)
+                    | CheckoutOp::CheckoutPrevious,
+                ) => Self::Local,
                 // These write to git's config, as a push that sets an upstream does, or delete
                 // refs.
-                BranchOp::CheckoutRemote(_)
-                | BranchOp::Create { .. }
+                BranchOp::Checkout(CheckoutOp::CheckoutRemote(_) | CheckoutOp::Create { .. })
                 | BranchOp::Rename { .. }
                 | BranchOp::SetUpstream { .. }
                 | BranchOp::UnsetUpstream(_)
@@ -126,16 +127,22 @@ impl Branches {
         }
     }
 
+    fn after_checkout(op: &CheckoutOp) -> Self {
+        match op {
+            CheckoutOp::Checkout(name)
+            | CheckoutOp::ForceCheckout(name)
+            | CheckoutOp::Create { name, .. } => Self::only([name]),
+            CheckoutOp::CheckoutRemote(name) => Self::only([&tracking_branch(name)]),
+            CheckoutOp::CheckoutPrevious => Self::Any,
+        }
+    }
+
     /// What is checked out once `change` is made with these checked out.
     fn after(self, change: &Change) -> Self {
         match change {
-            Change::Checkout(Checkout { op, .. }) => self.after(&Change::Branch(op.as_branch_op())),
+            Change::Checkout(Checkout { op, .. }) => Self::after_checkout(op),
             Change::Branch(op) => match op {
-                BranchOp::Checkout(name)
-                | BranchOp::ForceCheckout(name)
-                | BranchOp::Create { name, .. } => Self::only([name]),
-                BranchOp::CheckoutRemote(name) => Self::only([&tracking_branch(name)]),
-                BranchOp::CheckoutPrevious => Self::Any,
+                BranchOp::Checkout(op) => Self::after_checkout(op),
                 BranchOp::Rename { from, to } if self == Self::only([from]) => Self::only([to]),
                 BranchOp::Rename { .. }
                 | BranchOp::SetUpstream { .. }
@@ -171,6 +178,20 @@ struct Touched {
 }
 
 impl Touched {
+    fn by_checkout(op: &CheckoutOp) -> Self {
+        let branches = match op {
+            CheckoutOp::Checkout(_)
+            | CheckoutOp::ForceCheckout(_)
+            | CheckoutOp::CheckoutPrevious => Branches::default(),
+            CheckoutOp::CheckoutRemote(name) => Branches::only([&tracking_branch(name)]),
+            CheckoutOp::Create { name, .. } => Branches::only([name]),
+        };
+        Self {
+            working_tree: true,
+            branches,
+        }
+    }
+
     /// What `change` touches, made with `checked_out` checked out.
     fn by(change: &Change, checked_out: &Branches) -> Self {
         let working_tree = || Self {
@@ -198,21 +219,9 @@ impl Touched {
             | Change::Submodule(_)
             // Even one that only drops an entry: applying it may be what failed.
             | Change::Stash { .. } => working_tree(),
-            Change::Checkout(Checkout { op, .. }) => {
-                Self::by(&Change::Branch(op.as_branch_op()), checked_out)
-            }
+            Change::Checkout(Checkout { op, .. }) => Self::by_checkout(op),
             Change::Branch(op) => match op {
-                BranchOp::Checkout(_)
-                | BranchOp::ForceCheckout(_)
-                | BranchOp::CheckoutPrevious => working_tree(),
-                BranchOp::CheckoutRemote(name) => Self {
-                    working_tree: true,
-                    branches: Branches::only([&tracking_branch(name)]),
-                },
-                BranchOp::Create { name, .. } => Self {
-                    working_tree: true,
-                    branches: Branches::only([name]),
-                },
+                BranchOp::Checkout(op) => Self::by_checkout(op),
                 BranchOp::Rename { from, to } => branches(Branches::only([from, to])),
                 BranchOp::SetUpstream { branch, .. } | BranchOp::UnsetUpstream(branch) => {
                     branches(Branches::only([branch]))
@@ -599,7 +608,7 @@ mod tests {
     }
 
     fn checkout(branch: &str) -> Change {
-        Change::Branch(BranchOp::Checkout(branch.into()))
+        Change::Branch(BranchOp::Checkout(CheckoutOp::Checkout(branch.into())))
     }
 
     fn rename(from: &str, to: &str) -> Change {
@@ -677,7 +686,10 @@ mod tests {
             (
                 "a commit on what may be any branch",
                 push("other"),
-                vec![Change::Branch(BranchOp::CheckoutPrevious), commit()],
+                vec![
+                    Change::Branch(BranchOp::Checkout(CheckoutOp::CheckoutPrevious)),
+                    commit(),
+                ],
                 vec![1],
             ),
             (

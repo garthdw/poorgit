@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use poorgit_core::{BisectOp, BranchOp, PatchOp, RebaseOp, SubmoduleOp, SyncOp};
+use poorgit_core::{BisectOp, BranchOp, CheckoutOp, PatchOp, RebaseOp, SubmoduleOp, SyncOp};
 use poorgit_git::{OperationStep, TodoCommand};
 
 /// What is done the same whether a menu item or a confirmation leads to it.
@@ -28,11 +28,13 @@ impl Task {
             Self::Commit(_) => "commit",
             Self::Rebase(op) => rebase_verb(op),
             Self::Branch(op) => match op {
-                BranchOp::Checkout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_) => "checkout",
-                BranchOp::ForceCheckout(_) => "force checkout",
-                BranchOp::Create { .. } => "create",
+                BranchOp::Checkout(op) => match op {
+                    CheckoutOp::Checkout(_)
+                    | CheckoutOp::CheckoutPrevious
+                    | CheckoutOp::CheckoutRemote(_) => "checkout",
+                    CheckoutOp::ForceCheckout(_) => "force checkout",
+                    CheckoutOp::Create { .. } => "create",
+                },
                 BranchOp::Rename { .. } => "rename",
                 BranchOp::SetUpstream { .. } => "set upstream",
                 BranchOp::UnsetUpstream(_) => "unset upstream",

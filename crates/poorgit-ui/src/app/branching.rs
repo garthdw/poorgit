@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, MergeKind, PushChoice};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto};
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Change, Checkout, Command, CommitsOf,
-    GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure, SyncOp,
-    rules,
+    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Change, Checkout, CheckoutOp, Command,
+    CommitsOf, GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure,
+    SyncOp, rules,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
@@ -146,14 +146,7 @@ impl App {
     ) -> Vec<Effect> {
         self.stop_status(branch_status(&op));
         match (result, op) {
-            (
-                Ok(()),
-                BranchOp::Checkout(_)
-                | BranchOp::ForceCheckout(_)
-                | BranchOp::CheckoutPrevious
-                | BranchOp::CheckoutRemote(_)
-                | BranchOp::Create { .. },
-            ) => {
+            (Ok(()), BranchOp::Checkout(_)) => {
                 // The branch checked out comes first.
                 self.branches_tab = BranchesTab::Local;
                 self.remote_branches = None;
@@ -165,38 +158,45 @@ impl App {
                 self.deletion_failed(failure, deletion);
             }
             // As lazygit's `checkoutByName`, the branch can be made off the selected one.
-            (Err(BranchFailure::NotFound), BranchOp::Checkout(name)) => {
+            (Err(BranchFailure::NotFound), BranchOp::Checkout(CheckoutOp::Checkout(name))) => {
                 let base = self.branches.selected().and_then(Branch::revision);
                 self.open(Popup::confirm(
                     "Branch not found",
                     format!("Branch not found. Create a new branch named {name}?"),
-                    Confirmed::Do(Task::Branch(BranchOp::Create { name, base })),
+                    Confirmed::Do(Task::Branch(BranchOp::Checkout(CheckoutOp::Create {
+                        name,
+                        base,
+                    }))),
                 ));
             }
-            (Err(BranchFailure::Losing(accepted)), op) => {
-                if let Ok(op) = poorgit_core::CheckoutOp::try_from(op) {
-                    self.confirm_losing(Confirmed::Checkout(Checkout {
+            (Err(BranchFailure::Losing(accepted)), BranchOp::Checkout(op)) => {
+                self.confirm_losing(Confirmed::Checkout(Checkout {
+                    op,
+                    stashes: false,
+                    accepted,
+                }));
+            }
+            (Err(BranchFailure::ChangesInTheWay { accepted }), BranchOp::Checkout(op)) => {
+                self.open(Popup::confirm(
+                    "Autostash?",
+                    "You must stash and pop your changes to bring them across. \
+                     Do this automatically?",
+                    Confirmed::Checkout(Checkout {
                         op,
-                        stashes: false,
+                        stashes: true,
                         accepted,
-                    }));
-                }
+                    }),
+                ));
             }
-            (Err(BranchFailure::ChangesInTheWay { accepted }), op) => {
-                if let Ok(op) = poorgit_core::CheckoutOp::try_from(op) {
-                    self.open(Popup::confirm(
-                        "Autostash?",
-                        "You must stash and pop your changes to bring them across. \
-                         Do this automatically?",
-                        Confirmed::Checkout(Checkout {
-                            op,
-                            stashes: true,
-                            accepted,
-                        }),
-                    ));
-                }
-            }
-            (Err(BranchFailure::NotFound | BranchFailure::NotMerged), _) => {}
+            (
+                Err(
+                    BranchFailure::NotFound
+                    | BranchFailure::NotMerged
+                    | BranchFailure::Losing(_)
+                    | BranchFailure::ChangesInTheWay { .. },
+                ),
+                _,
+            ) => {}
             (Err(BranchFailure::Failed(error)), _) => {
                 self.alert(error);
             }
@@ -208,7 +208,7 @@ impl App {
         let op = match self.view(Panel::Branches) {
             View::Tags => self
                 .selected_ref()
-                .map(|(reference, _)| BranchOp::Checkout(reference)),
+                .map(|(reference, _)| CheckoutOp::Checkout(reference)),
             View::RemoteBranches => self
                 .selected_as_upstream()
                 .map(|branch| choices::checkout_remote(&self.branches.items, branch)),
@@ -237,7 +237,7 @@ impl App {
                     );
                     return vec![];
                 }
-                Some(BranchOp::Checkout(branch.name.clone()))
+                Some(CheckoutOp::Checkout(branch.name.clone()))
             }
         };
         if let Some(op) = op {
@@ -1115,8 +1115,8 @@ impl App {
     }
 
     /// Checks out as `op` says.
-    pub(super) fn checkout(&mut self, op: BranchOp) -> Vec<Effect> {
-        self.show_local_branches_and_send(Change::Branch(op))
+    pub(super) fn checkout(&mut self, op: CheckoutOp) -> Vec<Effect> {
+        self.show_local_branches_and_send(Change::Branch(BranchOp::Checkout(op)))
     }
 
     /// Sends `checkout`, a change that checks out, once the local branches are focused for its
@@ -1242,7 +1242,11 @@ impl App {
         let Some((hash, _)) = self.selected_commit_name(self.view(self.focused)) else {
             return;
         };
-        let checkout = |name: &str| Chosen::Do(Task::Branch(BranchOp::Checkout(name.to_owned())));
+        let checkout = |name: &str| {
+            Chosen::Do(Task::Branch(BranchOp::Checkout(CheckoutOp::Checkout(
+                name.to_owned(),
+            ))))
+        };
         let mut items = vec![(
             format!("Checkout commit {} as detached head", short_hash(hash)),
             Some('d'),
@@ -1265,7 +1269,7 @@ impl App {
     pub(super) fn force_checkout_selected(&mut self) -> Vec<Effect> {
         let branch = self.branches.selected().filter(|branch| branch.is_real());
         branch
-            .map(|branch| BranchOp::ForceCheckout(branch.name.clone()))
+            .map(|branch| CheckoutOp::ForceCheckout(branch.name.clone()))
             .map(|op| self.checkout(op))
             .unwrap_or_default()
     }
@@ -1730,11 +1734,11 @@ mod tests {
         assert_eq!(
             key(&mut app, "<space>"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("feature".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("feature".into()))
             )))]
         );
         let effects = app.update(Message::Core(Event::BranchDone {
-            op: BranchOp::Checkout("feature".into()),
+            op: BranchOp::Checkout(CheckoutOp::Checkout("feature".into())),
             result: Ok(()),
         }));
         assert_eq!(effects, []);
@@ -1758,10 +1762,10 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Create {
+                BranchOp::Checkout(CheckoutOp::Create {
                     name: "my-topic".into(),
                     base: Some("refs/heads/feature".into())
-                }
+                })
             )))]
         );
         key(&mut app, "R");
@@ -1790,7 +1794,7 @@ mod tests {
             at("other", "c2", false),
         ];
         let checks_out = |effects: Vec<Effect>, name: &str| {
-            let checkout = Change::Branch(BranchOp::Checkout(name.into()));
+            let checkout = Change::Branch(BranchOp::Checkout(CheckoutOp::Checkout(name.into())));
             assert_eq!(
                 effects.last(),
                 Some(&Effect::Core(Command::Change(checkout)))
@@ -1824,10 +1828,10 @@ mod tests {
                 if title == "New branch name (branch is off of 'c1 subject c1')"
         ));
         type_text(&mut app, "new");
-        let created = BranchOp::Create {
+        let created = BranchOp::Checkout(CheckoutOp::Create {
             name: "new".into(),
             base: Some("c1".into()),
-        };
+        });
         assert_eq!(
             key(&mut app, "<enter>").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(created))))
@@ -1839,23 +1843,23 @@ mod tests {
     fn forces_a_checkout_and_asks_only_about_what_it_loses() {
         let mut app = app_with_branches();
         key(&mut app, "j");
-        let force = BranchOp::ForceCheckout("feature".into());
+        let force = CheckoutOp::ForceCheckout("feature".into());
         assert_eq!(
             key(&mut app, "F").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                force.clone()
+                BranchOp::Checkout(force.clone())
             ))))
         );
         let losses = vec![DiscardLoss::Uncommitted(vec!["file1".into()])];
         app.update(Message::Core(Event::BranchDone {
-            op: force.clone(),
+            op: BranchOp::Checkout(force.clone()),
             result: Err(BranchFailure::Losing(losses.clone())),
         }));
         assert_eq!(confirm_title(&app), Some("Force checkout branch"));
         assert_eq!(
             key(&mut app, "<enter>").last(),
             Some(&Effect::Core(Command::Change(Change::Checkout(Checkout {
-                op: poorgit_core::CheckoutOp::try_from(force).expect("checkout"),
+                op: force,
                 stashes: false,
                 accepted: losses,
             }))))
@@ -2374,12 +2378,12 @@ mod tests {
         assert_eq!(
             key(&mut app, "<space>").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::CheckoutRemote("origin/topic".into())
+                BranchOp::Checkout(CheckoutOp::CheckoutRemote("origin/topic".into()))
             ))))
         );
         assert!(app.remote_branches.is_none(), "as lazygit leaves them");
         app.update(Message::Core(Event::BranchDone {
-            op: BranchOp::CheckoutRemote("origin/topic".into()),
+            op: BranchOp::Checkout(CheckoutOp::CheckoutRemote("origin/topic".into())),
             result: Ok(()),
         }));
         assert_eq!(app.branches_tab, BranchesTab::Local);
@@ -2407,14 +2411,14 @@ mod tests {
         };
         let checkout = |name: &str| {
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout(name.into()),
+                BranchOp::Checkout(CheckoutOp::Checkout(name.into())),
             )))]
         };
         assert_eq!(by_name(&mut app, "feature"), checkout("feature"));
         assert_eq!(
             by_name(&mut app, "origin/topic"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::CheckoutRemote("origin/topic".into())
+                BranchOp::Checkout(CheckoutOp::CheckoutRemote("origin/topic".into()))
             )))]
         );
         assert_eq!(
@@ -2429,7 +2433,7 @@ mod tests {
         );
 
         app.update(Message::Core(Event::BranchDone {
-            op: BranchOp::Checkout("fix/typo".into()),
+            op: BranchOp::Checkout(CheckoutOp::Checkout("fix/typo".into())),
             result: Err(BranchFailure::NotFound),
         }));
         assert!(matches!(
@@ -2440,10 +2444,10 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Create {
+                BranchOp::Checkout(CheckoutOp::Create {
                     name: "fix/typo".into(),
                     base: Some("refs/heads/main".into())
-                }
+                })
             )))],
             "off the selected branch"
         );
@@ -2451,7 +2455,7 @@ mod tests {
         assert_eq!(
             key(&mut app, "-"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::CheckoutPrevious
+                BranchOp::Checkout(CheckoutOp::CheckoutPrevious)
             )))]
         );
     }
@@ -2474,7 +2478,7 @@ mod tests {
         assert_eq!(
             key(&mut app, "<space>").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("feature".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("feature".into()))
             )))),
             "git would refuse to make another branch of that name"
         );
@@ -3722,7 +3726,7 @@ mod tests {
         assert_eq!(
             effects.last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("refs/tags/v1".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("refs/tags/v1".into()))
             ))))
         );
 
@@ -3735,7 +3739,7 @@ mod tests {
         assert_eq!(
             effects.last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("r0".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("r0".into()))
             ))))
         );
         let renders = effects
@@ -3751,10 +3755,10 @@ mod tests {
         let mut app = app_with_local_branches(vec![branch("main", true), branch("topic", false)]);
         key(&mut app, "3");
         key(&mut app, "j");
-        let checkout = BranchOp::Checkout("topic".into());
+        let checkout = CheckoutOp::Checkout("topic".into());
         key(&mut app, "<space>");
         app.update(Message::Core(Event::BranchDone {
-            op: checkout.clone(),
+            op: BranchOp::Checkout(checkout.clone()),
             result: Err(BranchFailure::Losing(accepted.clone())),
         }));
         assert_eq!(app.branch_operation("topic"), None);
@@ -3765,14 +3769,14 @@ mod tests {
         ));
         let answered = |stashes| {
             Effect::Core(Command::Change(Change::Checkout(Checkout {
-                op: poorgit_core::CheckoutOp::try_from(checkout.clone()).expect("checkout"),
+                op: checkout.clone(),
                 stashes,
                 accepted: accepted.clone(),
             })))
         };
         assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(false)));
         app.update(Message::Core(Event::BranchDone {
-            op: checkout.clone(),
+            op: BranchOp::Checkout(checkout.clone()),
             result: Err(BranchFailure::ChangesInTheWay {
                 accepted: accepted.clone(),
             }),
@@ -3788,7 +3792,7 @@ mod tests {
         assert_eq!(key(&mut app, "<enter>").last(), Some(&answered(true)));
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));
         app.update(Message::Core(Event::BranchDone {
-            op: checkout,
+            op: BranchOp::Checkout(checkout),
             result: Ok(()),
         }));
         assert_eq!(app.branch_operation("topic"), None);
@@ -3803,7 +3807,7 @@ mod tests {
         assert_eq!(app.branch_operation("topic"), Some("Checking out"));
         assert_eq!(shown_status(&app), None);
         app.update(Message::Core(Event::BranchDone {
-            op: BranchOp::Checkout("topic".into()),
+            op: BranchOp::Checkout(CheckoutOp::Checkout("topic".into())),
             result: Ok(()),
         }));
         assert_eq!(app.branch_operation("topic"), None);
@@ -4011,7 +4015,7 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("r1".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("r1".into()))
             ))))
         );
         key(&mut app, "4");
@@ -4071,7 +4075,7 @@ mod tests {
         assert_eq!(
             key(&mut app, "<space>").last(),
             Some(&Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Checkout("refs/tags/v1".into())
+                BranchOp::Checkout(CheckoutOp::Checkout("refs/tags/v1".into()))
             ))))
         );
         key(&mut app, "[");

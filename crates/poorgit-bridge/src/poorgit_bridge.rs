@@ -2709,6 +2709,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
+    use poorgit_core::CheckoutOp;
     use poorgit_git::test_support::{git, isolate};
 
     use super::*;
@@ -3252,7 +3253,7 @@ mod tests {
         let asked = Event::Asked {
             question: 7,
             event: Box::new(Event::BranchDone {
-                op: BranchOp::Checkout("gone".into()),
+                op: BranchOp::Checkout(CheckoutOp::Checkout("gone".into())),
                 result: Err(BranchFailure::NotFound),
             }),
         };

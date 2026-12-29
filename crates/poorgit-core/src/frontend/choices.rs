@@ -15,7 +15,7 @@ use poorgit_git::{
 
 use crate::rules::{NO_COMMITS_YET, checked_out};
 use crate::{
-    AfterSquashMerge, BranchDeletion, BranchOp, Change, DiscardOp, LeftWorktrees, MergePlan,
+    AfterSquashMerge, BranchDeletion, Change, CheckoutOp, DiscardOp, LeftWorktrees, MergePlan,
     RebaseOp,
 };
 
@@ -54,11 +54,11 @@ pub fn push(branch: &Branch, pushes_to_current: bool) -> PushChoice {
 /// Checks out `branch` of a remote as lazygit's `CheckoutRemoteBranch`: as the one of `branches`
 /// of its name if there is one, which git would refuse to make again, else as a new one tracking
 /// it.
-pub fn checkout_remote(branches: &[Branch], branch: NewUpstream) -> BranchOp {
+pub fn checkout_remote(branches: &[Branch], branch: NewUpstream) -> CheckoutOp {
     if branches.iter().any(|local| local.name == branch.branch) {
-        BranchOp::Checkout(branch.branch)
+        CheckoutOp::Checkout(branch.branch)
     } else {
-        BranchOp::CheckoutRemote(branch.name())
+        CheckoutOp::CheckoutRemote(branch.name())
     }
 }
 
@@ -1033,10 +1033,10 @@ mod tests {
     fn checks_out_the_local_branch_of_a_remote_one() {
         let branches = [branch("topic")];
         let checkout = |name| checkout_remote(&branches, on_origin(name));
-        assert_eq!(checkout("topic"), BranchOp::Checkout("topic".into()));
+        assert_eq!(checkout("topic"), CheckoutOp::Checkout("topic".into()));
         assert_eq!(
             checkout("other"),
-            BranchOp::CheckoutRemote("origin/other".into())
+            CheckoutOp::CheckoutRemote("origin/other".into())
         );
     }
 }

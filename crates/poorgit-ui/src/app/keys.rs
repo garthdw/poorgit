@@ -548,7 +548,7 @@ mod tests {
 
     use super::*;
     use poorgit_config::Background;
-    use poorgit_core::{BranchOp, Capabilities, Change, Command, CommitsOf};
+    use poorgit_core::{BranchOp, Capabilities, Change, CheckoutOp, Command, CommitsOf};
     use poorgit_diff::{CustomPatch, FileInPatch};
     use poorgit_git::{Branch, Operation, ReflogEntry, Remote};
 
@@ -817,10 +817,10 @@ mod tests {
         assert_eq!(
             key(&mut app, "<enter>"),
             [Effect::Core(Command::Change(Change::Branch(
-                BranchOp::Create {
+                BranchOp::Checkout(CheckoutOp::Create {
                     name: "next".into(),
                     base: None,
-                }
+                })
             )))]
         );
     }

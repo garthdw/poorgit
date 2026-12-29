@@ -17,18 +17,7 @@ use crate::{GraphedCommits, error_text, log_options, wording};
 /// A change to the branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchOp {
-    Checkout(String),
-    /// Checks out a local branch, discarding every change to tracked files.
-    ForceCheckout(String),
-    /// Checks out what was checked out before.
-    CheckoutPrevious,
-    /// Checks out a remote-tracking branch, such as `origin/main`, as a new local branch
-    /// tracking it.
-    CheckoutRemote(String),
-    Create {
-        name: String,
-        base: Option<String>,
-    },
+    Checkout(CheckoutOp),
     Rename {
         from: String,
         to: String,
@@ -69,7 +58,7 @@ pub enum LeftWorktrees {
     },
 }
 
-/// A branch operation that checks out a branch.
+/// A way of checking out a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutOp {
     Checkout(String),
@@ -87,43 +76,14 @@ pub enum CheckoutOp {
 }
 
 impl CheckoutOp {
-    pub fn as_branch_op(&self) -> BranchOp {
+    /// What it does, worded as lazygit's `Actions` word it.
+    pub fn action(&self) -> &'static str {
         match self {
-            Self::Checkout(name) => BranchOp::Checkout(name.clone()),
-            Self::ForceCheckout(name) => BranchOp::ForceCheckout(name.clone()),
-            Self::CheckoutPrevious => BranchOp::CheckoutPrevious,
-            Self::CheckoutRemote(name) => BranchOp::CheckoutRemote(name.clone()),
-            Self::Create { name, base } => BranchOp::Create {
-                name: name.clone(),
-                base: base.clone(),
-            },
-        }
-    }
-}
-
-impl From<CheckoutOp> for BranchOp {
-    fn from(op: CheckoutOp) -> Self {
-        match op {
-            CheckoutOp::Checkout(name) => Self::Checkout(name),
-            CheckoutOp::ForceCheckout(name) => Self::ForceCheckout(name),
-            CheckoutOp::CheckoutPrevious => Self::CheckoutPrevious,
-            CheckoutOp::CheckoutRemote(name) => Self::CheckoutRemote(name),
-            CheckoutOp::Create { name, base } => Self::Create { name, base },
-        }
-    }
-}
-
-impl TryFrom<BranchOp> for CheckoutOp {
-    type Error = BranchOp;
-
-    fn try_from(op: BranchOp) -> Result<Self, Self::Error> {
-        match op {
-            BranchOp::Checkout(name) => Ok(Self::Checkout(name)),
-            BranchOp::ForceCheckout(name) => Ok(Self::ForceCheckout(name)),
-            BranchOp::CheckoutPrevious => Ok(Self::CheckoutPrevious),
-            BranchOp::CheckoutRemote(name) => Ok(Self::CheckoutRemote(name)),
-            BranchOp::Create { name, base } => Ok(Self::Create { name, base }),
-            other => Err(other),
+            Self::Checkout(_) | Self::CheckoutPrevious | Self::CheckoutRemote(_) => {
+                "Checkout branch"
+            }
+            Self::ForceCheckout(_) => "Force checkout branch",
+            Self::Create { .. } => "Create branch",
         }
     }
 }
@@ -217,17 +177,11 @@ pub fn check_out(
 /// Changes the branches as `op` says, checking out with nothing to lose.
 pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> {
     match op {
-        BranchOp::Checkout(name) if !repo.resolves(name) => Err(BranchFailure::NotFound),
-        BranchOp::Checkout(_)
-        | BranchOp::ForceCheckout(_)
-        | BranchOp::CheckoutPrevious
-        | BranchOp::CheckoutRemote(_)
-        | BranchOp::Create { .. } => {
-            if let Ok(op) = CheckoutOp::try_from(op.clone()) {
-                checkout(repo, &op, &[]).map_err(|error| branch_failure(error, Vec::new()))
-            } else {
-                unreachable!("matched only checkout variants")
-            }
+        BranchOp::Checkout(CheckoutOp::Checkout(name)) if !repo.resolves(name) => {
+            Err(BranchFailure::NotFound)
+        }
+        BranchOp::Checkout(op) => {
+            checkout(repo, op, &[]).map_err(|error| branch_failure(error, Vec::new()))
         }
         BranchOp::Rename { from, to } => Ok(repo.rename_branch(from, to)?),
         BranchOp::SetUpstream { branch, upstream } => {

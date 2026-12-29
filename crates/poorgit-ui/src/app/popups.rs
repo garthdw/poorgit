@@ -3,9 +3,9 @@
 use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
-    AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, Command, CommitOp,
-    CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, ReviewCommand, SentChange, StashOp,
-    SubmoduleOp, SyncOp, TagOp, UndoDirection, merging, wording,
+    AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, CheckoutOp, Command,
+    CommitOp, CommitPlacement, DiscardOp, PatchOp, RebaseOp, RemoteOp, ReviewCommand, SentChange,
+    StashOp, SubmoduleOp, SyncOp, TagOp, UndoDirection, merging, wording,
 };
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
@@ -162,7 +162,7 @@ impl App {
                 self.command_log.log(Logged::Command(text.to_owned()));
                 vec![Effect::GiveTerminal(TerminalUser::Shell(text.to_owned()))]
             }
-            Prompted::NewBranch { base } => self.checkout(BranchOp::Create {
+            Prompted::NewBranch { base } => self.checkout(CheckoutOp::Create {
                 name: choices::branch_name(text),
                 base,
             }),
@@ -180,7 +180,7 @@ impl App {
                         };
                         choices::checkout_remote(&self.branches.items, branch)
                     }
-                    _ => BranchOp::Checkout(name.into()),
+                    _ => CheckoutOp::Checkout(name.into()),
                 };
                 self.checkout(op)
             }
@@ -704,9 +704,7 @@ impl App {
             Task::Commit(commit) => self.commit(commit),
             Task::Rebase(op) => self.start_rebase(op),
             Task::Branch(BranchOp::Delete(deletion)) => self.delete(deletion),
-            Task::Branch(op @ (BranchOp::Checkout(_) | BranchOp::Create { .. })) => {
-                self.checkout(op)
-            }
+            Task::Branch(BranchOp::Checkout(op)) => self.checkout(op),
             Task::Branch(op) => self.send_change(Change::Branch(op)),
             Task::Sync(op) => self.sync(op),
             Task::Bisect(op) => self.send_change(Change::Bisect(op)),
@@ -1241,7 +1239,7 @@ fn losing_popup(then: Confirmed) -> Popup {
         }
         Confirmed::Stash { op, .. } => (op.action(), "This discards the following for good."),
         Confirmed::Checkout(Checkout {
-            op: poorgit_core::CheckoutOp::ForceCheckout(_),
+            op: CheckoutOp::ForceCheckout(_),
             ..
         }) => (
             "Force checkout branch",
@@ -1356,7 +1354,9 @@ mod tests {
     }
 
     fn checkout() -> Confirmed {
-        Confirmed::Do(Task::Branch(BranchOp::Checkout("hash".into())))
+        Confirmed::Do(Task::Branch(BranchOp::Checkout(CheckoutOp::Checkout(
+            "hash".into(),
+        ))))
     }
 
     #[test]
@@ -1389,7 +1389,7 @@ mod tests {
             key(&mut app, "<enter>"),
             [
                 Effect::Core(Command::Change(Change::Branch(BranchOp::Checkout(
-                    "hash".into()
+                    CheckoutOp::Checkout("hash".into())
                 )))),
                 answer(None),
             ]
