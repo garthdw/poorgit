@@ -170,8 +170,8 @@ pub struct HostedRepo {
 
 impl HostedRepo {
     /// The repository a remote at `remote_url` is, found by the first of the domains lazygit
-    /// knows, then of `services`, that the URL contains. `services` is lazygit's setting of that
-    /// name: it maps such a domain to `provider:webDomain`.
+    /// knows, then of `services`, that its host is in, or else is an SSH alias of. `services` is
+    /// lazygit's setting of that name: it maps such a domain to `provider:webDomain`.
     pub fn of_remote(remote_url: &str, services: &BTreeMap<String, String>) -> Result<Self> {
         let mut domains: Vec<(&str, Provider, &str)> = KNOWN_DOMAINS
             .iter()
@@ -188,6 +188,12 @@ impl HostedRepo {
         let Some(&(_, provider, web_domain)) = domains
             .iter()
             .find(|(git_domain, ..)| host.is_some_and(|host| host_matches(host, git_domain)))
+            .or_else(|| {
+                let alias = host.filter(|_| !remote_url.starts_with("http"))?;
+                domains
+                    .iter()
+                    .find(|(git_domain, ..)| is_ssh_alias(alias, git_domain))
+            })
         else {
             // A malformed service may be the one meant for this remote.
             bail!(
@@ -236,6 +242,14 @@ pub(crate) fn host_matches(host: &str, domain: &str) -> bool {
         || host
             .strip_suffix(&domain)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Whether `host` is `domain` with a suffix, such as `github.com-work`, as `~/.ssh/config` often
+/// names a second account. A dot in the suffix could make it a real host of somebody else's.
+fn is_ssh_alias(host: &str, domain: &str) -> bool {
+    host.to_ascii_lowercase()
+        .strip_prefix(&domain.to_ascii_lowercase())
+        .is_some_and(|suffix| suffix.starts_with('-') && !suffix.contains('.'))
 }
 
 /// The host (without userinfo or numeric port) named by a git remote URL.
@@ -305,6 +319,7 @@ fn query_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context as _;
     use pretty_assertions::assert_eq;
 
     fn pull_request_url(
@@ -755,6 +770,9 @@ mod tests {
             "https://evil-github.com/owner/repo.git",
             "git@evil.com:github.com/owner/repo.git",
             "https://github.com.evil.com/owner/repo.git",
+            "https://github.com-work/owner/repo.git",
+            "git@github.com-work.evil.com:owner/repo.git",
+            "git@evil-github.com:owner/repo.git",
         ] {
             assert!(
                 HostedRepo::of_remote(remote, &BTreeMap::new()).is_err(),
@@ -765,5 +783,27 @@ mod tests {
             HostedRepo::of_remote("https://github.com:443/owner/repo.git", &BTreeMap::new())
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn matches_ssh_aliases_of_a_domain() -> Result<()> {
+        for remote in [
+            "git@github.com-work:owner/repo.git",
+            "github.com-work:owner/repo.git",
+            "ssh://git@github.com-work/owner/repo.git",
+        ] {
+            let repo = HostedRepo::of_remote(remote, &BTreeMap::new())
+                .with_context(|| remote.to_owned())?;
+            assert_eq!(repo.url, "https://github.com/owner/repo", "{remote}");
+        }
+        let services = BTreeMap::from([(
+            "github.com-work".to_owned(),
+            "github:github.example.com".to_owned(),
+        )]);
+        assert_eq!(
+            HostedRepo::of_remote("git@github.com-work:owner/repo.git", &services)?.web_domain,
+            "github.example.com"
+        );
+        Ok(())
     }
 }
