@@ -11,7 +11,7 @@ weight: 50
 
 Press `o` on a pushed branch to open the page that creates its pull request. Press `O` to choose the branch that it goes into, and `<ctrl+y>` to copy the page's URL.
 
-This works with GitHub, GitLab, Bitbucket, Azure DevOps, Gitea and Codeberg. For a host on your own domain, or an SSH alias, add it to `services`:
+This works with GitHub, GitLab, Bitbucket, Azure DevOps, Gitea and Codeberg. An SSH alias that adds a suffix to the domain, such as `github.com-work`, works too. For a host on your own domain, or any other alias, add it to `services`:
 
 ```yaml
 services:
