@@ -9,7 +9,7 @@ use poorgit_diff::DiffLine as Shown;
 use poorgit_diff::FileLines;
 use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::{BString, ByteSlice};
-use poorgit_git::{CommitSubject, File, short_hash};
+use poorgit_git::{Commit, File, short_hash};
 #[cfg(feature = "agents")]
 use poorgit_hosting::pull_request::place_name;
 use poorgit_hosting::pull_request::{
@@ -30,7 +30,7 @@ pub enum Changes<'a> {
     /// Those of the last `count` commits, from `first` on, which come after `since`.
     LastCommits {
         count: u32,
-        first: &'a CommitSubject,
+        first: &'a Commit,
         since: &'a str,
     },
 }
@@ -51,7 +51,7 @@ pub struct FetchedCommits {
     /// Where the diff of them starts.
     pub merge_base: String,
     /// All of them since then, the newest first.
-    pub history: Vec<CommitSubject>,
+    pub history: Vec<Commit>,
 }
 
 /// The changes since a pull request's head was the commit `head`.
@@ -184,7 +184,7 @@ impl Review {
     }
 
     /// The pull request's commits, the newest first, or none until they are fetched.
-    pub fn history(&self) -> &[CommitSubject] {
+    pub fn history(&self) -> &[Commit] {
         match &self.fetched {
             FetchedState::Ready(fetched) => &fetched.history,
             FetchedState::Pending | FetchedState::Failed(_) => &[],
@@ -727,6 +727,7 @@ mod tests {
 
     use poorgit_filetree::Options;
     use poorgit_git::DiffSide;
+    use poorgit_git::test_support::blank_commit;
     use poorgit_hosting::pull_request::{self, Comment, PullRequest, State};
     use poorgit_hosting::{HostedRepo, Provider};
     use poorgit_renderer::Update;
@@ -857,7 +858,7 @@ mod tests {
         review
     }
 
-    fn from_start(history: Vec<CommitSubject>) -> Result<FetchedCommits, String> {
+    fn from_start(history: Vec<Commit>) -> Result<FetchedCommits, String> {
         Ok(FetchedCommits {
             merge_base: "start".into(),
             history,
@@ -946,11 +947,9 @@ mod tests {
     #[test]
     fn offers_the_changes_since_the_last_review_and_of_the_last_commits() {
         let mut review = review();
-        let commit = |hash: &str| CommitSubject {
-            hash: hash.into(),
-            subject: format!("Commit {hash}"),
-        };
-        let history = ["head", "second", "first"].map(commit).to_vec();
+        let history = ["head", "second", "first"]
+            .map(|hash| blank_commit(hash, &[]))
+            .to_vec();
         review.fetched(&review.commits.clone(), &from_start(history.clone()));
         let last = |count: u32, first: usize| Changes::LastCommits {
             count,

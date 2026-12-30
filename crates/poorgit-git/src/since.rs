@@ -5,16 +5,8 @@ use bstr::ByteSlice;
 use gix::ObjectId;
 use gix::bstr;
 
-use crate::paths::nul_separated;
 use crate::sync::MergedTree;
 use crate::{Commands, Credential, RepoHistory};
-
-/// A commit of a pull request, to choose from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitSubject {
-    pub hash: String,
-    pub subject: String,
-}
 
 impl Commands {
     /// Fetches `since`, an earlier head of a pull request, from `remote` if it is missing, as after
@@ -31,29 +23,6 @@ impl Commands {
         }
         self.fetch_commits(remote, [since], ask)
             .with_context(|| format!("couldn't fetch {since}, to show the changes since it"))
-    }
-
-    /// The commits from `merge_base` to `head`, the newest first, without those that merges
-    /// brought in.
-    pub fn commits_since(&self, merge_base: &str, head: &str) -> Result<Vec<CommitSubject>> {
-        let range = format!("{merge_base}..{head}");
-        let args = [
-            "log",
-            "--no-show-signature",
-            "--first-parent",
-            "-z",
-            "--format=%H %s",
-            &range,
-        ];
-        let log = self.reading(args).stdout()?;
-        let commits = nul_separated(&log).filter_map(|commit| {
-            let (hash, subject) = commit.split_once_str(" ")?;
-            Some(CommitSubject {
-                hash: hash.to_str_lossy().into_owned(),
-                subject: subject.to_str_lossy().into_owned(),
-            })
-        });
-        Ok(commits.collect())
     }
 }
 
@@ -109,7 +78,8 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::test_support::{git, git_program, open_repo, write_executable};
+    use crate::CommitStatus;
+    use crate::test_support::{git, git_program, open_repo};
 
     struct PullRequest(tempfile::TempDir);
 
@@ -277,48 +247,24 @@ mod tests {
         it.commit(&[("b", " main")])?;
         it.git(&["switch", "-q", "topic"])?;
         it.git(&["merge", "-q", "-m", "Merge main", "main"])?;
-        let commands = open_repo(it.0.path())?.commands();
-        let commits = commands.commits_since(&it.git(&["rev-parse", "main"])?, "HEAD")?;
-        let subject = |hash: String, subject: &str| CommitSubject {
-            hash,
-            subject: subject.into(),
-        };
+        let repo = open_repo(it.0.path())?;
+        let head = it.git(&["rev-parse", "HEAD"])?;
+        let commits = repo.history().commits_since(
+            &repo.refs()?,
+            &it.git(&["rev-parse", "main"])?,
+            &head,
+            &["main".to_owned()],
+        )?;
+        let listed: Vec<_> = (commits.into_iter())
+            .map(|commit| (commit.hash, commit.subject, commit.status))
+            .collect();
         assert_eq!(
-            commits,
+            listed,
             [
-                subject(it.git(&["rev-parse", "HEAD"])?, "Merge main"),
-                subject(first, "change")
+                (head, "Merge main".into(), CommitStatus::Pushed),
+                (first, "change".into(), CommitStatus::Pushed)
             ]
         );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lists_commits_without_their_signatures() -> Result<()> {
-        let it = PullRequest::new()?;
-        let base = it.git(&["rev-parse", "main"])?;
-        let head = it.commit(&[("a", " one")])?;
-        let commit = it.git(&["cat-file", "commit", &head])?;
-        let signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----";
-        let signed = commit.replacen("\n\n", &format!("\n{signature}\n\n"), 1);
-        let object = it.0.path().join("signed");
-        std::fs::write(&object, format!("{signed}\n"))?;
-        let object = object.display().to_string();
-        let signed = it.git(&["hash-object", "-t", "commit", "-w", &object])?;
-        let gpg = it.0.path().join("gpg");
-        write_executable(&gpg, "#!/bin/sh\necho 'Good signature' >&2\n")?;
-        it.git(&["config", "gpg.program", &gpg.display().to_string()])?;
-        it.git(&["config", "log.showSignature", "true"])?;
-        assert!(it.git(&["log", "-1", &signed])?.contains("Good signature"));
-        let commits = open_repo(it.0.path())?
-            .commands()
-            .commits_since(&base, &signed)?;
-        let subject = CommitSubject {
-            hash: signed,
-            subject: "change".into(),
-        };
-        assert_eq!(commits, [subject]);
         Ok(())
     }
 }

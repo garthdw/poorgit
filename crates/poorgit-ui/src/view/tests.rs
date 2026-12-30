@@ -11,7 +11,8 @@ use poorgit_core::CommitsOf;
 use poorgit_core::{Command, CountedDiff, Event, GraphedCommits, Snapshot};
 use poorgit_core::{ReviewCommand, ReviewEvent};
 use poorgit_git::command_log::Logged;
-use poorgit_git::{CommitSubject, File, Head, LineCounts};
+use poorgit_git::test_support::blank_commit;
+use poorgit_git::{Commit, File, Head, LineCounts};
 use poorgit_hosting::pull_request::{
     Checks, Comment, Merge, MergeMessage, MergeMethod, MergeOffer, Place, PullRequest, Remark,
     ReviewChange, ReviewRequest, Stack, StackEntry, StackMember, State, Threads, Verdict,
@@ -781,9 +782,9 @@ fn lists_the_commits_of_a_pull_request_under_its_description()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_reviewing()?;
     let commits = app.reviews.review().ok_or("no review")?.commits.clone();
-    let commit = |hash: &str, subject: &str| CommitSubject {
-        hash: hash.into(),
+    let commit = |hash: &str, subject: &str| Commit {
         subject: subject.into(),
+        ..blank_commit(hash, &[])
     };
     let history = vec![
         commit("0123456789", "Fix it"),

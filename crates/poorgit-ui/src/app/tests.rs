@@ -15,10 +15,9 @@ use poorgit_diff::{CustomPatch, FileInPatch};
 use poorgit_filetree::Layout;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Branch, Commit as GitCommit, CommitChanges, CommitStatus, CommitSubject, DiffSide,
-    FastForwardPreference, File, Head, MoveTo, NewUpstream, Operation, PushTarget,
-    RecentRepository, ReflogEntry, Remote, RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand,
-    UpstreamStatus, Worktree,
+    Branch, Commit as GitCommit, CommitChanges, CommitStatus, DiffSide, FastForwardPreference,
+    File, Head, MoveTo, NewUpstream, Operation, PushTarget, RecentRepository, ReflogEntry, Remote,
+    RemoteTip, Reset, Stop, Submodule, Tag, TodoCommand, UpstreamStatus, Worktree,
 };
 use poorgit_hosting::forge::{Fetched, HostedRemote};
 use poorgit_hosting::pull_request::{Comment, PullRequest, ReviewRequest, Reviewable, ViewedState};
@@ -1243,7 +1242,7 @@ pub(super) fn fetch_review_commits(number: u64) -> Effect {
 }
 
 /// Commits of a pull request whose diff starts at the commit `start`.
-pub(crate) fn from_start(history: Vec<CommitSubject>) -> Result<FetchedCommits, String> {
+pub(crate) fn from_start(history: Vec<GitCommit>) -> Result<FetchedCommits, String> {
     Ok(FetchedCommits {
         merge_base: "start".into(),
         history,
@@ -1261,9 +1260,9 @@ pub(super) fn review_commits_fetched(
             fetched: (merge_base.map_err(Into::into)).map(|merge_base| FetchedCommits {
                 merge_base: merge_base.into(),
                 history: [format!("head{number}"), "second".into(), "first".into()]
-                    .map(|hash| CommitSubject {
+                    .map(|hash| GitCommit {
                         subject: format!("Commit {hash}"),
-                        hash,
+                        ..git_commit(&hash, &[])
                     })
                     .to_vec(),
             }),
