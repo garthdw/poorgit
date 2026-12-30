@@ -1216,7 +1216,13 @@ impl App {
                 let source = commit_range(&commits.listed)
                     .filter(|_| !selects_both_sides)
                     .or_else(|| Some(Source::Commit(self.selected_hash(view)?.to_owned())))?;
-                Some((BString::default(), self.filtered_paths(commits), source))
+                // The filter of the log isn't of a pull request's commits.
+                let paths = if view == View::ReviewCommits {
+                    Vec::new()
+                } else {
+                    self.filtered_paths(commits)
+                };
+                Some((BString::default(), paths, source))
             }),
         };
         self.show_in_main(shown, renderer)
@@ -1252,8 +1258,17 @@ impl App {
         match view {
             View::Commits => Some(&self.commits),
             View::BranchCommits => Some(&self.branch_commits.as_ref()?.commits),
+            View::ReviewCommits => Some(&self.reviews.files()?.commits),
             _ => None,
         }
+    }
+
+    /// Where the local commits that `view` lists start, below the remote ones, if they are of two
+    /// branches that diverged.
+    pub fn local_from(&self, view: View) -> Option<usize> {
+        (self.branch_commits.as_ref())
+            .filter(|_| view == View::BranchCommits)?
+            .local_from
     }
 
     /// The commit that `view` has selected, unless it is an update-ref or exec todo, which has
@@ -1356,13 +1371,16 @@ impl App {
         }
     }
 
-    /// Shows the branch's commits in their panel and focuses it, changing the selection as
-    /// `focus_side_panel_at` does.
+    /// Shows the branch's commits in their panel, closing a pull request whose commits it would
+    /// list, and focuses it, changing the selection as `focus_side_panel_at` does.
     pub(super) fn focus_commits(
         &mut self,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
         self.commits_tab = CommitsTab::Commits;
+        if self.lists_review_commits() {
+            self.reviews.close_files();
+        }
         if self.commit_files_in(Panel::Commits) {
             self.commit_files = None;
         }

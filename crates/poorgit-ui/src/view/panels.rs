@@ -35,7 +35,12 @@ pub fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> 
             .visible(height)
             .map(|submodule| Line::styled(submodule.name.clone(), app.theme.default_text))
             .collect(),
-        View::Commits | View::BranchCommits => commit_lines(app, panel, height),
+        View::ReviewCommits if app.reviews.awaits_commits() => {
+            vec![Line::styled("loading...", app.theme.default_text)]
+        }
+        View::Commits | View::BranchCommits | View::ReviewCommits => {
+            commit_lines(app, panel, height)
+        }
         View::CommitFiles => app
             .commit_files
             .as_ref()
@@ -400,17 +405,18 @@ fn status_line(app: &App) -> Line<'static> {
 /// across the hash column and their names in yellow, and a cyan marker where the commits go, lined
 /// up with the subjects, as the lazygit fork draws them.
 pub fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>> {
-    let (list, options) = match (app.view(panel), &app.branch_commits) {
-        (View::BranchCommits, Some(branch_commits)) => (
-            &branch_commits.commits,
-            commits::LineOptions {
-                marked_base: None,
-                local_from: branch_commits.local_from,
-                bisect: None,
-                ..app.commit_line_options()
-            },
-        ),
-        _ => (&app.commits, app.commit_line_options()),
+    let view = app.view(panel);
+    let Some(list) = app.commits_in(view) else {
+        return Vec::new();
+    };
+    let options = match view {
+        View::Commits => app.commit_line_options(),
+        _ => commits::LineOptions {
+            marked_base: None,
+            local_from: app.local_from(view),
+            bisect: None,
+            ..app.commit_line_options()
+        },
     };
     let listed = &list.listed;
     let offset = listed.list.offset;

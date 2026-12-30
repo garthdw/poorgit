@@ -2412,6 +2412,7 @@ fn titles_a_reflog_entrys_files_as_commit_files() -> Result<(), Box<dyn std::err
     let mut app = app_with_file(*b" M", 120, 40);
     app.commits_tab = CommitsTab::Reflog;
     app.commit_files = Some(CommitFiles {
+        of_review: false,
         panel: Panel::Commits,
         hash: "r0".into(),
         parent: None,

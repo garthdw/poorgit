@@ -252,6 +252,29 @@ These are the default keys, which are lazygit's. Press `?` in poorgit to list th
 | `<shift+up>` | Range select up |
 | `<shift+down>` | Range select down |
 
+## Commits of a pull request
+
+| Key | Action |
+|-----|--------|
+| `<enter>` | View files |
+| `<space>` | Checkout |
+| `n` | New branch |
+| `g` | Reset |
+| `C` | Copy (cherry-pick) |
+| `<ctrl+r>` | Reset copied (cherry-picked) commits selection |
+| `<ctrl+o>` | Copy name, path or hash to clipboard |
+| `<ctrl+t>` | Open external diff tool (git difftool) |
+| `y` | Copy commit attribute to clipboard |
+| `o` | Open commit in browser |
+| `<esc>` | Cancel |
+| `b` | View bisect options |
+| `G` | Open pull request in browser |
+| `v` | Toggle range select |
+| `<shift+up>` | Range select up |
+| `<shift+down>` | Range select down |
+| `]` | Next tab |
+| `[` | Previous tab |
+
 ## Commits
 
 | Key | Action |

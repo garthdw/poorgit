@@ -315,7 +315,7 @@ impl App {
     /// panel, else the checked-out branch's.
     pub(super) fn pull_request_to_open(&self) -> Option<&PullRequest> {
         let branch = match self.view(self.focused) {
-            View::PullRequests | View::ReviewFiles => {
+            View::PullRequests | View::ReviewFiles | View::ReviewCommits => {
                 return Some(&self.reviews.list.selected()?.summary);
             }
             View::LocalBranches => self.branches.selected(),
@@ -1619,7 +1619,8 @@ impl App {
         ]
     }
 
-    pub(super) fn branch_commits_keys(&self) -> Vec<ViewKey<'_>> {
+    /// The keys of commits that aren't the checked-out branch's, which `close` goes back from.
+    pub(super) fn listed_commits_keys(&self, close: Action) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
@@ -1657,7 +1658,7 @@ impl App {
                 Action::OpenCommitInBrowser,
                 None,
             ),
-            (&universal.return_, Action::CloseBranchCommits, None),
+            (&universal.return_, close, None),
             (
                 &keys.commits.view_bisect_options,
                 Action::BisectOptions,

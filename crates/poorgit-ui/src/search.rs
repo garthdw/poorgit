@@ -23,7 +23,7 @@ impl Searched {
     pub fn is_filtered(self) -> bool {
         !matches!(
             self,
-            Self::Pane(_) | Self::View(View::Commits | View::BranchCommits)
+            Self::Pane(_) | Self::View(View::Commits | View::BranchCommits | View::ReviewCommits)
         )
     }
 }

@@ -81,6 +81,16 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 While the key is held it only marks, or only takes marks off, whichever it did first (`App::held_mark`), so it doesn't take the last file's mark off again. Few terminals say when a key is released, so the event loop goes by the time between presses (`LastKey`), and sends `Message::KeyRepeat` for one that is held: the same key within 550 ms, then within 250 ms of each repeat. A second long wait means that it was released. The kitty keyboard protocol does say, but it also changes how other keys arrive, such as `<ctrl+[>` for escape.
 
+### A pull request's commits
+
+While a pull request's files show in the branches panel, the commits tab is `View::ReviewCommits` (`App::lists_review_commits`). The view follows from that, so switching the branches panel to another tab, or closing the files, brings the branch's commits back with their selection. `reviews::Files` holds the list.
+
+- **Reading them:** `FetchReviewCommits` gives them with the merge base, by `RepoHistory::commits_since`, so opening the files reads nothing more. The commits that a merge of the base branch brought in are left out. When the head moves, the last ones stay until the new ones are fetched.
+- **A commit's diff** is a plain `Source::Commit`, not one under review. A comment on it goes to an agent, and a custom patch of it can't be moved out of the commit.
+- **A commit's files** belong to the list that they were opened from (`CommitFiles::of_review`), so they close with the pull request.
+- **Going to the branch's commits**, as filtering the log or a bisect does (`App::focus_commits`), closes the pull request.
+- **The log's filter** doesn't apply to them.
+
 ### Changes since
 
 `branches.showChangesSince` (`W`) narrows a pull request's diff and files to the changes since an earlier head: that of the user's last submitted review, which GitHub gives even while another is pending, or one of the last commits. `Review::show_since` holds the choice, and the diff's `Source::CommitRange` then starts from that commit instead of the merge base.

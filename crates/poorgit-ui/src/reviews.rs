@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 pub use poorgit_core::reviews::{Commits, Loaded, Mark, Rechecks, rows_of};
-use poorgit_core::{Command, DiffRange, FetchedCommits, Review, ReviewCommand};
+use poorgit_core::{Command, DiffRange, FetchedCommits, GraphedCommits, Review, ReviewCommand};
 use poorgit_filetree::{FileTree, Options};
 use poorgit_git::File;
 use poorgit_git::bstr::BString;
@@ -13,6 +13,7 @@ pub use poorgit_hosting::pull_request::{
 };
 use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
+use crate::commits::CommitList;
 use crate::list::{ListState, Listed, rebuild_tree};
 
 /// What the main pane shows of the pull request selected.
@@ -45,6 +46,8 @@ pub struct Files {
     is_open: bool,
     pub tree: FileTree,
     pub list: ListState,
+    /// The pull request's commits, which the commits panel lists meanwhile.
+    pub commits: CommitList,
     listing: Option<DiffRange>,
 }
 
@@ -55,6 +58,7 @@ impl Files {
             is_open: true,
             tree: FileTree::new(options),
             list: ListState::default(),
+            commits: CommitList::default(),
             listing: None,
         }
     }
@@ -342,6 +346,12 @@ impl Reviews {
         self.review().is_some_and(|review| review.listed.is_some())
     }
 
+    /// Whether the commits of the pull request whose files are open have yet to be fetched.
+    pub fn awaits_commits(&self) -> bool {
+        (self.files()).is_some_and(|files| files.commits.listed.items.is_empty())
+            && self.review().is_some_and(Review::wants_commits)
+    }
+
     /// Opens the files of the selected pull request, laid out as `options` has it. Those opened
     /// last keep what is collapsed.
     pub fn open_files(&mut self, options: Options) {
@@ -391,6 +401,22 @@ impl Reviews {
             self.close_files();
         }
         of_other
+    }
+
+    /// Lists the commits of the pull request whose files are open, in a view `height` rows tall.
+    /// The last ones stay while newer ones are fetched.
+    pub fn list_commits(&mut self, height: usize) {
+        let Some((files, review)) = self.files_in_review() else {
+            return;
+        };
+        let history = review.history();
+        let list = &mut files.commits;
+        if history.is_empty() || list.listed.items == history {
+            return;
+        }
+        let GraphedCommits { commits, graph, .. } = history.to_vec().into();
+        (list.listed).set_keeping(commits, height, |commit| commit.hash.clone());
+        list.graph = graph;
     }
 
     /// Asks for the files of the pull request whose files are open, if those listed are of other

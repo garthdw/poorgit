@@ -111,6 +111,14 @@ Press `R` to load the marks and any new commits. poorgit doesn't mark files whil
 
 With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of the whole pull request is in dependency order too, unless you chose another view. The diff of a directory is always in path order.
 
+### Go through its commits
+
+While the files are open, the commits panel lists the pull request's commits instead of your branch's, and its title gives the number, such as `Commits (#7)`. Press `4` to focus it. Select a commit for its diff, or press `<enter>` for its files.
+
+You can copy, check out or branch from these commits, but not reword, squash or move them. Comments and viewed marks are only for the diff of the pull request, so press `3` to go back to its files.
+
+To see your branch's commits again, press `<esc>` in either panel, which closes the pull request.
+
 ### See only what changed since
 
 When new commits arrive after you have reviewed a pull request, press `W` to choose which changes to show:

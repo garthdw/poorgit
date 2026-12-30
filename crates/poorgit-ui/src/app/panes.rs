@@ -1199,7 +1199,11 @@ impl App {
             return self.show_in_main(Some((BString::default(), paths, source)), renderer);
         }
         match self.view(self.focused) {
-            View::Commits | View::CommitFiles | View::Reflog | View::BranchCommits => {
+            View::Commits
+            | View::CommitFiles
+            | View::Reflog
+            | View::BranchCommits
+            | View::ReviewCommits => {
                 return self.show_selected_commit();
             }
             View::LocalBranches | View::Remotes | View::RemoteBranches | View::Tags => {
