@@ -801,14 +801,14 @@ function faint(text: string): string {
 }
 
 function escapeHtml(text: string): string {
-  return text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
+  return text.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
 }
 
 /** Every comment on a pull request, those no longer on the diff included. */
 async function comments(reviews: Reviews, number: number): Promise<string> {
   const { threads, remarks } = await reviews.open(number);
   const said = (comment: Omit<Comment, "id" | "isPending">, how: string) =>
-    `**${authorOf(comment)}** ${how} on ${new Date(comment.created * 1000).toLocaleString()}\n\n${comment.body}`;
+    `**${escapeHtml(authorOf(comment))}** ${how} on ${new Date(comment.created * 1000).toLocaleString()}\n\n${comment.body}`;
   const items = [
     ...remarks.map((remark) => said(remark, remark.kind)),
     ...threads.map((thread) =>

@@ -144,9 +144,11 @@ impl Gh {
     /// site doesn't learn who reads the text.
     fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
         static SOURCE: LazyLock<Option<Regex>> =
-            LazyLock::new(|| Regex::new(r#"<img src="(https://([^"/]+)/[^"]*)""#).ok());
+            LazyLock::new(|| Regex::new(r#"<img src="(https://[^"]+)""#).ok());
         ensure!(
-            !url.contains(['<', '>', '\\', '\n']),
+            (url.starts_with("https://") || url.starts_with("http://"))
+                && !url.contains(['<', '>', '\\', ')'])
+                && !url.chars().any(char::is_control),
             "{url} isn't the address of an image"
         );
         let host = &repo.web_domain;
@@ -159,21 +161,33 @@ impl Gh {
             .arg(format!("text=![](<{url}>)"));
         let html = String::from_utf8(output_within(command, self.timeout)?)?;
         let source = SOURCE.as_ref().and_then(|source| source.captures(&html));
-        let (_, [source, served_by]) = source
+        let (_, [source]) = source
             .with_context(|| format!("GitHub shows no image for {url}"))?
             .extract();
-        let is_github = [host.as_str(), "githubusercontent.com"]
-            .iter()
-            .any(|domain| {
-                served_by
-                    .strip_suffix(domain)
-                    .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
-            });
-        ensure!(is_github, "{url} isn't served by GitHub");
+        ensure!(
+            is_served_by_github(source, host),
+            "{url} isn't served by GitHub"
+        );
         let mut command = poorgit_platform::command(&self.program);
-        command.args(["api", &source.replace("&amp;", "&")]);
+        command.args(["api", "--hostname", host, &source.replace("&amp;", "&")]);
         output_within(command, self.timeout)
     }
+}
+
+fn is_served_by_github(source: &str, host: &str) -> bool {
+    if source.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = source.strip_prefix("https://") else {
+        return false;
+    };
+    let Some(authority) = rest.split(['/', '?', '#']).next() else {
+        return false;
+    };
+    if authority.is_empty() || authority.contains(['@', '\\', '&']) {
+        return false;
+    }
+    crate::host_matches(authority, host) || crate::host_matches(authority, "githubusercontent.com")
 }
 
 /// What to ask of a pull request for a `Node`.
@@ -489,7 +503,10 @@ mod tests {
     echo '<p><a href="x"><img src="https://camo.githubusercontent.com/cat?a=1&amp;b=2" alt=""></a></p>' ;;
   *text=*relative*) echo '<p><img src="/me/repo/cat"></p>' ;;
   *text=*elsewhere*) echo '<p><img src="https://notgithubusercontent.com/cat"></p>' ;;
-  "api https://camo.githubusercontent.com/cat?a=1&b=2") printf 'an image' ;;
+  *text=*userinfo*) echo '<p><img src="https://evil.com@.githubusercontent.com/cat"></p>' ;;
+  *text=*queryhost*) echo '<p><img src="https://evil.com?x=.githubusercontent.com/cat"></p>' ;;
+  *text=*entityhost*) echo '<p><img src="https://evil.com&#64;.githubusercontent.com/cat"></p>' ;;
+  "api --hostname github.com https://camo.githubusercontent.com/cat?a=1&b=2") printf 'an image' ;;
   *) exit 1 ;;
 esac"#,
         )?;
@@ -505,12 +522,36 @@ esac"#,
                 "https://elsewhere.dev isn't served by GitHub",
             ),
             (
+                "https://userinfo.dev",
+                "https://userinfo.dev isn't served by GitHub",
+            ),
+            (
+                "https://queryhost.dev",
+                "https://queryhost.dev isn't served by GitHub",
+            ),
+            (
+                "https://entityhost.dev",
+                "https://entityhost.dev isn't served by GitHub",
+            ),
+            (
                 "https://a.dev/>)",
                 "https://a.dev/>) isn't the address of an image",
             ),
+            (
+                "https://a.dev/x)",
+                "https://a.dev/x) isn't the address of an image",
+            ),
+            (
+                "https://a.dev/\rfoo",
+                "https://a.dev/\rfoo isn't the address of an image",
+            ),
+            (
+                "file:///etc/passwd",
+                "file:///etc/passwd isn't the address of an image",
+            ),
         ] {
             let error = gh.image(&repo, url).map_err(|error| error.to_string());
-            assert_eq!(error, Err(refused.into()));
+            assert_eq!(error, Err(refused.into()), "{url}");
         }
         Ok(())
     }

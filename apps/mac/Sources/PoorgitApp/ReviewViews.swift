@@ -83,7 +83,10 @@ struct PullRequestView: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if let url = URL(string: pullRequest.url) {
+                if let url = URL(string: pullRequest.url),
+                    let scheme = url.scheme?.lowercased(),
+                    scheme == "https" || scheme == "http"
+                {
                     Link("Open in Browser", destination: url)
                 }
                 Button(submitTitle) { isSubmitting = true }

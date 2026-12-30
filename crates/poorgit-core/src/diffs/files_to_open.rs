@@ -58,7 +58,20 @@ pub fn paths_to_open(
     if diff.is_none() {
         return Ok(full);
     }
-    let existing: Vec<PathBuf> = full.iter().filter(|path| path.exists()).cloned().collect();
+    let root = worktree.canonicalize()?;
+    let mut existing = Vec::new();
+    for path in &full {
+        if !path.exists() {
+            continue;
+        }
+        let resolved = path.canonicalize()?;
+        anyhow::ensure!(
+            resolved.starts_with(&root),
+            "{} is outside the working tree",
+            path.display()
+        );
+        existing.push(path.clone());
+    }
     if existing.is_empty() {
         match &full[..] {
             [path] => anyhow::bail!("{} isn't in the working tree", path.display()),
@@ -126,6 +139,50 @@ mod tests {
             open(&["gone", "gone2"]),
             Err("None of the selected files are in the working tree".into())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_diff_paths_outside_the_working_tree() -> Result<()> {
+        let outside = tempfile::tempdir()?;
+        let secret = outside.path().join("secret");
+        std::fs::write(&secret, "secret")?;
+        let repo = tempfile::tempdir()?;
+        let open = |path: &str| {
+            let diff = OfDiff {
+                worktree: None,
+                version: FileVersion::WorkingTree,
+            };
+            paths_to_open(repo.path(), &[path.to_owned()], Some(&diff)).map_err(error_text)
+        };
+
+        let absolute = secret.to_string_lossy().into_owned();
+        assert!(
+            open(&absolute).is_err_and(|error| error.contains("outside the working tree")),
+            "absolute path outside repo must be rejected"
+        );
+
+        let relative = format!(
+            "../{}/secret",
+            outside
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        );
+        assert!(
+            open(&relative).is_err_and(|error| error.contains("outside the working tree")),
+            "parent traversal outside repo must be rejected"
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, repo.path().join("escape"))?;
+            assert!(
+                open("escape").is_err_and(|error| error.contains("outside the working tree")),
+                "symlink escaping repo must be rejected"
+            );
+        }
         Ok(())
     }
 

@@ -15,6 +15,12 @@ use crate::pictures::{Fit, Pictures};
 use crate::text::{expand_tabs, wrapped_lines};
 use crate::theme::Theme;
 
+/// Whether `url` is a web link safe to hand to the system link opener.
+pub(crate) fn is_web_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(char::is_control)
+}
+
 /// A row of text, some of which may be links.
 #[derive(Debug, Clone, Default)]
 pub struct TextRow {
@@ -438,7 +444,7 @@ impl Layout<'_> {
     /// written the link.
     fn link_format(&self, url: &str) -> Format {
         let mut format = self.format();
-        if url.starts_with("https://") || url.starts_with("http://") {
+        if is_web_url(url) {
             format.style = format.style.fg(self.look.theme.palette.blue).underlined();
             format.link = Some(url.into());
         }

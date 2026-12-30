@@ -45,7 +45,7 @@ jobs:
           version: 0.17.1
       - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.1
 
       # Matches goreleaser's `.Version`, which strips the tag's `v`.
       - run: POORGIT_VERSION="${GITHUB_REF_NAME#v}" cargo zigbuild --release --bin=poorgit --target=${{ matrix.target }}
@@ -86,7 +86,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: latest
+          version: v2.20.7
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

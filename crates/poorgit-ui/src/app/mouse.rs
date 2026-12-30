@@ -279,7 +279,10 @@ impl App {
             .iter()
             .find_map(|scheme| link.strip_prefix(scheme))
         else {
-            return vec![Effect::OpenLink(link.to_owned())];
+            if crate::markdown::is_web_url(link) {
+                return vec![Effect::OpenLink(link.to_owned())];
+            }
+            return self.refuse(format!("Refusing to open non-web link: {link}"));
         };
         // A path, then an optional `:line`, as lazygit's `^lazygit-edit://(.+?)(?::(\d*))?$`.
         let (path, line) = match target.rsplit_once(':') {
@@ -402,6 +405,22 @@ mod tests {
             click_link(&mut app),
             [Effect::OpenLink("https://example.com".into())]
         );
+    }
+
+    #[test]
+    fn refuses_non_web_links_from_a_diff() {
+        for link in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "x-apple-systempreferences:com.apple.preference.security",
+            "-flag",
+            "https://example.com\nhttps://evil.com",
+        ] {
+            let (mut app, effects) = app_with(vec![file(b" M", "a")]);
+            rendered_with_link(&mut app, &render_request(&effects), link);
+            assert_eq!(click_link(&mut app), [], "{link}");
+            assert!(app.notice.is_some(), "{link}");
+        }
     }
 
     #[test]

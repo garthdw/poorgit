@@ -198,15 +198,17 @@ pub fn pull_request_header(
         });
     }
     let number = format!("#{}", pull_request.number).with(palette.cyan.into_crossterm());
-    parts.push(hyperlink(
-        &format!("{}  {number}", pull_request.title),
-        &pull_request.url,
-    ));
+    let title = pull_request.title.replace(char::is_control, "\u{fffd}");
+    parts.push(hyperlink(&format!("{title}  {number}"), &pull_request.url));
     parts.join("  ")
 }
 
 /// `text` as an OSC 8 link to `url`.
 fn hyperlink(text: &str, url: &str) -> String {
+    let url: String = url
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
 }
 
@@ -616,6 +618,25 @@ mod tests {
                 "\x1b]8;;https://github.com/owner/repo/pull/5871\x1b\\{badge}\x1b]8;;\x1b\\"
             )),
             "{header:?}"
+        );
+    }
+
+    #[test]
+    fn strips_escape_sequences_from_pull_request_title_and_url() {
+        let palette = Theme::new(&Default::default(), Background::Dark).palette;
+        let injected = PullRequest {
+            title: "Fix\x1b]8;;file:///etc/passwd\x1b\\link\x1b]8;;\x1b\\".into(),
+            url: "https://github.com/owner/repo/pull/5871\x1b\\injected".into(),
+            ..pull_request(State::Open, None)
+        };
+        let header = pull_request_header(&injected, &Forges::default(), &palette, None);
+        assert!(
+            !header.contains("file:///etc/passwd\x1b\\link"),
+            "title escaped OSC 8: {header:?}"
+        );
+        assert!(
+            !header.contains("\x1b]8;;https://github.com/owner/repo/pull/5871\x1b\\injected"),
+            "url escaped OSC 8: {header:?}"
         );
     }
 }
