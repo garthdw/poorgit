@@ -184,9 +184,10 @@ impl HostedRepo {
                 Err(error) => malformed.push(error.to_string()),
             }
         }
+        let host = remote_host(remote_url);
         let Some(&(_, provider, web_domain)) = domains
             .iter()
-            .find(|(git_domain, ..)| remote_url.contains(git_domain))
+            .find(|(git_domain, ..)| host.is_some_and(|host| host_matches(host, git_domain)))
         else {
             // A malformed service may be the one meant for this remote.
             bail!(
@@ -225,6 +226,38 @@ impl HostedRepo {
     pub fn commit_url(&self, hash: &str) -> String {
         format!("{}{}", self.url, self.provider.commit_path(hash))
     }
+}
+
+/// Whether `host` equals `domain` or is a subdomain of it, ignoring ASCII case.
+pub(crate) fn host_matches(host: &str, domain: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let domain = domain.to_ascii_lowercase();
+    host == domain
+        || host
+            .strip_suffix(&domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// The host (without userinfo or numeric port) named by a git remote URL.
+fn remote_host(remote_url: &str) -> Option<&str> {
+    let authority = if let Some((_, rest)) = remote_url.split_once("://") {
+        rest.split(['/', '?', '#']).next()?
+    } else {
+        let (before_colon, _) = remote_url.split_once(':')?;
+        if before_colon.contains('/') {
+            return None;
+        }
+        before_colon
+    };
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split_once(']').map_or(host_port, |(ipv6, _)| ipv6)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    (!host.is_empty()).then_some(host)
 }
 
 /// A `services` value, `provider:webDomain`, the web domain perhaps with a port.
@@ -713,5 +746,24 @@ mod tests {
     #[test]
     fn escapes_as_go_does() {
         assert_eq!(query_escape("a b/c~d*e"), "a+b%2Fc~d%2Ae");
+    }
+
+    #[test]
+    fn matches_only_the_remotes_host() {
+        for remote in [
+            "https://evil.com/github.com/owner/repo.git",
+            "https://evil-github.com/owner/repo.git",
+            "git@evil.com:github.com/owner/repo.git",
+            "https://github.com.evil.com/owner/repo.git",
+        ] {
+            assert!(
+                HostedRepo::of_remote(remote, &BTreeMap::new()).is_err(),
+                "{remote} must not match github.com"
+            );
+        }
+        assert!(
+            HostedRepo::of_remote("https://github.com:443/owner/repo.git", &BTreeMap::new())
+                .is_ok()
+        );
     }
 }

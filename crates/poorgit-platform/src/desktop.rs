@@ -1,23 +1,33 @@
 //! Opening files and links in their default programs, and the clipboard.
 
+use std::ffi::OsStr;
 use std::io::Write as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 
-/// Opens `{{filename}}` in its default program, as lazygit does.
-pub const OPEN_FILE: &str = if cfg!(target_os = "macos") {
-    "open -- {{filename}}"
-} else {
-    "xdg-open {{filename}} >/dev/null"
-};
+/// Opens `path` in its default program directly, without a shell.
+pub fn open_file(path: &Path) -> Command {
+    open(path.as_os_str())
+}
 
-/// Opens `{{link}}` in its default program, as lazygit does.
-pub const OPEN_LINK: &str = if cfg!(target_os = "macos") {
-    "open {{link}}"
-} else {
-    "xdg-open {{link}} >/dev/null"
-};
+/// Opens `link` in its default program directly, without a shell.
+pub fn open_link(link: &str) -> Command {
+    open(OsStr::new(link))
+}
+
+fn open(target: &OsStr) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut command = crate::command("open");
+        command.arg("--").arg(target);
+        command
+    } else {
+        let mut command = crate::command("xdg-open");
+        command.arg(target);
+        command
+    }
+}
 
 /// The commands that copy their stdin to the clipboard, and print what is on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

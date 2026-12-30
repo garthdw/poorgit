@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::process::Command;
 
 use poorgit_platform::desktop;
-use poorgit_platform::shell::{quote, shell_command};
+use poorgit_platform::shell::{quote, quote_for, shell_command};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -69,7 +70,7 @@ impl Os {
         let preset = preset(shell, &self.edit_preset, default_editor);
         let filenames: Vec<String> = paths
             .iter()
-            .map(|path| quote(&path.as_ref().to_string_lossy()))
+            .map(|path| quote_for(shell, &path.as_ref().to_string_lossy()))
             .collect();
         let filename = filenames.join(" ");
         let command = match line {
@@ -85,22 +86,23 @@ impl Os {
         }
     }
 
-    /// The command that opens the file or directory at `path` in its default program, as
-    /// lazygit's `OpenFile` builds it.
-    pub fn open(&self, path: &Path) -> String {
+    /// The command that opens the file or directory at `path` in its default program, running
+    /// the platform opener directly unless `os.open` is configured.
+    pub fn open_command(&self, path: &Path) -> Command {
+        if self.open.is_empty() {
+            return desktop::open_file(path);
+        }
         let filename = quote(&path.to_string_lossy());
-        resolve(
-            pick(&self.open, desktop::OPEN_FILE),
-            &[("filename", &filename)],
-        )
+        shell_command(&resolve(&self.open, &[("filename", &filename)]))
     }
 
-    /// The command that opens `link`, as lazygit's `OpenLink` builds it.
-    pub fn open_link(&self, link: &str) -> String {
-        resolve(
-            pick(&self.open_link, desktop::OPEN_LINK),
-            &[("link", &quote(link))],
-        )
+    /// The command that opens `link` in its default program, running the platform opener directly
+    /// unless `os.openLink` is configured.
+    pub fn open_link_command(&self, link: &str) -> Command {
+        if self.open_link.is_empty() {
+            return desktop::open_link(link);
+        }
+        shell_command(&resolve(&self.open_link, &[("link", &quote(link))]))
     }
 
     /// Copies `text` to the clipboard, as lazygit's `CopyToClipboard`.
@@ -379,9 +381,24 @@ mod tests {
             open: "xv {{filename}}".into(),
             ..Os::default()
         };
-        assert_eq!(os.open(Path::new("/a b/$c")), r#"xv "/a b/\$c""#);
+        let command = os.open_command(Path::new("/a b/$c"));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-c", r#"xv "/a b/\$c""#]);
+
+        let default = Os::default().open_command(Path::new("/a b/$c`d`"));
+        let default_args: Vec<_> = default
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         if cfg!(target_os = "macos") {
-            assert_eq!(Os::default().open(Path::new("/a")), r#"open -- "/a""#);
+            assert_eq!(default.get_program(), "open");
+            assert_eq!(default_args, ["--", "/a b/$c`d`"]);
+        } else {
+            assert_eq!(default.get_program(), "xdg-open");
+            assert_eq!(default_args, ["/a b/$c`d`"]);
         }
     }
 
@@ -391,10 +408,25 @@ mod tests {
             open_link: "firefox {{link}}".into(),
             ..Os::default()
         };
-        assert_eq!(
-            os.open_link("https://example.com/?a=$b"),
-            r#"firefox "https://example.com/?a=\$b""#
-        );
+        let command = os.open_link_command("https://example.com/?a=$b");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-c", r#"firefox "https://example.com/?a=\$b""#]);
+
+        let default = Os::default().open_link_command("https://example.com/?a=$b`c`");
+        let default_args: Vec<_> = default
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(default.get_program(), "open");
+            assert_eq!(default_args, ["--", "https://example.com/?a=$b`c`"]);
+        } else {
+            assert_eq!(default.get_program(), "xdg-open");
+            assert_eq!(default_args, ["https://example.com/?a=$b`c`"]);
+        }
     }
 
     #[test]

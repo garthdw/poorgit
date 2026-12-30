@@ -640,7 +640,11 @@ impl Runner {
             Ok(command) if command.suspend => {
                 send(&sender, Message::EditorFound(command.command));
             }
-            Ok(command) => run_in_background(&sender, command.command),
+            Ok(command) => run_in_background(
+                &sender,
+                shell::shell_command(&command.command),
+                command.command,
+            ),
             Err(error) => send(&sender, Message::Notice(error_text(error))),
         });
     }
@@ -700,7 +704,9 @@ impl Runner {
                 match paths_to_open(self.commands().workdir(), &[path], diff.as_ref()) {
                     Ok(paths) => {
                         for path in paths {
-                            run_in_background(&self.sender, self.os.open(&path));
+                            let command = self.os.open_command(&path);
+                            let description = format!("open {}", path.display());
+                            run_in_background(&self.sender, command, description);
                         }
                     }
                     Err(error) => send(&self.sender, Message::Notice(error_text(error))),
@@ -714,7 +720,11 @@ impl Runner {
                     send(&sender, Message::PictureFitted { fit, image });
                 });
             }
-            Effect::OpenLink(link) => run_in_background(&self.sender, self.os.open_link(&link)),
+            Effect::OpenLink(link) => {
+                let command = self.os.open_link_command(&link);
+                let description = format!("open {link}");
+                run_in_background(&self.sender, command, description);
+            }
             Effect::Copy { text, what } => self.copy(text, what),
             Effect::ReadClipboard => {
                 let os = self.os.clone();
@@ -804,8 +814,8 @@ fn spawn_detached(job: impl FnOnce() + Send + 'static) {
     std::thread::spawn(job);
 }
 
-/// Runs `command` in the user's shell while poorgit carries on, saying so if it fails.
-fn run_in_background(sender: &Sender, command: String) {
+/// Runs `command` while poorgit carries on, saying so if it fails.
+fn run_in_background(sender: &Sender, command: std::process::Command, description: String) {
     let sender = sender.clone();
     // The command may be an editor.
     spawn_detached(move || {
@@ -813,7 +823,7 @@ fn run_in_background(sender: &Sender, command: String) {
         // killed for writing to once poorgit quits.
         let result = tempfile::tempfile()
             .map_err(Into::into)
-            .and_then(|printed| shell::run(&command, Some(printed)));
+            .and_then(|printed| shell::run_command(command, &description, Some(printed)));
         if let Err(error) = result {
             send(&sender, Message::Notice(error_text(error)));
         }
@@ -1039,7 +1049,13 @@ mod tests {
     #[test]
     fn quits_while_an_editor_is_open() -> Result<()> {
         let (channel, _receiver) = mpsc::unbounded_channel();
-        assert_quits_during(|| run_in_background(&test_sender(channel), "sleep 3".into()))
+        assert_quits_during(|| {
+            run_in_background(
+                &test_sender(channel),
+                shell::shell_command("sleep 3"),
+                "sleep 3".into(),
+            )
+        })
     }
 
     #[test]
@@ -1113,7 +1129,11 @@ mod tests {
             ("exit 3", "exit 3 failed: exit status: 3"),
         ] {
             let (channel, mut receiver) = mpsc::unbounded_channel();
-            run_in_background(&test_sender(channel), command.into());
+            run_in_background(
+                &test_sender(channel),
+                shell::shell_command(command),
+                command.into(),
+            );
             let message = receiver.blocking_recv();
             assert!(
                 matches!(&message, Some((0, Message::Notice(text))) if text == notice),
