@@ -134,6 +134,8 @@ pub struct Reviews {
     tab_of: String,
     /// What `asked` was as the pull requests being loaded were asked for.
     loading: Option<u64>,
+    /// Whether they are being loaded only to bring the list up to date, which nobody asked for.
+    pub loading_for_list: bool,
     /// Whether there was no remote to list those of, which loading them again would only say, or
     /// ask about, again.
     pub lacks_remote: bool,
