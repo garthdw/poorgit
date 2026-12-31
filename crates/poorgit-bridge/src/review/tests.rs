@@ -1035,3 +1035,27 @@ fn keeps_several_pull_requests_and_diffs_apart() -> Result<(), String> {
     assert!(rows.iter().all(|rows| rows.rows.len() == 2));
     Ok(())
 }
+
+#[test]
+fn says_which_rows_each_heading_is_over() -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = poorgit_term::DiffTerminal::new(80, 24, false)?;
+    let entity = "\x1b]1717;1;s;;a.rs::f;a.rs\x07";
+    let heading = "\x1b]1717;1;b;a.rs::f;f;a.rs\x07";
+    terminal
+        .write(format!("a.rs\r\n{entity}{heading}f\r\n...\r\n{entity}body\r\n\r\n").as_bytes())?;
+    let (_, rows) = terminal.read(true)?;
+    let mut rendering = review_rendering();
+    rendering.diff.update(&Update {
+        from: 0,
+        rows,
+        images: Vec::new(),
+        done: true,
+    });
+    let expected = HeadedRows {
+        heading: 1,
+        first_row: 1,
+        last_row: 3,
+    };
+    assert_eq!(rendering.headed_rows(), [expected]);
+    Ok(())
+}

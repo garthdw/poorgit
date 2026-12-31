@@ -79,6 +79,8 @@ final class PoorgitModel {
     private(set) var renderer: Int?
     /// Where the pull request's threads are in the diff shown.
     private(set) var threadRows: [FfiThreadRows] = []
+    /// The rows under each heading of the diff shown, as its renderer has them.
+    private var headedRows: [FfiHeadedRows] = []
     /// A row to scroll to, once it is there.
     var scrollTarget: Int?
     /// Where to put a row at once, for a diff drawn again to stay on the lines being read.
@@ -156,6 +158,7 @@ final class PoorgitModel {
     /// Not observed, as scrolling draws nothing from it.
     @ObservationIgnored var isDiffAtTop = true
     @ObservationIgnored let rowFrames = RowFrames()
+    @ObservationIgnored let viewTop = ViewTop()
     /// Whether the rows last asked for are still to be shown.
     private(set) var isRendering = false
     /// Whether the files may have changed since the diff being drawn was asked for.
@@ -515,6 +518,7 @@ final class PoorgitModel {
         redrawnRows = nil
         diffSections = []
         threadRows = []
+        headedRows = []
         scrollTarget = nil
         threadWanted = nil
         if commentRows != nil, !commentText.isBlank {
@@ -553,6 +557,9 @@ final class PoorgitModel {
                 with: rows[unchanged...].map { DiffRow($0, isNative: isNativeDiff) }
             )
             diffSections = DiffSection.sections(of: styledRows, isNative: isNativeDiff)
+        }
+        if headedRows != update.headed {
+            headedRows = update.headed
         }
         if let wanted = rowsToComment {
             rowsToComment = nil
@@ -649,6 +656,15 @@ final class PoorgitModel {
         } else if !diffLoading {
             readMoreDiff()
         }
+    }
+
+    /// The row heading the entity that `row` is in, unless it is `row` itself.
+    func heading(above row: Int) -> DiffRow? {
+        let headed = headedRows.first { ($0.firstRow...$0.lastRow).contains(UInt32(row)) }
+        guard let heading = headed.map({ Int($0.heading) }), heading < row, heading < styledRows.count else {
+            return nil
+        }
+        return styledRows[heading]
     }
 
     // MARK: Comments

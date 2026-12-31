@@ -349,6 +349,16 @@ pub struct DiffUpdate {
     pub is_settled: bool,
     /// Where the threads of the pull request it is of are in all that was read so far.
     pub threads: Vec<ThreadRows>,
+    /// The rows under each heading that a renderer gives an entity, in all that was read so far.
+    pub headed: Vec<HeadedRows>,
+}
+
+/// The rows of an entity, from the first to the last, and the one that heads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadedRows {
+    pub heading: u32,
+    pub first_row: u32,
+    pub last_row: u32,
 }
 
 /// Where the threads of a pull request are in a diff of it.
@@ -2644,6 +2654,7 @@ fn convert_update(
         done,
         is_settled: rendering.diff.request.is_settled(),
         threads,
+        headed: rendering.headed_rows(),
     }
 }
 

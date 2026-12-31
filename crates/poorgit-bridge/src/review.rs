@@ -14,7 +14,7 @@ use poorgit_hosting::pull_request::{
     place_name,
 };
 
-use crate::ChangesOf;
+use crate::{ChangesOf, HeadedRows};
 
 #[derive(Debug, Clone)]
 pub struct PullRequestRow {
@@ -180,6 +180,18 @@ pub(crate) struct Rendering {
 }
 
 impl Rendering {
+    pub fn headed_rows(&self) -> Vec<HeadedRows> {
+        let records = self.diff.rows().iter().map(|row| row.records.as_slice());
+        poorgit_diff::headed_rows(records)
+            .into_iter()
+            .map(|headed| HeadedRows {
+                heading: headed.heading as u32,
+                first_row: headed.rows.start as u32,
+                last_row: headed.rows.end as u32 - 1,
+            })
+            .collect()
+    }
+
     pub fn place_at(&self, row: usize) -> Option<RowPlace> {
         let lines = self.diff.lines().get(row)?;
         let first = lines.first()?;

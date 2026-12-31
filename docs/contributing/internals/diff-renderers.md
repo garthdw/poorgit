@@ -30,7 +30,7 @@ While the view's first row is inside an entity whose heading has scrolled off, t
 - A click on the pinned heading goes to it, and dragging over it selects no further than the rows in view.
 - A pane of fewer than `PINNED_FROM` rows pins nothing, to leave room for the diff.
 
-The desktop app pins only the file's name.
+The desktop app lays the heading over the diff in the same way (`PinnedHeading`), from the headed rows that the bridge sends with each update. Git's own diff has no entities, and keeps the name of the file at the top there.
 
 ## Reading ahead
 
