@@ -2438,3 +2438,34 @@ fn shows_the_branchs_commits_once_the_pull_request_is_no_longer_open() {
     assert_eq!(app.view(Panel::Commits), View::Commits);
     assert_eq!(pending_request(&app).source, Source::Commit("own".into()));
 }
+
+#[test]
+fn lists_only_the_commits_after_the_one_whose_changes_since_are_shown() {
+    let mut app = app_offering_changes();
+    key(&mut app, "2");
+    assert_eq!(commits_listed(&app), ["head7", "second"]);
+    start_found(&mut app, "first", Err("needs git 2.40"));
+    assert_eq!(
+        commits_listed(&app),
+        ["head7", "second", "first"],
+        "all changes show again"
+    );
+    key(&mut app, "<esc>");
+    key(&mut app, "W");
+    key(&mut app, "1");
+    assert_eq!(commits_listed(&app), ["head7"]);
+    key(&mut app, "W");
+    key(&mut app, "a");
+    assert_eq!(commits_listed(&app), ["head7", "second", "first"]);
+}
+
+#[test]
+fn lists_every_commit_since_a_review_of_one_that_was_replaced() {
+    let mut app = app_with_review_files(&UNVIEWED);
+    let mut reviewed = reviewable(&app, 7);
+    reviewed.reviewed = Some("replaced".into());
+    reviews_loaded(&mut app, vec![reviewed]);
+    key(&mut app, "W");
+    key(&mut app, "r");
+    assert_eq!(commits_listed(&app), ["head7", "second", "first"]);
+}

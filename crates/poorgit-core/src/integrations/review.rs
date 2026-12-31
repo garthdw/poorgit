@@ -191,6 +191,17 @@ impl Review {
         }
     }
 
+    /// Those of the commits whose changes are shown: all of them if the one that the changes are
+    /// since is no longer among them, as after a rebase.
+    pub fn history_shown(&self) -> &[Commit] {
+        let history = self.history();
+        let since = self.since.as_ref();
+        since
+            .and_then(|since| history.iter().position(|it| it.hash == since.head))
+            .and_then(|end| history.get(..end))
+            .unwrap_or(history)
+    }
+
     /// Whether to fetch the commits, as where the diff starts isn't known, nor why it can't be.
     pub fn wants_commits(&self) -> bool {
         matches!(self.fetched, FetchedState::Pending)

@@ -718,7 +718,11 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
         (None, Panel::Commits) => vec![
             (
                 match app.view(Panel::Branches) {
-                    View::ReviewFiles => format!("Commits (#{})", review_number(app)),
+                    View::ReviewFiles => format!(
+                        "Commits (#{}{})",
+                        review_number(app),
+                        app.reviews.since_label()
+                    ),
                     _ => "Commits".into(),
                 },
                 app.commits_tab == CommitsTab::Commits,

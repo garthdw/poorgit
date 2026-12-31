@@ -403,15 +403,15 @@ impl Reviews {
         of_other
     }
 
-    /// Lists the commits of the pull request whose files are open, in a view `height` rows tall.
+    /// Lists the commits whose changes are shown of the pull request whose files are open, in a view `height` rows tall.
     /// The last ones stay while newer ones are fetched.
     pub fn list_commits(&mut self, height: usize) {
         let Some((files, review)) = self.files_in_review() else {
             return;
         };
-        let history = review.history();
+        let history = review.history_shown();
         let list = &mut files.commits;
-        if history.is_empty() || list.listed.items == history {
+        if review.history().is_empty() || list.listed.items == history {
             return;
         }
         let GraphedCommits { commits, graph, .. } = history.to_vec().into();

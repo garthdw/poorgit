@@ -44,13 +44,17 @@ impl App {
         self.commits_tab == CommitsTab::Commits && self.view(Panel::Branches) == View::ReviewFiles
     }
 
+    fn list_review_commits(&mut self) {
+        self.reviews.list_commits(self.panel_height(Panel::Commits));
+    }
+
     pub(super) fn review_commits_fetched(
         &mut self,
         commits: &reviews::Commits,
         fetched: &Result<FetchedCommits, String>,
     ) -> Vec<Effect> {
         self.reviews.fetched(commits, fetched);
-        self.reviews.list_commits(self.panel_height(Panel::Commits));
+        self.list_review_commits();
         if self.is_reviewing() {
             return self.show_selected_diff();
         }
@@ -189,6 +193,7 @@ impl App {
         if let Some(review) = self.reviews.review_mut(id) {
             review.show_since(since);
         }
+        self.list_review_commits();
         self.show_selected_diff()
     }
 
@@ -203,6 +208,7 @@ impl App {
         let found = review.map(|review| review.start_found(commits, since, start));
         if let Some(Err(error)) = found {
             self.alert(error);
+            self.list_review_commits();
         }
         if self.is_reviewing() {
             self.show_selected_diff()
@@ -1027,7 +1033,7 @@ impl App {
 
     pub(super) fn open_review_files(&mut self) -> Vec<Effect> {
         self.reviews.open_files(self.commit_tree_options());
-        self.reviews.list_commits(self.panel_height(Panel::Commits));
+        self.list_review_commits();
         self.show_in_order(View::ReviewFiles)
     }
 

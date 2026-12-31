@@ -90,6 +90,7 @@ While a pull request's files show in the branches panel, the commits tab is `Vie
 - **A commit's files** belong to the list that they were opened from (`CommitFiles::of_review`), so they close with the pull request.
 - **Going to the branch's commits**, as filtering the log or a bisect does (`App::focus_commits`), closes the pull request.
 - **The log's filter** doesn't apply to them.
+- **[Changes since](#changes-since)** a commit leave out that one and those before it (`Review::history_shown`). They are all listed if it isn't among them, as after a rebase.
 
 ### Changes since
 

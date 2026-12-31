@@ -129,7 +129,7 @@ When new commits arrive after you have reviewed a pull request, press `W` to cho
 | `r` | Those since your last review, if there are commits after it. |
 | `1` to `9` | Those of the last commits, such as `2` for the last two. Select a menu item for more. |
 
-The files list then holds only the files with such changes, and the titles say which changes they are, such as `#7 since 1945cf7e`. Changes that a rebase or a merge of the base branch brought or took away are left out, which needs git 2.40 or later. A file where they conflict with the pull request's may still show some.
+The files list then holds only the files with such changes, and the commits panel only the commits after the earlier one. If a rebase replaced that one, the panel lists them all. The titles say which changes they are, such as `#7 since 1945cf7e`. Changes that a rebase or a merge of the base branch brought or took away are left out, which needs git 2.40 or later. A file where they conflict with the pull request's may still show some.
 
 To comment on a deleted line, show all changes first.
 
