@@ -73,14 +73,15 @@ pub struct SidePanels {
 
 impl SidePanels {
     fn opened_in(&self, panel: Panel) -> bool {
-        (self.fitted.as_ref()).is_some_and(|fitted| fitted.opened == panel)
+        (self.fitted.as_ref()).is_some_and(|fitted| fitted.opened.get(panel.index()) == Some(&true))
     }
 }
 
-/// How the side panels make room for what was opened in one of them.
+/// How the side panels make room for what was opened in some of them.
 pub struct Fitted {
-    /// The panel it was opened in, which takes the rows left over if none has a use for them.
-    pub opened: Panel,
+    /// Those it was opened in, by `Panel::index`, the first of which takes the rows left over if
+    /// none has a use for them.
+    pub opened: [bool; 5],
     /// The most rows each has a use for, by `Panel::index`, where that limits it.
     pub needed: [Option<u16>; 5],
 }
@@ -199,7 +200,8 @@ fn fit(mut sizes: [Size; 5], fitted: &Fitted, side: Rect) -> [Size; 5] {
         }
     }
     let is_filled = sizes.iter().any(|size| matches!(size, Size::Weight(_)));
-    if !is_filled && let Some(size) = sizes.get_mut(fitted.opened.index()) {
+    let first_opened = (sizes.iter_mut().zip(fitted.opened)).find(|(_, is_opened)| *is_opened);
+    if !is_filled && let Some((size, _)) = first_opened {
         *size = Size::Weight(1);
     }
     sizes

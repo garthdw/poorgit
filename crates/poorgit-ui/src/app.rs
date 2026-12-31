@@ -2466,12 +2466,10 @@ impl App {
     /// The side panels, each limited to its rows while one shows what was opened in it, such as a
     /// pull request's files, which has a better use for the room.
     fn side_panels(&self) -> SidePanels {
-        let opened = Panel::ALL
-            .into_iter()
-            .find(|&panel| self.view(panel).is_subview());
+        let opened = Panel::ALL.map(|panel| self.view(panel).is_subview());
         SidePanels {
             focused: self.focused,
-            fitted: opened.map(|opened| Fitted {
+            fitted: opened.contains(&true).then(|| Fitted {
                 opened,
                 needed: Panel::ALL.map(|panel| self.needed_height(panel)),
             }),

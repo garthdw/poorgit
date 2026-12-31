@@ -2398,9 +2398,13 @@ fn keeps_each_panels_selection_in_view_as_the_screen_shrinks() {
         width: 120,
         height: 30,
     });
-    let list = app.list(Panel::Commits).expect("the commits");
-    let height = app.panel_height(Panel::Commits);
-    assert!((list.offset..list.offset + height).contains(&list.selected));
+    assert!(shows_selection(&app, Panel::Commits));
+}
+
+fn shows_selection(app: &App, panel: Panel) -> bool {
+    app.list(panel).is_some_and(|list| {
+        (list.offset..list.offset + app.panel_height(panel)).contains(&list.selected)
+    })
 }
 
 fn side_heights(app: &App) -> [u16; 5] {
@@ -2434,9 +2438,7 @@ fn collapses_empty_panels_while_a_panel_shows_what_was_opened_in_it() {
 #[test]
 fn keeps_panels_with_something_to_show_open_beside_what_was_opened() {
     let mut app = app_with_review_files(&[]);
-    app.update(Message::Core(Event::Refreshed(Ok(Box::new(
-        empty_snapshot(vec![file(b" M", "a")]),
-    )))));
+    snapshot(&mut app, vec![file(b" M", "a")]);
     let [_, files, _, _, stash] = side_heights(&app);
     assert_eq!((files, stash), (3, 1));
 }
@@ -2444,21 +2446,11 @@ fn keeps_panels_with_something_to_show_open_beside_what_was_opened() {
 #[test]
 fn fits_panels_to_their_rows_while_a_panel_shows_what_was_opened_in_it() {
     let mut app = commits_panel(40);
-    app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-        branches: vec![branch("main", true), branch("lower", false)],
-        commits: (0..40)
-            .map(|index| git_commit(&format!("c{index}"), &[]))
-            .collect::<Vec<_>>()
-            .into(),
-        ..empty_snapshot(vec![file(b" M", "a")])
-    })))));
+    app.branches.items = vec![branch("main", true), branch("lower", false)];
     assert_eq!(side_heights(&app), [3, 11, 11, 11, 3]);
     key(&mut app, "<enter>");
-    let open = |app: &mut App, count| {
-        let files = (0..count).map(|index| file(b"M ", &format!("f{index:02}")));
-        files_read(app, "c0", Ok(changes("c1", files.collect())));
-    };
-    open(&mut app, 40);
+    let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
+    files_read(&mut app, "c0", Ok(changes("c1", files.collect())));
     let fitted = side_heights(&app);
     assert_eq!(fitted, [3, 3, 4, 28, 1]);
     for panel in ["2", "3", "1"] {
@@ -2498,51 +2490,29 @@ fn keeps_the_selection_in_view_as_an_empty_panel_opens() {
     for _ in 0..12 {
         key(&mut app, "j");
     }
-    let in_view = |app: &App| {
-        app.list(Panel::Branches).is_some_and(|list| {
-            let height = app.panel_height(Panel::Branches);
-            (list.offset..list.offset + height).contains(&list.selected)
-        })
-    };
-    let refresh = |app: &mut App, files| {
-        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
-            empty_snapshot(files),
-        )))));
-    };
+    let in_view = |app: &App| shows_selection(app, Panel::Branches);
     let changed: Vec<File> = (0..40)
         .map(|index| file(b" M", &format!("c{index:02}")))
         .collect();
     assert!(in_view(&app));
-    refresh(&mut app, changed.clone());
+    snapshot(&mut app, changed.clone());
     assert_eq!(side_heights(&app), [3, 15, 15, 5, 1]);
     assert!(in_view(&app));
 
-    refresh(&mut app, vec![]);
+    snapshot(&mut app, vec![]);
     let inner = layout::inner(app.areas().panel(Panel::Branches));
     for _ in 0..10 {
         mouse(&mut app, Mouse::ScrollDown, inner.x, inner.y);
     }
     assert!(!in_view(&app));
-    refresh(&mut app, changed.clone());
+    snapshot(&mut app, changed);
     assert!(!in_view(&app), "the wheel took it out of view");
 }
 
 #[test]
 fn shows_a_stash_entrys_files_as_focus_leaves_them() {
-    let mut app = app_with_stash();
-    app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-        commits: (0..40)
-            .map(|index| git_commit(&format!("c{index}"), &[]))
-            .collect::<Vec<_>>()
-            .into(),
-        stash: app
-            .stash
-            .items
-            .iter()
-            .map(|entry| entry.0.clone())
-            .collect(),
-        ..empty_snapshot(Vec::new())
-    })))));
+    let mut app = commits_panel(40);
+    app.stash = app_with_stash().stash;
     key(&mut app, "5");
     key(&mut app, "<enter>");
     let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
@@ -2552,16 +2522,16 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
     assert!(fitted[4] > 10, "{fitted:?}");
     key(&mut app, "4");
     assert_eq!(side_heights(&app), fitted);
+
+    open_remote(&mut app);
+    let beside_a_remote = side_heights(&app);
+    assert!(beside_a_remote[4] > 10, "{beside_a_remote:?}");
+    key(&mut app, "5");
+    assert_eq!(side_heights(&app), beside_a_remote);
 }
 
-#[test]
-fn has_room_for_where_dragged_commits_go() {
-    let mut app = commits_panel(5);
-    app.updates_refs = true;
-    app.branches.items.push(Branch {
-        hash: "c2".into(),
-        ..branch("lower", false)
-    });
+/// Shows 40 branches of a remote in the branches panel.
+fn open_remote(app: &mut App) {
     app.branches_tab = BranchesTab::Remotes;
     app.remote_branches = Some(super::RemoteBranches {
         remote: "origin".into(),
@@ -2575,6 +2545,17 @@ fn has_room_for_where_dragged_commits_go() {
             .into(),
     });
     assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
+}
+
+#[test]
+fn has_room_for_where_dragged_commits_go() {
+    let mut app = commits_panel(5);
+    app.updates_refs = true;
+    app.branches.items.push(Branch {
+        hash: "c2".into(),
+        ..branch("lower", false)
+    });
+    open_remote(&mut app);
     let before = side_heights(&app);
     let inner = layout::inner(app.areas().panel(Panel::Commits));
     mouse(&mut app, Mouse::Click, inner.x, inner.y);
