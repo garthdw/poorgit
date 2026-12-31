@@ -71,6 +71,12 @@ pub struct SidePanels {
     pub fitted: Option<Fitted>,
 }
 
+impl SidePanels {
+    fn opened_in(&self, panel: Panel) -> bool {
+        (self.fitted.as_ref()).is_some_and(|fitted| fitted.opened == panel)
+    }
+}
+
 /// How the side panels make room for what was opened in one of them.
 pub struct Fitted {
     /// The panel it was opened in, which takes the rows left over if none has a use for them.
@@ -127,7 +133,8 @@ pub fn areas(
     let focused = side_panels.focused;
     let sizes = match screen_mode {
         ScreenMode::Normal => {
-            let sizes = Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height));
+            let sizes =
+                Panel::ALL.map(|panel| side_size(panel, side_panels, expanded, side.height));
             match &side_panels.fitted {
                 Some(fitted) => fit(sizes, fitted, side),
                 None => sizes,
@@ -154,13 +161,15 @@ pub fn areas(
     }
 }
 
-/// `panel`'s height in lazygit's side panel arrangement, the `focused` one weighing `expanded`
-/// where it is set, as `gui.expandFocusedSidePanel` has it.
-fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -> Size {
+/// `panel`'s height in lazygit's side panel arrangement, the focused one weighing `expanded`
+/// where it is set, as `gui.expandFocusedSidePanel` has it. The files of a stash entry have a share
+/// of the room without focus too.
+fn side_size(panel: Panel, side_panels: &SidePanels, expanded: Option<u16>, height: u16) -> Size {
+    let focused = side_panels.focused;
     if height >= MIN_HEIGHT_FOR_NORMAL_LAYOUT {
         return match panel {
             Panel::Status => Size::Fixed(3),
-            Panel::Stash if panel != focused => Size::Fixed(3),
+            Panel::Stash if panel != focused && !side_panels.opened_in(panel) => Size::Fixed(3),
             _ if panel == focused => Size::Weight(expanded.unwrap_or(1)),
             _ => Size::Weight(1),
         };

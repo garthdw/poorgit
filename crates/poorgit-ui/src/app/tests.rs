@@ -2526,3 +2526,30 @@ fn keeps_the_selection_in_view_as_an_empty_panel_opens() {
     refresh(&mut app, changed.clone());
     assert!(!in_view(&app), "the wheel took it out of view");
 }
+
+#[test]
+fn shows_a_stash_entrys_files_as_focus_leaves_them() {
+    let mut app = app_with_stash();
+    app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
+        commits: (0..40)
+            .map(|index| git_commit(&format!("c{index}"), &[]))
+            .collect::<Vec<_>>()
+            .into(),
+        stash: app
+            .stash
+            .items
+            .iter()
+            .map(|entry| entry.0.clone())
+            .collect(),
+        ..empty_snapshot(Vec::new())
+    })))));
+    key(&mut app, "5");
+    key(&mut app, "<enter>");
+    let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
+    files_read(&mut app, NEWEST_STASH, Ok(changes("c0", files.collect())));
+    assert_eq!(app.view(Panel::Stash), View::CommitFiles);
+    let fitted = side_heights(&app);
+    assert!(fitted[4] > 10, "{fitted:?}");
+    key(&mut app, "4");
+    assert_eq!(side_heights(&app), fitted);
+}
