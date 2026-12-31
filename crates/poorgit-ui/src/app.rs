@@ -1780,7 +1780,7 @@ impl App {
         effects.extend(self.carry_on_after_staging(self.focused_pane));
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
-        self.files_list.clamp(self.files.tree.rows().len(), height);
+        self.files_list.clamp(self.files.tree.row_count(), height);
         let compared = self.comparison.as_ref().filter(|it| it.can_move());
         effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());

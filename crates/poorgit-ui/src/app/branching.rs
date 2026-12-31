@@ -1155,8 +1155,7 @@ impl App {
 
     /// How many headings `view` has among its rows.
     pub(super) fn headings_in(&self, view: View) -> usize {
-        let shown = (self.branch_commits.as_ref()).filter(|_| view == View::BranchCommits);
-        divergence_headings(shown.is_some_and(|shown| shown.local_from.is_some()))
+        divergence_headings(self.local_from(view).is_some())
     }
 
     pub fn branch_look(&self) -> BranchLook<'_> {
