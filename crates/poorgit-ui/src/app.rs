@@ -1301,7 +1301,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.main_focused.then_some(self.focused_pane);
         let side_view = (self.focused, self.view(self.focused));
-        let panel_heights = Panel::ALL.map(|panel| self.panel_height(panel));
+        let panel_heights = self.panel_heights();
         let typed = matches!(
             message,
             Message::Key(_) | Message::KeyRepeat(_) | Message::Mouse { .. }
@@ -1384,11 +1384,12 @@ impl App {
     /// Keeps the selection of each panel whose height was another of `heights` in view, unless
     /// the wheel had taken it away.
     fn keep_selections_in_view(&mut self, heights: [usize; 5]) {
-        for (panel, before) in Panel::ALL.into_iter().zip(heights) {
-            let (len, height) = (self.list_len(panel), self.panel_height(panel));
+        let changed = (Panel::ALL.into_iter().zip(heights)).zip(self.panel_heights());
+        for ((panel, before), height) in changed {
             if height == before || height == 0 {
                 continue;
             }
+            let len = self.list_len(panel);
             if let Some(list) = self.list_mut(panel) {
                 let shown = list.offset..list.offset + before;
                 if before == 0 || shown.contains(&list.selected) {
@@ -2361,7 +2362,7 @@ impl App {
     pub fn list_len(&self, panel: Panel) -> usize {
         let view = self.view(panel);
         match self.tree(view) {
-            Some((tree, _)) => tree.rows().len(),
+            Some((tree, _)) => tree.row_count(),
             None => self.listed(view).map_or(0, List::len),
         }
     }
@@ -2402,7 +2403,16 @@ impl App {
 
     /// How many rows of its list `panel` shows.
     fn panel_height(&self, panel: Panel) -> usize {
-        let rows = usize::from(layout::inner(self.areas().panel(panel)).height);
+        self.panel_height_in(&self.areas(), panel)
+    }
+
+    fn panel_heights(&self) -> [usize; 5] {
+        let areas = self.areas();
+        Panel::ALL.map(|panel| self.panel_height_in(&areas, panel))
+    }
+
+    fn panel_height_in(&self, areas: &layout::Areas, panel: Panel) -> usize {
+        let rows = usize::from(layout::inner(areas.panel(panel)).height);
         rows.saturating_sub(self.headings_in(self.view(panel)))
     }
 
