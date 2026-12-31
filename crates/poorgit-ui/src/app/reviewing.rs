@@ -111,15 +111,22 @@ impl App {
         }
     }
 
-    /// Loads the open pull requests again if their list is shown. Not while one is being read, as
-    /// it would go from the screen if it has been merged or closed since.
+    /// Loads the open pull requests again if their list is shown, for the list alone: what is
+    /// loaded is dropped if one is being read by then.
     pub(super) fn recheck_reviews_listed(&mut self) -> Vec<Effect> {
         let is_listed = self.view(Panel::Branches) == View::PullRequests;
-        let is_reading = self.main_focused && self.is_reviewing();
-        if !is_listed || is_reading || self.reviews.lacks_remote {
+        if !is_listed || self.is_reading_review() || self.reviews.lacks_remote {
             return vec![];
         }
-        self.recheck_reviews()
+        let effects = self.recheck_reviews();
+        self.reviews.loading_for_list |= !effects.is_empty();
+        effects
+    }
+
+    /// Whether a pull request is being read, which would go from the screen if a list loaded
+    /// meanwhile no longer had it.
+    fn is_reading_review(&self) -> bool {
+        self.reviews.files().is_some() || (self.main_focused && self.is_reviewing())
     }
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.
@@ -327,8 +334,10 @@ impl App {
         result: Result<Fetched<reviews::Loaded>, String>,
     ) -> Vec<Effect> {
         self.statuses.stop(LOADING_REVIEWS);
+        let for_list = std::mem::take(&mut self.reviews.loading_for_list);
         self.reviews.lacks_remote = matches!(result, Ok(Fetched::NoRemotes | Fetched::AskBase(_)));
         let loaded = match result {
+            Ok(Fetched::Found(_)) if for_list && self.is_reading_review() => None,
             Ok(Fetched::Found(loaded)) => Some(loaded),
             Ok(Fetched::NoRemotes) => {
                 self.notice = Some(self.forges.no_remotes());

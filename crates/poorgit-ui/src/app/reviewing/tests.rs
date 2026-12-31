@@ -193,6 +193,63 @@ fn lists_new_pull_requests_after_a_background_fetch() {
 }
 
 #[test]
+fn lists_new_pull_requests_on_going_back_to_the_list() {
+    let reload = Effect::Core(Command::Review(ReviewCommand::LoadReviews));
+    for panel in ["3", "4"] {
+        let mut app = app_with_review_files(&[]);
+        key(&mut app, panel);
+        let effects = key(&mut app, "<esc>");
+        assert_eq!(app.view(Panel::Branches), View::PullRequests);
+        assert!(effects.contains(&reload), "{effects:?}");
+        assert_eq!(shown_status(&app), None, "nobody asked for it");
+
+        key(&mut app, "3");
+        key(&mut app, "<enter>");
+        let effects = key(&mut app, "<esc>");
+        assert!(!effects.contains(&reload), "it is still being loaded");
+        load_reviews(&mut app, &[8, 7, 6]);
+        let selected = app.reviews.list.selected();
+        assert_eq!(selected.map(|it| it.summary.number), Some(7));
+    }
+}
+
+#[test]
+fn leaves_a_pull_request_being_read_alone_unless_asked_to_load() {
+    let fetched = || Message::Core(Event::FetchedInBackground);
+    let reload = Effect::Core(Command::Review(ReviewCommand::LoadReviews));
+    let numbers = |app: &App| -> Vec<u64> {
+        let listed = app.reviews.list.items.iter();
+        listed.map(|it| it.summary.number).collect()
+    };
+    let mut app = app_with_review_files(&[]);
+    key(&mut app, "<esc>");
+    key(&mut app, "<enter>");
+    load_reviews(&mut app, &[8, 6]);
+    assert_eq!(app.view(Panel::Branches), View::ReviewFiles);
+    assert_eq!((app.notice.as_deref(), numbers(&app)), (None, vec![7, 6]));
+    let effects = key(&mut app, "<esc>");
+    assert!(effects.contains(&reload), "again, as the last was dropped");
+    load_reviews(&mut app, &[8, 6]);
+    assert_eq!(numbers(&app), [8, 6]);
+
+    let mut app = app_reviewing(&[7, 6]);
+    app.update(fetched());
+    app.main_focused = true;
+    load_reviews(&mut app, &[8, 6]);
+    assert_eq!(numbers(&app), [7, 6], "its diff is being read");
+
+    let mut app = app_with_review_files(&[]);
+    key(&mut app, "<esc>");
+    key(&mut app, "<enter>");
+    key(&mut app, "R");
+    let effects = load_reviews(&mut app, &[8, 6]);
+    assert!(effects.contains(&reload), "as asked for meanwhile");
+    load_reviews(&mut app, &[8, 6]);
+    assert_eq!(app.view(Panel::Branches), View::PullRequests);
+    assert_eq!(numbers(&app), [8, 6]);
+}
+
+#[test]
 fn leaves_the_pull_requests_alone_after_a_background_fetch_unless_their_list_is_in_use() {
     let fetched = || Message::Core(Event::FetchedInBackground);
     let mut app = app_with_pull_requests();

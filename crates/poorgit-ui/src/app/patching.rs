@@ -583,9 +583,11 @@ impl App {
             View::ReviewFiles | View::ReviewCommits
         ) {
             self.reviews.close_files();
-        } else {
-            self.commit_files = None;
+            let mut effects = self.show_selected_diff();
+            effects.extend(self.recheck_reviews_listed());
+            return effects;
         }
+        self.commit_files = None;
         self.show_selected_diff()
     }
 

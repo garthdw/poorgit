@@ -71,7 +71,7 @@ The list groups pull requests that build on each other:
 
 Review either from its first row down. The list shows neither mark while you filter it.
 
-When you start poorgit again, the tab shows the list as you last saw it until GitHub answers. While you are in the list, it loads again after each [background fetch](../configuration.md#refreshing-and-fetching), once a minute by default. Press `R` to load it at once, or `/` to filter it by title, author or number.
+When you start poorgit again, the tab shows the list as you last saw it until GitHub answers. While you are in the list, it loads again after each [background fetch](../configuration.md#refreshing-and-fetching), once a minute by default. It also does when you go back to it from a pull request. Press `R` to load it at once, or `/` to filter it by title, author or number.
 
 ### Choose the repository
 
