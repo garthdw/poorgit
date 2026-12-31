@@ -300,7 +300,10 @@ pub struct FileTree {
     /// The place of each file in `Layout::Ordered`.
     ranks: HashMap<BString, usize>,
     root: Node,
+    /// Changed through `change_collapsed`, which keeps `row_count` up to date.
     collapsed: HashSet<BString>,
+    /// How many `rows` there are, which laying out the panels asks for several times a frame.
+    row_count: usize,
 }
 
 impl AsRef<FileTree> for FileTree {
@@ -326,6 +329,7 @@ impl FileTree {
             ranks: HashMap::new(),
             root: Node::directory(BString::default()),
             collapsed: HashSet::new(),
+            row_count: 0,
         }
     }
 
@@ -457,6 +461,17 @@ impl FileTree {
             let rank = |file: &Node| self.ranks.get(file.path()).copied().unwrap_or(usize::MAX);
             self.root.children.sort_by_key(rank);
         }
+        self.count_rows();
+    }
+
+    fn count_rows(&mut self) {
+        let children = self.root.children.iter();
+        self.row_count = children.map(|child| child.row_count(&self.collapsed)).sum();
+    }
+
+    fn change_collapsed(&mut self, change: impl FnOnce(&mut HashSet<BString>)) {
+        change(&mut self.collapsed);
+        self.count_rows();
     }
 
     /// The directory every file shown is in, whether or not it has a row.
@@ -480,8 +495,7 @@ impl FileTree {
 
     /// How many `rows` there are, without listing them.
     pub fn row_count(&self) -> usize {
-        let children = self.root.children.iter();
-        children.map(|child| child.row_count(&self.collapsed)).sum()
+        self.row_count
     }
 
     /// The nodes of `rows`, less those inside a directory among them, as lazygit's
@@ -578,9 +592,11 @@ impl FileTree {
             return;
         }
         let path = node.internal_path.clone();
-        if !self.collapsed.remove(&path) {
-            self.collapsed.insert(path);
-        }
+        self.change_collapsed(|collapsed| {
+            if !collapsed.remove(&path) {
+                collapsed.insert(path);
+            }
+        });
     }
 
     /// Collapses the directory shown at `path`, or expands it.
@@ -602,9 +618,11 @@ impl FileTree {
     }
 
     fn expand_parents(&mut self, internal_path: &BStr) {
-        for directory in parents(internal_path) {
-            self.collapsed.remove(directory);
-        }
+        self.change_collapsed(|collapsed| {
+            for directory in parents(internal_path) {
+                collapsed.remove(directory);
+            }
+        });
     }
 
     /// Expands the directories that the file at `path` is in, and gives its row, if it is shown.
@@ -623,11 +641,11 @@ impl FileTree {
             .filter(|row| !row.node.is_file())
             .map(|row| row.node.internal_path.clone())
             .collect();
-        self.collapsed.extend(directories);
+        self.change_collapsed(|collapsed| collapsed.extend(directories));
     }
 
     pub fn expand_all(&mut self) {
-        self.collapsed.clear();
+        self.change_collapsed(HashSet::clear);
     }
 }
 
