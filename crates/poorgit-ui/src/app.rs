@@ -2476,6 +2476,7 @@ impl App {
             // An empty subview may still be loading.
             0 if view.is_subview() || panel == self.focused => return None,
             0 => return Some(1),
+            len if view == View::Commits => len + self.rows_to_drag_among(),
             len => len + self.headings_in(view),
         };
         Some(u16::try_from(rows + 2).unwrap_or(u16::MAX))

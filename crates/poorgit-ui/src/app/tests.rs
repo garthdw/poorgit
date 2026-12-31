@@ -2553,3 +2553,38 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
     key(&mut app, "4");
     assert_eq!(side_heights(&app), fitted);
 }
+
+#[test]
+fn has_room_for_where_dragged_commits_go() {
+    let mut app = commits_panel(5);
+    app.updates_refs = true;
+    app.branches.items.push(Branch {
+        hash: "c2".into(),
+        ..branch("lower", false)
+    });
+    app.branches_tab = BranchesTab::Remotes;
+    app.remote_branches = Some(super::RemoteBranches {
+        remote: "origin".into(),
+        branches: (0..40)
+            .map(|index| poorgit_git::RemoteBranch {
+                name: format!("b{index}"),
+                hash: "c0".into(),
+                timestamp: 0,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    });
+    assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
+    let before = side_heights(&app);
+    let inner = layout::inner(app.areas().panel(Panel::Commits));
+    mouse(&mut app, Mouse::Click, inner.x, inner.y);
+    mouse(&mut app, Mouse::Drag, inner.x, inner.bottom() - 1);
+    let rows = app.commit_rows(Panel::Commits).map_or(0, |rows| rows.len());
+    assert_eq!(rows, 7, "a branch, and where they go");
+    assert!(rows <= app.panel_height(Panel::Commits));
+    assert_eq!(
+        side_heights(&app),
+        before,
+        "nothing moves under the pointer"
+    );
+}
