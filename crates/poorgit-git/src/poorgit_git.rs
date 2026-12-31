@@ -79,7 +79,6 @@ pub use remotes::{Remote, RemoteBranch, RepoRemotes};
 pub use repo::{Head, Repo, short_hash};
 pub use reset::{RepoReset, Reset, ResetMode, ResetPlan};
 pub use sequencer::RepeatedTodo;
-pub use since::CommitSubject;
 pub use staging::{IgnoreIn, ignore_refusal};
 pub use stash::{RepoStash, StashKind};
 pub use status::{File, RepoWorkingTree};

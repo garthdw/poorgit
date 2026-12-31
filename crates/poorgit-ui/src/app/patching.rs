@@ -73,6 +73,7 @@ impl App {
                     .unwrap_or_default();
                 self.commit_files = Some(CommitFiles {
                     panel,
+                    of_review: view == View::ReviewCommits,
                     parent,
                     hash,
                     can_rebase: view == View::Commits && compared.is_none(),
@@ -279,7 +280,7 @@ impl App {
                 .commit_files
                 .as_ref()
                 .is_some_and(|commit_files| commit_files.can_rebase),
-            View::BranchCommits | View::Reflog | View::Stash => false,
+            View::BranchCommits | View::ReviewCommits | View::Reflog | View::Stash => false,
             _ => return None,
         };
         if pane != PaneId::Main {
@@ -543,9 +544,11 @@ impl App {
 
     /// Whether `panel` shows a commit's files, opened from its commits.
     pub(super) fn commit_files_in(&self, panel: Panel) -> bool {
-        self.commit_files
-            .as_ref()
-            .is_some_and(|commit_files| commit_files.panel == panel)
+        self.commit_files.as_ref().is_some_and(|commit_files| {
+            commit_files.panel == panel
+                && (panel != Panel::Commits
+                    || commit_files.of_review == self.lists_review_commits())
+        })
     }
 
     pub(super) fn checkout_commit_file(&mut self) -> Vec<Effect> {
@@ -575,7 +578,10 @@ impl App {
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
-        if self.view(self.focused) == View::ReviewFiles {
+        if matches!(
+            self.view(self.focused),
+            View::ReviewFiles | View::ReviewCommits
+        ) {
             self.reviews.close_files();
         } else {
             self.commit_files = None;

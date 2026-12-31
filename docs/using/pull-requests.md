@@ -111,6 +111,14 @@ Press `R` to load the marks and any new commits. poorgit doesn't mark files whil
 
 With [semdiff](../semdiff.md) and its `fileOrderCommand`, the files open in dependency order: the code that the rest of the pull request builds on comes first, then what uses it, then the tests. They are in path order until semdiff has read the code. Press `` ` `` for the tree, and twice for a flat list in path order. poorgit opens the next pull request or commit in the view you chose last. The diff of the whole pull request is in dependency order too, unless you chose another view. The diff of a directory is always in path order.
 
+### Go through its commits
+
+While the files are open, the commits panel lists the pull request's commits instead of your branch's, and its title gives the number, such as `Commits (#7)`. Press `4` to focus it. Select a commit for its diff, or press `<enter>` for its files.
+
+You can copy, check out or branch from these commits, but not reword, squash or move them. Comments and viewed marks are only for the diff of the pull request, so press `3` to go back to its files.
+
+To see your branch's commits again, press `<esc>` in either panel, which closes the pull request.
+
 ### See only what changed since
 
 When new commits arrive after you have reviewed a pull request, press `W` to choose which changes to show:
@@ -121,7 +129,7 @@ When new commits arrive after you have reviewed a pull request, press `W` to cho
 | `r` | Those since your last review, if there are commits after it. |
 | `1` to `9` | Those of the last commits, such as `2` for the last two. Select a menu item for more. |
 
-The files list then holds only the files with such changes, and the titles say which changes they are, such as `#7 since 1945cf7e`. Changes that a rebase or a merge of the base branch brought or took away are left out, which needs git 2.40 or later. A file where they conflict with the pull request's may still show some.
+The files list then holds only the files with such changes, and the commits panel only the commits after the earlier one. If a rebase replaced that one, the panel lists them all. The titles say which changes they are, such as `#7 since 1945cf7e`. Changes that a rebase or a merge of the base branch brought or took away are left out, which needs git 2.40 or later. A file where they conflict with the pull request's may still show some.
 
 To comment on a deleted line, show all changes first.
 

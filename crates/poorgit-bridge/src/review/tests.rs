@@ -19,7 +19,8 @@ use crate::{
     Answer, BridgeEvent, BridgeState, FailureOf, OpenChanges, Question, answer_event, lock,
 };
 use poorgit_core::{BranchComparison, CountedDiff};
-use poorgit_git::{CommitChanges, CommitSubject, LineCounts, MainComparison};
+use poorgit_git::test_support::blank_commit;
+use poorgit_git::{Commit, CommitChanges, LineCounts, MainComparison};
 
 const DIFF: [&str; 9] = [
     "diff --git a/a.rs b/a.rs",
@@ -442,9 +443,9 @@ fn counts_a_pull_requests_lines_only_once_asked_to() -> Result<(), String> {
 #[test]
 fn shows_only_the_changes_since_a_commit() -> Result<(), String> {
     let state = state_reviewing();
-    let commit = |hash: &str| CommitSubject {
-        hash: hash.into(),
+    let commit = |hash: &str| Commit {
         subject: format!("Commit {hash}"),
+        ..blank_commit(hash, &[])
     };
     let history = Event::Review(ReviewEvent::ReviewCommitsFetched {
         commits: review().commits,

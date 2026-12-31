@@ -27,7 +27,7 @@ use super::{
     LOAD_ALL_COMMITS_MARGIN, Mode, View, abort_title, first_row_shown, options_titles,
 };
 use crate::autoscroll::Autoscroll;
-use crate::commits;
+use crate::commits::{self, CommitList};
 use crate::keybindings::{KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
@@ -690,13 +690,19 @@ impl App {
     /// starting afresh when copying from another list, or once the last copied were pasted.
     pub(super) fn copy_commits(&mut self) {
         let from = self.view(self.focused);
+        if self.copied.from != Some(from) || self.copied.pasted {
+            self.copied = Copied {
+                from: Some(from),
+                ..Copied::default()
+            };
+        }
         fn commits(listed: &Listed<GitCommit>) -> (Vec<&String>, Vec<&String>) {
             let hashes: Vec<&String> = listed.items.iter().map(|commit| &commit.hash).collect();
             let selected = hashes.get(listed.list.selected_range());
             (hashes.clone(), selected.unwrap_or_default().to_vec())
         }
-        let (hashes, selected) = match (from, &self.branch_commits) {
-            (View::Reflog, _) => (
+        let (hashes, selected) = match from {
+            View::Reflog => (
                 self.reflog.items.iter().map(|entry| &entry.hash).collect(),
                 self.reflog
                     .selected()
@@ -704,15 +710,10 @@ impl App {
                     .into_iter()
                     .collect(),
             ),
-            (View::BranchCommits, Some(branch_commits)) => commits(&branch_commits.commits.listed),
-            _ => commits(&self.commits.listed),
+            view => (self.commits_in(view))
+                .map(|list| commits(&list.listed))
+                .unwrap_or_default(),
         };
-        if self.copied.from != Some(from) || self.copied.pasted {
-            self.copied = Copied {
-                from: Some(from),
-                ..Copied::default()
-            };
-        }
         let mut copied: HashSet<&String> = self.copied.hashes.iter().collect();
         if selected.iter().all(|hash| copied.contains(hash)) {
             for hash in &selected {
@@ -1208,34 +1209,23 @@ impl App {
                         commit_files.source(),
                     )
                 }),
-            (View::BranchCommits, _) => self.branch_commits.as_ref().and_then(|branch_commits| {
-                commit_range(&branch_commits.commits.listed)
-                    .filter(|_| !branch_commits.selects_both_sides())
-                    .or_else(|| {
-                        let commit = branch_commits.commits.listed.selected()?;
-                        Some(Source::Commit(commit.hash.clone()))
-                    })
-                    .map(|source| {
-                        let paths = self.filtered_paths(&branch_commits.commits);
-                        (BString::default(), paths, source)
-                    })
+            (view, _) => self.commits_in(view).and_then(|commits| {
+                let selects_both_sides = view == View::BranchCommits
+                    && (self.branch_commits.as_ref())
+                        .is_some_and(BranchCommits::selects_both_sides);
+                let source = commit_range(&commits.listed)
+                    .filter(|_| !selects_both_sides)
+                    .or_else(|| Some(Source::Commit(self.selected_hash(view)?.to_owned())))?;
+                // The filter of the log isn't of a pull request's commits.
+                let paths = if view == View::ReviewCommits {
+                    Vec::new()
+                } else {
+                    self.filtered_paths(commits)
+                };
+                Some((BString::default(), paths, source))
             }),
-            _ => self
-                .selected_commit_range()
-                .or_else(|| {
-                    self.selected_commit()
-                        .map(|commit| Source::Commit(commit.hash.clone()))
-                })
-                .map(|source| {
-                    let paths = self.filtered_paths(&self.commits);
-                    (BString::default(), paths, source)
-                }),
         };
         self.show_in_main(shown, renderer)
-    }
-
-    fn selected_commit_range(&self) -> Option<Source> {
-        commit_range(&self.commits.listed)
     }
 
     /// How the commits panel draws its lines.
@@ -1263,31 +1253,42 @@ impl App {
         }
     }
 
-    /// The selected commit, unless it is an update-ref or exec todo, which has none.
+    /// The commits that `view` lists, if it does.
+    pub fn commits_in(&self, view: View) -> Option<&CommitList> {
+        match view {
+            View::Commits => Some(&self.commits),
+            View::BranchCommits => Some(&self.branch_commits.as_ref()?.commits),
+            View::ReviewCommits => Some(&self.reviews.files()?.commits),
+            _ => None,
+        }
+    }
+
+    /// Where the local commits that `view` lists start, below the remote ones, if they are of two
+    /// branches that diverged.
+    pub fn local_from(&self, view: View) -> Option<usize> {
+        (self.branch_commits.as_ref())
+            .filter(|_| view == View::BranchCommits)?
+            .local_from
+    }
+
+    /// The commit that `view` has selected, unless it is an update-ref or exec todo, which has
+    /// none.
+    fn selected_commit_in(&self, view: View) -> Option<&GitCommit> {
+        (self.commits_in(view)?.listed.selected()).filter(|commit| !commit.hash.is_empty())
+    }
+
+    /// The commit selected of those of the branch.
     pub(super) fn selected_commit(&self) -> Option<&GitCommit> {
-        self.commits
-            .listed
-            .selected()
-            .filter(|commit| !commit.hash.is_empty())
+        self.selected_commit_in(View::Commits)
     }
 
     /// The hash of the commit, reflog entry or stash entry `view` has selected, whose files it
     /// can open.
     pub(super) fn selected_hash(&self, view: View) -> Option<&str> {
         let hash = match view {
-            View::Commits => &self.selected_commit()?.hash,
-            View::BranchCommits => {
-                &self
-                    .branch_commits
-                    .as_ref()?
-                    .commits
-                    .listed
-                    .selected()?
-                    .hash
-            }
             View::Reflog => &self.reflog.selected()?.hash,
             View::Stash => &self.stash.selected()?.0.hash,
-            _ => return None,
+            view => &self.selected_commit_in(view)?.hash,
         };
         Some(hash)
     }
@@ -1297,12 +1298,8 @@ impl App {
     pub(super) fn selected_commit_name(&self, view: View) -> Option<(&str, &str)> {
         let hash = self.selected_hash(view)?;
         let subject = match view {
-            View::Commits => &self.selected_commit()?.subject,
-            View::BranchCommits => {
-                &(self.branch_commits.as_ref()?.commits.listed.selected()?).subject
-            }
             View::Reflog => &self.reflog.selected()?.message,
-            _ => return None,
+            view => &self.selected_commit_in(view)?.subject,
         };
         Some((hash, subject))
     }
@@ -1374,13 +1371,16 @@ impl App {
         }
     }
 
-    /// Shows the branch's commits in their panel and focuses it, changing the selection as
-    /// `focus_side_panel_at` does.
+    /// Shows the branch's commits in their panel, closing a pull request whose commits it would
+    /// list, and focuses it, changing the selection as `focus_side_panel_at` does.
     pub(super) fn focus_commits(
         &mut self,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
         self.commits_tab = CommitsTab::Commits;
+        if self.lists_review_commits() {
+            self.reviews.close_files();
+        }
         if self.commit_files_in(Panel::Commits) {
             self.commit_files = None;
         }

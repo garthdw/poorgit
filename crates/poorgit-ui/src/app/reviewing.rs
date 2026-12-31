@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use poorgit_core::{
-    AgentCommand, Changes, Command, DiffRange, DiffSelection, Review, ReviewCommand, Source,
-    merging,
+    AgentCommand, Changes, Command, DiffRange, DiffSelection, FetchedCommits, Review,
+    ReviewCommand, Source, merging,
 };
 use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Selection};
@@ -21,8 +21,9 @@ use poorgit_hosting::pull_request::{
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, DELETING, Effect, FINDING_BASE_REMOTES, LOADING_MERGES, LOADING_REVIEWS,
-    LOADING_STACK_LINK, Move, NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING, View,
+    Action, App, CommitsTab, DELETING, Effect, FINDING_BASE_REMOTES, LOADING_MERGES,
+    LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING,
+    View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -36,6 +37,33 @@ impl App {
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
         self.view(self.focused).is_of_reviews()
+    }
+
+    /// Whether the commits panel lists the commits of a pull request, as its files are open.
+    pub(super) fn lists_review_commits(&self) -> bool {
+        self.commits_tab == CommitsTab::Commits && self.view(Panel::Branches) == View::ReviewFiles
+    }
+
+    fn list_review_commits(&mut self) {
+        self.reviews.list_commits(self.panel_height(Panel::Commits));
+    }
+
+    pub(super) fn review_commits_fetched(
+        &mut self,
+        commits: &reviews::Commits,
+        fetched: &Result<FetchedCommits, String>,
+    ) -> Vec<Effect> {
+        self.reviews.fetched(commits, fetched);
+        self.list_review_commits();
+        if self.is_reviewing() {
+            return self.show_selected_diff();
+        }
+        if self.focused == Panel::Commits && self.lists_review_commits() {
+            let mut effects = self.show_selected_diff();
+            effects.extend(self.load_review_files());
+            return effects;
+        }
+        vec![]
     }
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
@@ -110,10 +138,11 @@ impl App {
             self.notice = Some(error.clone());
         }
         let has_none = files.as_ref().is_ok_and(Vec::is_empty);
+        let had_review_commits = self.lists_review_commits();
         let is_wanted = self.reviews.files_listed(range, files.ok());
         self.clamp_list(Panel::Branches);
         if !self.is_reviewing() {
-            return vec![];
+            return self.show_commits_after_review(had_review_commits);
         }
         let mut effects = self.show_in_order(View::ReviewFiles);
         let since = self.reviews.since_label();
@@ -164,6 +193,7 @@ impl App {
         if let Some(review) = self.reviews.review_mut(id) {
             review.show_since(since);
         }
+        self.list_review_commits();
         self.show_selected_diff()
     }
 
@@ -178,6 +208,7 @@ impl App {
         let found = review.map(|review| review.start_found(commits, since, start));
         if let Some(Err(error)) = found {
             self.alert(error);
+            self.list_review_commits();
         }
         if self.is_reviewing() {
             self.show_selected_diff()
@@ -319,13 +350,27 @@ impl App {
         } else if self.reviews.wait_for_service() {
             effects.push(Effect::WaitForService);
         }
+        let had_review_commits = self.lists_review_commits();
         if self.reviews.close_files_of_others() {
             self.notice = Some("The pull request is no longer among the open ones".into());
         }
         if self.is_reviewing() {
             effects.extend(self.show_selected_diff());
+        } else if self.focused == Panel::Commits && self.lists_review_commits() {
+            effects.extend(self.fetch_for_review());
+        } else {
+            effects.extend(self.show_commits_after_review(had_review_commits));
         }
         effects
+    }
+
+    /// With focus in the commits panel, shows what it has selected if it listed the commits of a
+    /// pull request that has been closed since.
+    fn show_commits_after_review(&mut self, had_review_commits: bool) -> Vec<Effect> {
+        if had_review_commits && !self.lists_review_commits() && self.focused == Panel::Commits {
+            return self.show_selected_diff();
+        }
+        vec![]
     }
 
     /// Asks for a comment on what is selected: for the review of the pull request shown, as a
@@ -988,6 +1033,7 @@ impl App {
 
     pub(super) fn open_review_files(&mut self) -> Vec<Effect> {
         self.reviews.open_files(self.commit_tree_options());
+        self.list_review_commits();
         self.show_in_order(View::ReviewFiles)
     }
 
@@ -1115,6 +1161,16 @@ impl App {
                 Some("Changes since"),
             ),
         ]
+    }
+
+    pub(super) fn review_commits_keys(&self) -> Vec<ViewKey<'_>> {
+        let mut view_keys = self.listed_commits_keys(Action::CloseFiles);
+        view_keys.push((
+            &self.config.keybinding.branches.open_pull_request_in_browser,
+            Action::OpenPullRequest,
+            None,
+        ));
+        view_keys
     }
 
     pub(super) fn review_files_keys(&self) -> Vec<ViewKey<'_>> {

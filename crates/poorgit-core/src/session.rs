@@ -629,7 +629,13 @@ impl Session {
                             base_tip.as_deref(),
                             |credential| shared.ask_for_credential(credential),
                         )?;
-                        let history = shared.commands.commits_since(&merge_base, head)?;
+                        let repo = lock(&shared.head_repo).clone();
+                        let history = repo.history().commits_since(
+                            &repo.refs()?,
+                            &merge_base,
+                            head,
+                            &shared.git().main_branches,
+                        )?;
                         Ok(FetchedCommits {
                             merge_base,
                             history,

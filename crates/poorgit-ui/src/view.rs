@@ -716,7 +716,17 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
             tabs
         }
         (None, Panel::Commits) => vec![
-            ("Commits".into(), app.commits_tab == CommitsTab::Commits),
+            (
+                match app.view(Panel::Branches) {
+                    View::ReviewFiles => format!(
+                        "Commits (#{}{})",
+                        review_number(app),
+                        app.reviews.since_label()
+                    ),
+                    _ => "Commits".into(),
+                },
+                app.commits_tab == CommitsTab::Commits,
+            ),
             ("Reflog".into(), app.commits_tab == CommitsTab::Reflog),
         ],
         (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
@@ -731,13 +741,14 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
     Line::from_iter(number.into_iter().chain(spans))
 }
 
+/// The number of the pull request selected to review.
+fn review_number(app: &App) -> u64 {
+    (app.reviews.list.selected()).map_or(0, |review| review.summary.number)
+}
+
 /// The number of the pull request whose files are open, and how many of them the user has viewed.
 fn review_files_title(app: &App) -> String {
-    let number = app
-        .reviews
-        .list
-        .selected()
-        .map_or(0, |review| review.summary.number);
+    let number = review_number(app);
     let files = app.reviews.files();
     let since = app.reviews.since_label();
     // Those that say more leave out "Files of", for the count to fit.

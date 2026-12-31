@@ -95,6 +95,8 @@ pub enum View {
     /// The commits of a branch or tag, opened from the branches panel.
     BranchCommits,
     Commits,
+    /// The commits of the pull request whose files are open, in place of the branch's.
+    ReviewCommits,
     /// The files of the commit opened from the commits.
     CommitFiles,
     Reflog,
@@ -115,7 +117,11 @@ impl View {
     fn is_subview(self) -> bool {
         matches!(
             self,
-            View::RemoteBranches | View::BranchCommits | View::CommitFiles | View::ReviewFiles
+            View::RemoteBranches
+                | View::BranchCommits
+                | View::CommitFiles
+                | View::ReviewFiles
+                | View::ReviewCommits
         )
     }
 
@@ -133,6 +139,7 @@ impl View {
                 | View::BranchCommits
                 | View::CommitFiles
                 | View::ReviewFiles
+                | View::ReviewCommits
         )
     }
 }
@@ -849,6 +856,8 @@ const NO_COMMENTS: &str = "There are no comments to read";
 pub struct CommitFiles {
     /// The panel it shows in, in place of the commits it was opened from.
     pub panel: Panel,
+    /// Whether those were a pull request's, so that it shows only while they would.
+    pub of_review: bool,
     pub hash: String,
     pub parent: Option<String>,
     /// Whether it was opened from the branch's commits, which a patch of it may be moved out
@@ -1493,10 +1502,7 @@ impl App {
                 commits,
                 fetched,
             })) => {
-                self.reviews.fetched(&commits, &fetched);
-                if self.is_reviewing() {
-                    return self.show_selected_diff();
-                }
+                return self.review_commits_fetched(&commits, &fetched);
             }
             Message::Core(Event::Review(ReviewEvent::ReviewConflictsLoaded { tips, files })) => {
                 return self.review_conflicts_loaded(&tips, files);
@@ -2276,6 +2282,7 @@ impl App {
             },
             Panel::Commits => match self.commits_tab {
                 _ if self.commit_files_in(Panel::Commits) => View::CommitFiles,
+                CommitsTab::Commits if self.lists_review_commits() => View::ReviewCommits,
                 CommitsTab::Commits => View::Commits,
                 CommitsTab::Reflog => View::Reflog,
             },
@@ -2305,6 +2312,7 @@ impl App {
             View::Tags => &self.tags,
             View::PullRequests => &self.reviews.list,
             View::Commits => &self.commits.listed,
+            View::ReviewCommits => &self.reviews.files()?.commits.listed,
             View::Reflog => &self.reflog,
             View::Stash => &self.stash,
         })
@@ -2322,6 +2330,7 @@ impl App {
             View::Tags => &mut self.tags,
             View::PullRequests => &mut self.reviews.list,
             View::Commits => &mut self.commits.listed,
+            View::ReviewCommits => &mut self.reviews.files_mut()?.commits.listed,
             View::Reflog => &mut self.reflog,
             View::Stash => &mut self.stash,
         })
@@ -2348,12 +2357,10 @@ impl App {
     /// The row that going to the bottom of the focused panel's list selects: in commits, the
     /// end of the section the selection is in.
     fn bottom_row(&self) -> usize {
-        match (self.view(self.focused), &self.branch_commits) {
-            (View::Commits, _) => self.commits.section_end(None),
-            (View::BranchCommits, Some(branch_commits)) => branch_commits
-                .commits
-                .section_end(branch_commits.local_from),
-            _ => self.list_len(self.focused).saturating_sub(1),
+        let view = self.view(self.focused);
+        match self.commits_in(view) {
+            Some(commits) => commits.section_end(self.local_from(view)),
+            None => self.list_len(self.focused).saturating_sub(1),
         }
     }
 

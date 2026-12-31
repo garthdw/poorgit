@@ -328,6 +328,30 @@ impl RepoHistory<'_> {
         )
     }
 
+    /// The commits from `merge_base` to `head`, the newest first, without those that merges
+    /// brought in, for a pull request's. They all count as pushed, or merged where a main branch
+    /// has them.
+    pub fn commits_since(
+        &self,
+        refs: &Refs,
+        merge_base: &str,
+        head: &str,
+        main_branches: &[String],
+    ) -> Result<Vec<Commit>> {
+        let revisions = vec!["--first-parent".to_owned(), format!("{merge_base}..{head}")];
+        let listed = self.list(revisions, LogOptions::default(), usize::MAX)?;
+        let head = ObjectId::from_hex(head.as_bytes())?;
+        let mains = self.main_branch_tips(&refs.map, main_branches);
+        let statuses = Statuses {
+            unmerged: (!mains.is_empty())
+                .then(|| self.reachable([head], &mains))
+                .transpose()?,
+            unpushed: HashSet::new(),
+            off_head: HashSet::new(),
+        };
+        self.read_commits(&refs.map, listed, &statuses)
+    }
+
     /// The commits from `head` that aren't of `hidden`, as `options` has them, at most `limit`,
     /// each with its status against `upstream`, the upstream of the branch they are of, if it has one, and
     /// `main_branches`.
