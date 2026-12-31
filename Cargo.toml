@@ -44,7 +44,7 @@ insta = "1.49.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 libc = "0.2.192"
 # A fork whose `ghostty-main` branch builds a Ghostty commit newer than the release upstream pins.
-libghostty-vt = { git = "https://github.com/garthdw/libghostty-rs", rev = "bcf7a1fefaca774b0aed6d1b75bb23f54f4989d7", default-features = false, features = ["vendored"] }
+libghostty-vt = { git = "https://github.com/garthdw/libghostty-rs", rev = "024557d33cceba3f5afb2615777f32d294d0d5dc", default-features = false, features = ["vendored"] }
 md-5 = "0.11.0"
 minijinja = "3.1.0"
 osc1717e = { git = "https://github.com/garthdw/osc1717e", tag = "v0.2.1" }
@@ -91,13 +91,9 @@ codegen-units = 1
 strip = true
 trim-paths = "object"
 
-# Cargo passes `DEBUG=true` when any debug info is on, which builds libghostty in Zig's Debug mode:
-# too slow to use even in development.
+# Its build script takes Zig's mode from this, and Debug is too slow to use even in development.
 [profile.dev.package.libghostty-vt-sys]
-debug = false
-
-[profile.release.package.libghostty-vt-sys]
-debug = false
+opt-level = 3
 
 # Release speed with symbols, for samply.
 [profile.profiling]
