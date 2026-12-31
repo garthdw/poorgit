@@ -2460,6 +2460,21 @@ fn fits_panels_to_their_rows_while_a_panel_shows_what_was_opened_in_it() {
 }
 
 #[test]
+fn gives_the_focused_panel_the_rows_it_needs_first() {
+    let mut app = commits_panel(40);
+    open_remote(&mut app);
+    key(&mut app, "3");
+    assert_eq!(side_heights(&app), [3, 3, 27, 5, 1]);
+    key(&mut app, "4");
+    assert_eq!(side_heights(&app), [3, 3, 5, 27, 1]);
+    key(&mut app, "2");
+    assert_eq!(side_heights(&app), [3, 3, 16, 16, 1], "it needs no more");
+    app.commits.listed.items.truncate(5);
+    key(&mut app, "4");
+    assert_eq!(side_heights(&app), [3, 3, 24, 8, 1], "with room to drag");
+}
+
+#[test]
 fn gives_what_was_opened_the_room_that_nothing_needs() {
     let app = commit_files_app();
     let [_, _, branches, commits, _] = side_heights(&app);
@@ -2490,6 +2505,7 @@ fn keeps_the_selection_in_view_as_an_empty_panel_opens() {
     for _ in 0..12 {
         key(&mut app, "j");
     }
+    key(&mut app, "4");
     let in_view = |app: &App| shows_selection(app, Panel::Branches);
     let changed: Vec<File> = (0..40)
         .map(|index| file(b" M", &format!("c{index:02}")))
@@ -2518,16 +2534,11 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
     let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
     files_read(&mut app, NEWEST_STASH, Ok(changes("c0", files.collect())));
     assert_eq!(app.view(Panel::Stash), View::CommitFiles);
-    let fitted = side_heights(&app);
-    assert!(fitted[4] > 10, "{fitted:?}");
-    key(&mut app, "4");
-    assert_eq!(side_heights(&app), fitted);
-
+    assert_eq!(side_heights(&app), [3, 3, 1, 5, 27]);
+    key(&mut app, "2");
+    assert_eq!(side_heights(&app), [3, 3, 1, 16, 16]);
     open_remote(&mut app);
-    let beside_a_remote = side_heights(&app);
-    assert!(beside_a_remote[4] > 10, "{beside_a_remote:?}");
-    key(&mut app, "5");
-    assert_eq!(side_heights(&app), beside_a_remote);
+    assert_eq!(side_heights(&app), [3, 3, 11, 11, 11]);
 }
 
 /// Shows 40 branches of a remote in the branches panel.

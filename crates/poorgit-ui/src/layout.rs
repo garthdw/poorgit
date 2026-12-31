@@ -9,6 +9,8 @@ use ratatui::widgets::Block;
 /// lazygit's thresholds for squashing the side panels, at its default five.
 const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
 const MIN_HEIGHT_FOR_TALL_SQUASHED_PANELS: u16 = 21;
+/// The rows a panel that needs more keeps while the focused one takes what it needs.
+const MIN_HEIGHT_BESIDE_FOCUSED: u16 = 5;
 /// lazygit shares the width out in 120ths, so its default `gui.sidePanelWidth` of 0.3333 gives
 /// the side panels 40 of them.
 const WIDTH_WEIGHTS: f64 = 120.0;
@@ -137,7 +139,7 @@ pub fn areas(
             let sizes =
                 Panel::ALL.map(|panel| side_size(panel, side_panels, expanded, side.height));
             match &side_panels.fitted {
-                Some(fitted) => fit(sizes, fitted, side),
+                Some(fitted) => fit(sizes, focused, fitted, side),
                 None => sizes,
             }
         }
@@ -184,8 +186,24 @@ fn side_size(panel: Panel, side_panels: &SidePanels, expanded: Option<u16>, heig
     }
 }
 
-/// `sizes`, with no panel in `side` taller than it needs to be.
-fn fit(mut sizes: [Size; 5], fitted: &Fitted, side: Rect) -> [Size; 5] {
+/// `sizes`, with no panel in `side` taller than it needs to be, and the `focused` one as tall as
+/// that if the others leave room.
+fn fit(mut sizes: [Size; 5], focused: Panel, fitted: &Fitted, side: Rect) -> [Size; 5] {
+    let kept_by_others: u16 = (Panel::ALL.into_iter().zip(sizes).zip(fitted.needed))
+        .filter(|((panel, _), _)| *panel != focused)
+        .map(|((_, size), needed)| {
+            let kept = match size {
+                Size::Fixed(height) => height,
+                Size::Weight(_) => MIN_HEIGHT_BESIDE_FOCUSED,
+            };
+            needed.map_or(kept, |needed| needed.min(kept))
+        })
+        .sum();
+    if let Some(size) = sizes.get_mut(focused.index())
+        && let Some(Some(needed)) = fitted.needed.get(focused.index())
+    {
+        *size = Size::Fixed(side.height.saturating_sub(kept_by_others).min(*needed));
+    }
     // What one leaves goes to the others, which can then be taller than they need.
     loop {
         let shares = split(side, Direction::Vertical, sizes);
