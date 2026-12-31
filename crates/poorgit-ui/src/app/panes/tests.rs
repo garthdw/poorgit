@@ -1669,7 +1669,7 @@ fn keeps_the_top_row_of_a_log_at_another_width() {
             );
             read = to;
         }
-        (app.main.offset, app.main.row_at(0))
+        (app.main.offset, app.main.row_at(0, app.page(PaneId::Main)))
     };
     assert_eq!(top(100, 20), (400, Some(100)), "on four rows each");
     assert_eq!(top(120, 80), (100, Some(100)));
@@ -3786,4 +3786,159 @@ fn toggles_the_selected_lines_of_a_commits_file_and_marks_them() {
         ]),
         "the hunk selected, -two and +TWO"
     );
+}
+
+/// Two entities of `length` rows below their headings, a file header above them and a blank row
+/// between them. Every tenth row of an entity stands for lines left out, and names no entity.
+fn long_entities(length: usize) -> Vec<Row> {
+    let mut rows = vec![text_row("FILE", Vec::new())];
+    for (name, first_line) in [("early", 1), ("late", 1001)] {
+        let entity = format!("1;s;;file1::{name};file1");
+        let heading = format!("1;b;file1::{name};{name};file1");
+        rows.extend(rows_with_records(&[(
+            &format!("HEADING {name}"),
+            &[&entity, &heading],
+        )]));
+        for row in 0..length {
+            let line = format!("1;a;{};;file1", first_line + row);
+            let payloads = [entity.as_str(), line.as_str()];
+            let payloads = if row % 10 == 0 {
+                &[][..]
+            } else {
+                &payloads[..]
+            };
+            rows.extend(rows_with_records(&[(&format!("{name} {row}"), payloads)]));
+        }
+        rows.push(text_row("", Vec::new()));
+    }
+    rows
+}
+
+/// What the main pane shows on each of its rows.
+fn on_screen(app: &App) -> Vec<String> {
+    let page = app.page(PaneId::Main);
+    (0..page)
+        .map_while(|row| app.main.line_at(row, page))
+        .map(|(row, _)| row.text.clone())
+        .collect()
+}
+
+#[test]
+fn keeps_the_heading_of_the_entity_at_the_top_in_view() {
+    let mut app = focused_on(long_entities(60), true);
+    // The file's header, `early`'s heading at 1 and rows from 2, a blank at 62, `late`'s heading.
+    let scenarios = [
+        ("at the top", 0, "FILE", "HEADING early"),
+        ("the heading itself", 1, "HEADING early", "early 0"),
+        ("over a row naming no entity", 2, "HEADING early", "early 1"),
+        ("over the entity's rows", 30, "HEADING early", "early 29"),
+        ("over its last row", 61, "HEADING early", ""),
+        ("between entities", 62, "", "HEADING late"),
+        ("the next heading", 63, "HEADING late", "late 0"),
+        ("over the next one's rows", 70, "HEADING late", "late 7"),
+    ];
+    for (name, offset, first, second) in scenarios {
+        app.main.offset = offset;
+        assert_eq!(on_screen(&app)[..2], [first, second], "{name}");
+    }
+    app.update(Message::Resize {
+        width: 100,
+        height: 5,
+    });
+    app.main.offset = 30;
+    assert!(app.page(PaneId::Main) < 4);
+    assert_eq!(on_screen(&app)[0], "early 28", "too few rows to spare one");
+}
+
+#[test]
+fn keeps_the_selected_line_clear_of_a_pinned_heading() {
+    let mut app = focused_on(long_entities(60), true);
+    app.config.gui.scroll_off_margin = 0;
+    let selected_text = |app: &App| {
+        let cursor = app.main.selection.map(|selection| selection.cursor);
+        cursor.and_then(|row| row_text(app, row)).expect("a line")
+    };
+    for (step, steps) in [("j", 125), ("k", 125), (".", 20), (",", 20)] {
+        for _ in 0..steps {
+            key(&mut app, step);
+            let text = selected_text(&app);
+            assert!(on_screen(&app).contains(&text), "{step} to {text}");
+        }
+    }
+}
+
+#[test]
+fn pages_past_no_row_under_a_pinned_heading() {
+    let rows = long_entities(60);
+    let mut app = focused_on(rows.clone(), true);
+    let all: HashSet<String> = rows.into_iter().map(|row| row.text).collect();
+    for page_key in [".", ","] {
+        let mut seen: HashSet<String> = on_screen(&app).into_iter().collect();
+        for _ in 0..20 {
+            key(&mut app, page_key);
+            seen.extend(on_screen(&app));
+        }
+        let missed: Vec<_> = all.difference(&seen).collect();
+        assert!(missed.is_empty(), "{page_key} missed {missed:?}");
+    }
+}
+
+#[test]
+fn goes_to_a_pinned_heading_that_is_clicked() {
+    let mut app = focused_on(long_entities(60), true);
+    app.main.offset = 30;
+    let area = layout::inner(app.pane_area(PaneId::Main).expect("the main pane"));
+    mouse(&mut app, Mouse::Click, area.x, area.y);
+    assert_eq!(app.main.offset, 1);
+    assert_eq!(selected(&app, PaneId::Main), Some((1..2, LINE)));
+    assert_eq!(on_screen(&app)[0], "HEADING early");
+}
+
+#[test]
+fn drags_to_the_rows_in_view_rather_than_to_a_pinned_heading() {
+    let mut app = focused_on(long_entities(60), true);
+    app.main.offset = 30;
+    let area = layout::inner(app.pane_area(PaneId::Main).expect("the main pane"));
+    mouse(&mut app, Mouse::Click, area.x, area.y + 3);
+    mouse(&mut app, Mouse::Drag, area.x, area.y);
+    let (rows, _) = selected(&app, PaneId::Main).expect("a range");
+    assert_eq!(rows, 31..34);
+}
+
+#[test]
+fn reads_all_of_a_unit_taller_than_the_room_below_its_pinned_heading() {
+    let page = focused_on(long_entities(60), true).page(PaneId::Main);
+    for length in [page - 1, page, page + 1, 2 * page] {
+        let header = "1;s;;file1::f;file1";
+        let mut rows = rows_with_records(&[
+            ("HEADING f", &[header, "1;b;file1::f;f;file1"]),
+            ("  context", &[header, "1;c;1;1;file1"]),
+        ]);
+        for (unit, first_line, length) in [(1, 2, 1), (2, 1002, length), (3, 2002, length)] {
+            for row in 0..length {
+                let line = format!("1;a;{};;file1", first_line + row);
+                let unit = format!("1;s;{unit};file1::f;file1");
+                rows.extend(rows_with_records(&[(
+                    &format!("+{}", first_line + row),
+                    &[&unit, &line],
+                )]));
+            }
+        }
+        let all: HashSet<String> = rows.iter().map(|row| row.text.clone()).collect();
+        let mut app = entity_app_showing(vec![file(b" M", "file1")], rows, |_| {});
+        key(&mut app, "0");
+        for step in ["j", "k"] {
+            let mut seen: HashSet<String> = on_screen(&app).into_iter().collect();
+            for _ in 0..12 {
+                key(&mut app, step);
+                seen.extend(on_screen(&app));
+            }
+            let mut missed: Vec<_> = all.difference(&seen).collect();
+            missed.retain(|text| text.starts_with('+'));
+            assert!(
+                missed.is_empty(),
+                "{step} by units of {length} missed {missed:?}"
+            );
+        }
+    }
 }

@@ -2672,3 +2672,51 @@ fn draws_the_consumers_in_columns() -> Result<(), Box<dyn std::error::Error>> {
     assert!(row("Open: <enter> | Change depth: d | Close: <esc>").is_ok());
     Ok(())
 }
+
+#[test]
+fn highlights_a_pinned_heading_only_where_it_is_selected() {
+    let (mut app, effects) = app_with_files(1, *b" M", 120, 30);
+    let rows: Vec<poorgit_term::Row> = (0..60)
+        .map(|index| {
+            let mut row = poorgit_term::Row::from(format!("row {index}").as_str());
+            let line = format!("1;a;{};;f00", index + 1);
+            let payloads = [
+                "1;s;;f00::f;f00",
+                if index == 0 {
+                    "1;b;f00::f;f;f00"
+                } else {
+                    &line
+                },
+            ];
+            row.records = payloads.into_iter().filter_map(osc1717e::parse).collect();
+            row
+        })
+        .collect();
+    for effect in effects {
+        if let Effect::Render { pane, request, .. } = effect {
+            app.update(Message::Rendered {
+                pane,
+                request,
+                update: Ok(Update {
+                    from: 0,
+                    rows: rows.clone(),
+                    images: Vec::new(),
+                    done: true,
+                }),
+            });
+        }
+    }
+    app.main_focused = true;
+    app.main.offset = 10;
+    let line = poorgit_diff::selection::Selection::line;
+    let scenarios = [
+        ("the heading", 0, Some(0..1)),
+        ("the row under it", 10, None),
+        ("the row below it", 11, Some(1..2)),
+    ];
+    for (name, row, expected) in scenarios {
+        app.main.selection = Some(line(row));
+        let selected = selected_in_view(&app, PaneId::Main, 20);
+        assert_eq!(selected.first().cloned(), expected, "{name}");
+    }
+}

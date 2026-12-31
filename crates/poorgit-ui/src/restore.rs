@@ -104,7 +104,7 @@ impl Shown<'_> {
         }
         Some(Restored {
             row,
-            offset: offset_showing(after, row, self.screen_row(before)),
+            offset: offset_showing(after, row, self.screen_row(before), self.page),
             selection: self
                 .selection
                 .map(|selection| self.select_again(selection, looked_at, row, rows)),
@@ -306,9 +306,13 @@ fn places(line: &DiffLine) -> impl Iterator<Item = Place> {
     line.place().into_iter().chain(line.covered_places())
 }
 
-/// The offset that puts `row` on `screen_row`, with some of it on screen.
-fn offset_showing(rendering: &Rendering, row: usize, screen_row: isize) -> usize {
+/// The offset that puts `row` on `screen_row` of a view `page` rows tall, with some of it on
+/// screen, below any heading pinned there.
+fn offset_showing(rendering: &Rendering, row: usize, screen_row: isize, page: usize) -> usize {
     let on_screen = rendering.screen_rows(row..row + 1);
+    if screen_row == 0 {
+        return rendering.offset_at_top(on_screen.start, page);
+    }
     on_screen
         .start
         .saturating_add_signed(-screen_row)

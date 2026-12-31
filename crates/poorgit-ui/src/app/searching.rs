@@ -674,7 +674,7 @@ mod tests {
         search_for(&mut app, "needle");
         let page = app.page(PaneId::Main);
         let shown = (0..page).filter_map(|y| {
-            let (row, line) = app.main.line_at(y)?;
+            let (row, line) = app.main.line_at(y, page)?;
             row.text.get(row.lines.get(line)?.clone())
         });
         assert!(shown.collect::<String>().contains("needle"));
