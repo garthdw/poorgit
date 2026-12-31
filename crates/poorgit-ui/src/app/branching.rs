@@ -21,10 +21,7 @@ use super::changes::{branch_status, sync_status};
 use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
-use super::{
-    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, DIVERGENCE_HEADINGS, Effect,
-    NO_BASE_BRANCH, View,
-};
+use super::{Action, App, BRANCH_GONE, BranchCommits, BranchesTab, Effect, NO_BASE_BRANCH, View};
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
 use crate::layout::{self, Panel};
@@ -35,6 +32,12 @@ use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 
 const MOVE_COMMITS: &str = "Move commits to new branch";
+
+/// How many headings a branch's commits have: if two branches `diverged`, one above the remote
+/// commits and one above the local ones.
+fn divergence_headings(diverged: bool) -> usize {
+    if diverged { 2 } else { 0 }
+}
 
 impl App {
     pub(super) fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
@@ -1145,19 +1148,15 @@ impl App {
 
     /// How many of a branch's commits the branches panel has room for, whatever it shows now, beside
     /// the headings if they `diverged`.
-    pub(super) fn branch_commits_height(&self, diverged: bool) -> usize {
+    fn branch_commits_height(&self, diverged: bool) -> usize {
         let rows = usize::from(layout::inner(self.areas().panel(Panel::Branches)).height);
-        rows.saturating_sub(if diverged { DIVERGENCE_HEADINGS } else { 0 })
+        rows.saturating_sub(divergence_headings(diverged))
     }
 
     /// How many headings `view` has among its rows.
-    pub(super) fn divergence_headings(&self, view: View) -> usize {
-        match &self.branch_commits {
-            Some(shown) if view == View::BranchCommits && shown.local_from.is_some() => {
-                DIVERGENCE_HEADINGS
-            }
-            _ => 0,
-        }
+    pub(super) fn headings_in(&self, view: View) -> usize {
+        let shown = (self.branch_commits.as_ref()).filter(|_| view == View::BranchCommits);
+        divergence_headings(shown.is_some_and(|shown| shown.local_from.is_some()))
     }
 
     pub fn branch_look(&self) -> BranchLook<'_> {

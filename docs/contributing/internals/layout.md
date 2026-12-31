@@ -11,7 +11,7 @@ weight: 125
 
 ### Fitted panels
 
-While a side panel shows a view opened from another (`View::is_subview`), such as a pull request's or commit's files, no side panel is taller than its rows need, and an empty one takes only its title's row, as on a short screen. lazygit keeps their heights. `App::needed_height` has what each needs, and `layout::fitted` shares what one leaves among the rest. If none needs it, the view that was opened takes it.
+While a side panel shows a view opened from another (`View::is_subview`), such as a pull request's or commit's files, no side panel is taller than its rows need, and an empty one takes only its title's row, as on a short screen. lazygit keeps their heights. `App::needed_height` has what each needs, and `layout::fit` shares what one leaves among the rest. If none needs it, the view that was opened takes it.
 
 Two empty panels keep their share: the focused one, so that focus opens it, and a subview, since it may still be loading. One with rows is fitted even with focus, so that moving focus between lists moves nothing.
 

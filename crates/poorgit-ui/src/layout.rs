@@ -67,10 +67,16 @@ impl Areas {
 /// What the side panels' heights depend on.
 pub struct SidePanels {
     pub focused: Panel,
+    /// Set while a panel shows what was opened in it.
+    pub fitted: Option<Fitted>,
+}
+
+/// How the side panels make room for what was opened in one of them.
+pub struct Fitted {
+    /// The panel it was opened in, which takes the rows left over if none has a use for them.
+    pub opened: Panel,
     /// The most rows each has a use for, by `Panel::index`, where that limits it.
     pub needed: [Option<u16>; 5],
-    /// The one that takes the rows left over if none has a use for them.
-    pub filler: Option<Panel>,
 }
 
 /// lazygit's default window arrangement: side panels on the left, the main pane on the right,
@@ -120,11 +126,13 @@ pub fn areas(
         .then_some(gui.expanded_side_panel_weight);
     let focused = side_panels.focused;
     let sizes = match screen_mode {
-        ScreenMode::Normal => fitted(
-            Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height)),
-            side_panels,
-            side,
-        ),
+        ScreenMode::Normal => {
+            let sizes = Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height));
+            match &side_panels.fitted {
+                Some(fitted) => fit(sizes, fitted, side),
+                None => sizes,
+            }
+        }
         _ => Panel::ALL.map(|panel| Size::Weight((panel == focused).into())),
     };
     let (main, extras) = match extras_height {
@@ -167,12 +175,12 @@ fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -
 }
 
 /// `sizes`, with no panel in `side` taller than it needs to be.
-fn fitted(mut sizes: [Size; 5], side_panels: &SidePanels, side: Rect) -> [Size; 5] {
+fn fit(mut sizes: [Size; 5], fitted: &Fitted, side: Rect) -> [Size; 5] {
     // What one leaves goes to the others, which can then be taller than they need.
     loop {
         let shares = split(side, Direction::Vertical, sizes);
         let before = sizes;
-        for ((size, share), needed) in sizes.iter_mut().zip(shares).zip(side_panels.needed) {
+        for ((size, share), needed) in sizes.iter_mut().zip(shares).zip(fitted.needed) {
             if let Some(needed) = needed.filter(|&needed| needed < share.height) {
                 *size = Size::Fixed(needed);
             }
@@ -182,9 +190,7 @@ fn fitted(mut sizes: [Size; 5], side_panels: &SidePanels, side: Rect) -> [Size; 
         }
     }
     let is_filled = sizes.iter().any(|size| matches!(size, Size::Weight(_)));
-    if let Some(filler) = side_panels.filler.filter(|_| !is_filled)
-        && let Some(size) = sizes.get_mut(filler.index())
-    {
+    if !is_filled && let Some(size) = sizes.get_mut(fitted.opened.index()) {
         *size = Size::Weight(1);
     }
     sizes

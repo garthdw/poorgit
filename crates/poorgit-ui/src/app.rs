@@ -53,7 +53,7 @@ use crate::command_log::CommandLog;
 use crate::commits::CommitList;
 use crate::icons::Icons;
 use crate::keybindings::Key;
-use crate::layout::{self, Panel, SidePanels};
+use crate::layout::{self, Fitted, Panel, SidePanels};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
@@ -2402,12 +2402,8 @@ impl App {
 
     /// How many rows of its list `panel` shows.
     fn panel_height(&self, panel: Panel) -> usize {
-        match (self.view(panel), &self.branch_commits) {
-            (View::BranchCommits, Some(branch_commits)) => {
-                self.branch_commits_height(branch_commits.local_from.is_some())
-            }
-            _ => usize::from(layout::inner(self.areas().panel(panel)).height),
-        }
+        let rows = usize::from(layout::inner(self.areas().panel(panel)).height);
+        rows.saturating_sub(self.headings_in(self.view(panel)))
     }
 
     /// The Nerd Font icons to show, as `gui.nerdFontsVersion` has it.
@@ -2465,8 +2461,10 @@ impl App {
             .find(|&panel| self.view(panel).is_subview());
         SidePanels {
             focused: self.focused,
-            needed: Panel::ALL.map(|panel| self.needed_height(panel).filter(|_| opened.is_some())),
-            filler: opened,
+            fitted: opened.map(|opened| Fitted {
+                opened,
+                needed: Panel::ALL.map(|panel| self.needed_height(panel)),
+            }),
         }
     }
 
@@ -2475,11 +2473,10 @@ impl App {
         self.list(panel)?;
         let view = self.view(panel);
         let rows = match self.list_len(panel) {
-            // It may still be loading.
-            0 if view.is_subview() => return None,
-            0 if panel == self.focused => return None,
+            // An empty subview may still be loading.
+            0 if view.is_subview() || panel == self.focused => return None,
             0 => return Some(1),
-            len => len + self.divergence_headings(view),
+            len => len + self.headings_in(view),
         };
         Some(u16::try_from(rows + 2).unwrap_or(u16::MAX))
     }
@@ -2613,9 +2610,6 @@ pub struct BranchCommits {
     /// diverged.
     pub local_from: Option<usize>,
 }
-
-/// The headings above the remote and the local commits of two branches that diverged.
-const DIVERGENCE_HEADINGS: usize = 2;
 
 impl BranchCommits {
     /// Reads them again.
