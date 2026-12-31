@@ -310,9 +310,8 @@ impl App {
         let selection = shown.selection.filter(|selection| {
             self.main_focused && self.focused_pane == pane && selection.selects_blocks()
         })?;
-        let rows = shown.shown.as_ref()?.diff.rows();
-        let records: Vec<_> = rows.iter().map(|row| &row.records).collect();
-        poorgit_diff::entity_breadcrumb_at(&records, selection.cursor).map(str::to_owned)
+        let headed = shown.shown.as_ref()?.headed_at(selection.cursor)?;
+        Some(headed.breadcrumb.clone())
     }
 
     /// How many rows `pane` shows at once.

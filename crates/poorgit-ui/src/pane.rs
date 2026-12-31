@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use poorgit_core::{ShownDiff, Source};
-use poorgit_diff::DiffLine;
 use poorgit_diff::selection::{self, Row as SelectRow, Selection};
+use poorgit_diff::{DiffLine, HeadedRows};
 use poorgit_git::DiffSide;
 use poorgit_renderer::Update;
 use poorgit_term::{Image, Row};
@@ -42,6 +42,7 @@ pub struct Rendering {
     select_rows: OnceCell<Arc<[SelectRow]>>,
     /// Whether any of `select_rows` has an entity, asked for with every frame and key.
     has_entities: OnceCell<bool>,
+    headed_rows: OnceCell<Vec<HeadedRows>>,
 }
 
 impl Rendering {
@@ -59,6 +60,15 @@ impl Rendering {
         *self
             .has_entities
             .get_or_init(|| selection::has_entities(&self.select_rows()))
+    }
+
+    /// The rows that `row` is among, if a row heads their entity.
+    pub fn headed_at(&self, row: usize) -> Option<&HeadedRows> {
+        let headed = self.headed_rows.get_or_init(|| {
+            poorgit_diff::headed_rows(self.diff.rows().iter().map(|row| row.records.as_slice()))
+        });
+        let index = headed.partition_point(|headed| headed.rows.end <= row);
+        (headed.get(index)).filter(|headed| headed.rows.contains(&row))
     }
 
     /// The runs of rows `selection` covers: a unit's rows can lie apart, around another's.
@@ -302,6 +312,7 @@ impl DiffPane {
                 ends: Vec::new(),
                 select_rows: OnceCell::new(),
                 has_entities: OnceCell::new(),
+                headed_rows: OnceCell::new(),
             },
             starts_over: false,
             shown_from,
@@ -874,6 +885,7 @@ fn apply(rendering: &mut Rendering, update: Update) {
     rendering.images.extend(update.images);
     rendering.select_rows = OnceCell::new();
     rendering.has_entities = OnceCell::new();
+    rendering.headed_rows = OnceCell::new();
     rendering.done = update.done;
     // Another, such as a long log, would be searched to its end for one on every update.
     if rendering.diff.request.opens_with_stat() {

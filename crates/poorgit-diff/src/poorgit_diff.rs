@@ -6,7 +6,8 @@ mod patch;
 pub mod selection;
 mod unified;
 
-use std::ops::RangeInclusive;
+use std::collections::HashMap;
+use std::ops::{Range, RangeInclusive};
 
 use osc1717e::{LineKind, Record};
 
@@ -552,28 +553,56 @@ fn from_line_record(line: &osc1717e::Line) -> Option<DiffLine> {
     })
 }
 
-/// The name of the entity row `row` belongs to by its entity record, from the breadcrumb record
-/// of the same entity and file at or above it, which is on the row heading the entity.
-pub fn entity_breadcrumb_at<R: AsRef<[Record]>>(records: &[R], row: usize) -> Option<&str> {
-    let entity = records
-        .get(row)?
-        .as_ref()
-        .iter()
-        .rev()
-        .find_map(|record| match record {
-            Record::Entity(entity) => Some(entity),
+/// Rows of one entity, one after the other, and the row that heads the entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadedRows {
+    /// The row with the entity's breadcrumb record: the first of `rows`, or one before them if
+    /// other entities' rows are between.
+    pub heading: usize,
+    pub breadcrumb: String,
+    /// Those that name no entity, such as one standing for lines left out, are among them if the
+    /// rows that do on both sides are.
+    pub rows: Range<usize>,
+}
+
+/// The rows of each entity that a row heads, by the records of every row, in order.
+pub fn headed_rows<'a>(rows: impl IntoIterator<Item = &'a [Record]>) -> Vec<HeadedRows> {
+    let mut headings = HashMap::new();
+    let mut headed: Vec<HeadedRows> = Vec::new();
+    let mut last = None;
+    for (index, records) in rows.into_iter().enumerate() {
+        let Some(entity) = records.iter().rev().find_map(|record| match record {
+            Record::Entity(entity) => Some((&*entity.id, &*entity.path)),
             _ => None,
-        })?;
-    records[..=row].iter().rev().find_map(|row| {
-        row.as_ref().iter().find_map(|record| match record {
-            Record::Breadcrumb(breadcrumb)
-                if breadcrumb.id == entity.id && breadcrumb.path == entity.path =>
-            {
-                Some(breadcrumb.breadcrumb.as_str())
+        }) else {
+            continue;
+        };
+        let breadcrumb = records.iter().find_map(|record| match record {
+            Record::Breadcrumb(heading) if (&*heading.id, &*heading.path) == entity => {
+                Some(&*heading.breadcrumb)
             }
             _ => None,
-        })
-    })
+        });
+        if let Some(breadcrumb) = breadcrumb {
+            headings.insert(entity, (index, breadcrumb));
+        } else if last == Some(entity)
+            && let Some(headed) = headed.last_mut()
+        {
+            headed.rows.end = index + 1;
+            continue;
+        }
+        last = headings
+            .get(&entity)
+            .map(|&(heading, breadcrumb): &(usize, &str)| {
+                headed.push(HeadedRows {
+                    heading,
+                    breadcrumb: breadcrumb.to_owned(),
+                    rows: index..index + 1,
+                });
+                entity
+            });
+    }
+    headed
 }
 
 #[cfg(test)]
@@ -920,47 +949,43 @@ mod tests {
     }
 
     #[test]
-    fn entity_breadcrumbs() {
-        let cart = "src/cart.ts::class::Cart::addItem";
-        let total = "src/cart.ts::function::total";
+    fn rows_under_each_entitys_heading() {
+        let entity = |id: &str| format!("1;s;1;{id};a.ts");
+        let heading = |id: &str, name: &str| {
+            row(&[
+                &format!("1;s;;{id};a.ts"),
+                &format!("1;b;{id};{name};a.ts"),
+                "1;e;3-4;3-4;a.ts",
+            ])
+        };
         let records = [
-            row(&["1;f;;;src/cart.ts"]),
-            row(&[
-                &format!("1;s;;{cart};src/cart.ts"),
-                &format!("1;b;{cart};Cart %E2%80%BA addItem;src/cart.ts"),
-                "1;e;3-4;3-4;src/cart.ts",
-            ]),
-            row(&[&format!("1;s;1;{cart};src/cart.ts"), "1;d;3;3;src/cart.ts"]),
+            row(&["1;f;;;a.ts"]),
+            heading("add", "Cart %E2%80%BA add"),
             row(&[]),
-            row(&[&format!("1;s;1;{cart};src/cart.ts"), "1;a;4;;src/cart.ts"]),
-            row(&[
-                &format!("1;s;;{total};src/cart.ts"),
-                &format!("1;b;{total};total;src/cart.ts"),
-                "1;e;9-9;9-9;src/cart.ts",
-            ]),
-            row(&[
-                &format!("1;s;;{total};src/other.ts"),
-                "1;c;9;9;src/other.ts",
-            ]),
+            row(&[&entity("add"), "1;d;3;3;a.ts"]),
+            row(&[]),
+            heading("total", "total"),
+            row(&[&entity("total"), "1;a;4;;a.ts"]),
+            row(&[&entity("add"), "1;a;5;;a.ts"]),
+            // The same id in another file, whose heading isn't there.
+            row(&["1;s;;add;b.ts", "1;c;9;9;b.ts"]),
+            row(&["1;s;;add;b.ts", "1;c;10;10;b.ts"]),
         ];
-        let scenarios = [
-            ("the header row", 1, Some("Cart › addItem")),
-            ("a row of the entity's body", 2, Some("Cart › addItem")),
-            ("a row below a row of no entity", 4, Some("Cart › addItem")),
-            ("the next entity's header", 5, Some("total")),
-            ("a row of no entity", 3, None),
-            ("a file header", 0, None),
-            (
-                "the same id in another file, whose header we don't have",
-                6,
-                None,
-            ),
-            ("past the end", 7, None),
-        ];
-        for (name, row, expected) in scenarios {
-            assert_eq!(entity_breadcrumb_at(&records, row), expected, "{name}");
-        }
+        let headed = |heading, breadcrumb: &str, rows| HeadedRows {
+            heading,
+            breadcrumb: breadcrumb.to_owned(),
+            rows,
+        };
+        assert_eq!(
+            headed_rows(records.iter().map(Vec::as_slice)),
+            [
+                headed(1, "Cart › add", 1..4),
+                headed(5, "total", 5..7),
+                headed(1, "Cart › add", 7..8),
+            ]
+        );
     }
+
     #[test]
     fn a_span_stands_for_every_change_line_in_it() {
         let span = line(
