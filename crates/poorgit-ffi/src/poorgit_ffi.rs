@@ -497,6 +497,16 @@ pub struct FfiDiffUpdate {
     pub done: bool,
     pub is_settled: bool,
     pub threads: Vec<FfiThreadRows>,
+    pub headed: Vec<FfiHeadedRows>,
+}
+
+pub type FfiHeadedRows = poorgit_bridge::HeadedRows;
+
+#[uniffi::remote(Record)]
+pub struct FfiHeadedRows {
+    pub heading: u32,
+    pub first_row: u32,
+    pub last_row: u32,
 }
 
 pub type FfiDiffThreads = poorgit_bridge::DiffThreads;

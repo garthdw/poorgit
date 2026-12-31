@@ -100,6 +100,12 @@ struct DiffView: View {
                                     }
                                 }
                                 .id(row.id)
+                                .onGeometryChange(for: Bool.self) {
+                                    let frame = $0.frame(in: .named(Self.space))
+                                    return frame.minY <= 0 && frame.maxY > 0
+                                } action: { isAtTop in
+                                    if isAtTop { model.viewTop.row = row.id }
+                                }
                                 .onAppear {
                                     if row.id == lastRow {
                                         model.readMoreDiff()
@@ -120,6 +126,7 @@ struct DiffView: View {
                 }
             }
             .coordinateSpace(.named(Self.space))
+            .overlay(alignment: .top) { PinnedHeading(model: model) }
             .onChange(of: model.rowToKeep) { _, kept in
                 guard let kept else { return }
                 model.rowToKeep = nil
@@ -197,6 +204,40 @@ private enum DiffGutter {
     }
 }
 
+/// The heading of the entity at the top of the view, once it has scrolled off.
+private struct PinnedHeading: View {
+    let model: PoorgitModel
+
+    var body: some View {
+        if let row = model.viewTop.row, let heading = model.heading(above: row), let line = heading.lines.first {
+            Button {
+                model.rowToKeep = RowOnScreen(row: heading.id, anchor: .top)
+            } label: {
+                DiffLineText(line: line)
+                    .padding(.leading, DiffGutter.width(isNative: false))
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .overlay(alignment: .bottom) { Divider() }
+            .help("Go to the start of this")
+        }
+    }
+}
+
+private struct DiffLineText: View {
+    let line: DiffRow.Line
+
+    var body: some View {
+        Text(line.text)
+            .font(Font(CellStyle.font))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
+            .padding(.leading, 6)
+            .background(line.background ?? .clear)
+    }
+}
+
 private struct DiffRowView<Drag: Gesture>: View {
     let row: DiffRow
     let isNative: Bool
@@ -222,13 +263,8 @@ private struct DiffRowView<Drag: Gesture>: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line.text)
-                        .font(Font(CellStyle.font))
+                    DiffLineText(line: line)
                         .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
-                        .padding(.leading, 6)
-                        .background(line.background ?? .clear)
                 }
             }
             .foregroundStyle(isNative && row.place?.kind == .hunkHeader ? .secondary : .primary)

@@ -93,6 +93,14 @@ final class RowFrames {
     }
 }
 
+/// The row at the top of the view. Observed apart from the model, for only what is pinned there to be
+/// drawn again as it scrolls.
+@Observable
+@MainActor
+final class ViewTop {
+    var row: Int?
+}
+
 /// A row, and where to put it in the view.
 struct RowOnScreen: Equatable {
     let row: Int

@@ -339,6 +339,29 @@ struct PoorgitModelTests {
         #expect(model.rowToKeep == nil, "what is added at the top shows")
     }
 
+    @Test func aHeadingIsAboveTheRowsOfItsEntityOnly() async throws {
+        let model = try await opened(repository(files: ["a": "one\n"]))
+        model.useRenderer(nil)
+        model.selectFiles(staged: false)
+        try await wait { model.isDrawn }
+        let rows = ["a", "heading", "one", "two", ""].enumerated().map { index, text in
+            let style = FfiStyle(
+                fg: .default, bg: .default, bold: false, italic: false, faint: false, inverse: false,
+                strikethrough: false, underline: false
+            )
+            let line = FfiDiffLine(spans: [FfiSpan(text: text, style: style, link: nil)], restStyle: nil)
+            return FfiDiffRow(index: UInt32(index), lines: [line], place: nil)
+        }
+        model.apply(.rendered(update: FfiDiffUpdate(
+            id: model.diffID, from: 0, rows: rows, done: true, isSettled: true, threads: [],
+            headed: [FfiHeadedRows(heading: 1, firstRow: 1, lastRow: 3)]
+        )))
+        #expect((0...5).map { model.heading(above: $0)?.id } == [nil, nil, 1, 1, nil, nil])
+
+        model.selectFiles(staged: true)
+        #expect(model.heading(above: 2) == nil, "of the diff before")
+    }
+
     @Test func uncommittedChangesAreReadWithoutScrolling() async throws {
         let lines = (1...3000).map { "line \($0)\n" }.joined()
         let model = try await opened(repository(files: ["a": lines]))
