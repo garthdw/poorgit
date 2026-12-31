@@ -159,6 +159,7 @@ impl App {
         let Some(row) = self.row_under(pane, position) else {
             return effects;
         };
+        let page = self.page(pane);
         let rows = self.pane(pane).select_rows();
         let hunks = self.hunk_mode(pane, &rows);
         let shown = self.pane_mut(pane);
@@ -170,6 +171,10 @@ impl App {
                 from: row,
                 autoscroll: Autoscroll::default(),
             });
+        }
+        let shown = self.pane_mut(pane);
+        if shown.pinned_heading(page) == Some(row) {
+            shown.scroll_to(row);
         }
         effects
     }
@@ -199,9 +204,11 @@ impl App {
         let page = self.page(drag.pane);
         let shown = self.pane_mut(drag.pane);
         let in_view = pointer.clamp(0, isize::try_from(page).unwrap_or(isize::MAX) - 1);
+        let visible = shown.visible_rows(page);
         let row = shown
-            .row_at(in_view.unsigned_abs())
-            .or_else(|| shown.visible_rows(page).last());
+            .row_at(in_view.unsigned_abs(), page)
+            .map(|row| row.max(visible.start))
+            .or(visible.last());
         if let Some(row) = row.filter(|_| shown.selection.is_some()) {
             shown.selection = Some(selection::drag(drag.from, row));
         }
@@ -247,7 +254,8 @@ impl App {
         if !inner.contains(position) {
             return None;
         }
-        self.pane(pane).row_at(usize::from(position.y - inner.y))
+        self.pane(pane)
+            .row_at(usize::from(position.y - inner.y), self.page(pane))
     }
 
     /// The OSC 8 link of `pane`'s text at `position`, if any.
@@ -255,7 +263,8 @@ impl App {
         let area = self
             .diff_area(pane)
             .filter(|area| area.contains(position))?;
-        let (row, line) = self.pane(pane).line_at((position.y - area.y).into())?;
+        let (row, line) =
+            (self.pane(pane)).line_at((position.y - area.y).into(), self.page(pane))?;
         let mut columns = self.pane(pane).left + usize::from(position.x - area.x);
         let (_, format) = row.line(line).find(|(text, _)| {
             let width = text.width();

@@ -21,6 +21,17 @@ Stacked, the focused pane weighs `gui.expandedMainPaneWeight` against the other'
 
 A pane that grows, as the staged pane's fit or the focus changes, reads on to its new height. A render asks for the section's rows rather than the pane's, so a change of height doesn't render it again.
 
+## Pinned headings
+
+While the view's first row is inside an entity whose heading has scrolled off, that heading, the row with the entity's `b` record, is drawn over it (`DiffPane::pinned_heading`). A row that names no entity, such as semdiff's `⋯ 3 unchanged lines`, counts as inside if the rows that do on both sides of it name the same one, so the heading doesn't come and go.
+
+- The heading covers the row instead of pushing the diff down, so scrolling by a row always moves the diff by one.
+- What brings a row to the top of the view, such as a step, a page or a search, scrolls one row less where a heading would cover it (`Rendering::offset_at_top`).
+- A click on the pinned heading goes to it, and dragging over it selects no further than the rows in view.
+- A pane of fewer than `PINNED_FROM` rows pins nothing, to leave room for the diff.
+
+The desktop app pins only the file's name.
+
 ## Reading ahead
 
 A render stops once it has the rows asked for, and `DiffPane::read_more` asks for more as the view nears the last of them. The scrollbar goes by the rows read, so its thumb would shrink with each batch. A diff is therefore read on in the background, twice as far each time, up to `READ_AHEAD` rows. Past that it is read as the view nears the end, as a generated file can take hundreds of megabytes.

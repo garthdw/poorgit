@@ -27,6 +27,9 @@ const READ_AHEAD: usize = 100_000;
 /// place of the one shown, at most, so that an edit shows without a noticeable wait.
 const READ_AGAIN: usize = 10_000;
 
+/// The fewest rows a view has for a heading to stay at its top, so that it leaves room for the diff.
+const PINNED_FROM: usize = 4;
+
 /// A diff as its renderer has printed it so far.
 #[derive(Debug)]
 pub struct Rendering {
@@ -111,14 +114,33 @@ impl Rendering {
         Some((row, screen_row - self.top(row)))
     }
 
-    /// The rows on screen in a view `page` rows tall at `offset`.
+    /// The row heading the entity at the top of a view `page` rows tall at `offset`, if it has
+    /// scrolled off. It is shown over the view's first row.
+    fn pinned_heading(&self, offset: usize, page: usize) -> Option<usize> {
+        if page < PINNED_FROM {
+            return None;
+        }
+        let row = self.row_at(offset)?;
+        let heading = self.headed_at(row)?.heading;
+        (heading < row).then_some(heading)
+    }
+
+    /// The offset that has `screen_row` at the top of a view `page` rows tall, below any heading
+    /// pinned there.
+    pub fn offset_at_top(&self, screen_row: usize, page: usize) -> usize {
+        screen_row - usize::from(self.pinned_heading(screen_row, page).is_some())
+    }
+
+    /// The rows on screen in a view `page` rows tall at `offset`, but for a pinned heading and
+    /// what is under it.
     pub fn visible_rows(&self, offset: usize, page: usize) -> Range<usize> {
+        let covered = usize::from(self.pinned_heading(offset, page).is_some());
         let end = |screen_row| {
             self.row_at(screen_row)
                 .map_or(self.diff.rows().len(), |row| row + 1)
         };
-        self.row_at(offset).unwrap_or(self.diff.rows().len())
-            ..end((offset + page).saturating_sub(1))
+        self.row_at(offset + covered)
+            .unwrap_or(self.diff.rows().len())..end((offset + page).saturating_sub(1))
     }
 }
 
@@ -536,7 +558,7 @@ impl DiffPane {
     /// Selects the line of a match in a view `page` rows tall, and shows it unless it is on
     /// screen already, sideways too if lines run on past a view `columns` wide.
     pub fn go_to_match(&mut self, to: Match, page: usize, columns: Option<usize>) -> Vec<Effect> {
-        let top = self.row_at(0).filter(|_| to == Match::Nearest);
+        let top = (self.visible_rows(page).next()).filter(|_| to == Match::Nearest);
         let cursor = self.selection.map(|selection| selection.cursor).or(top);
         let (Some(search), Some(shown)) = (&mut self.search, &self.shown) else {
             return vec![];
@@ -576,6 +598,7 @@ impl DiffPane {
                 };
             }
         }
+        self.uncover(first, page);
         self.read_more(page)
     }
 
@@ -651,16 +674,36 @@ impl DiffPane {
         self.shown.as_ref().is_some_and(Rendering::has_entities)
     }
 
-    /// The row of the rendering on the view's `screen_row`.
-    pub fn row_at(&self, screen_row: usize) -> Option<usize> {
-        self.shown.as_ref()?.row_at(self.offset + screen_row)
+    /// The row heading the entity at the top of a view `page` rows tall, if it has scrolled off.
+    pub fn pinned_heading(&self, page: usize) -> Option<usize> {
+        self.shown.as_ref()?.pinned_heading(self.offset, page)
     }
 
-    /// The row of the rendering on the view's `screen_row`, and which of its lines that is.
-    pub fn line_at(&self, screen_row: usize) -> Option<(&Row, usize)> {
-        let shown = self.shown.as_ref()?;
-        let (row, line) = shown.line_at(self.offset + screen_row)?;
-        Some((shown.diff.rows().get(row)?, line))
+    /// Scrolls up from `screen_row` of the rendering if a pinned heading covers it.
+    fn uncover(&mut self, screen_row: usize, page: usize) {
+        if let Some(shown) = (self.shown.as_ref()).filter(|_| self.offset == screen_row) {
+            self.offset = shown.offset_at_top(screen_row, page);
+        }
+    }
+
+    /// The row of the rendering on `screen_row` of a view `page` rows tall, and which of its lines
+    /// that is.
+    fn index_at(&self, screen_row: usize, page: usize) -> Option<(usize, usize)> {
+        match self.pinned_heading(page).filter(|_| screen_row == 0) {
+            Some(heading) => Some((heading, 0)),
+            None => self.shown.as_ref()?.line_at(self.offset + screen_row),
+        }
+    }
+
+    /// The row of the rendering on `screen_row` of a view `page` rows tall.
+    pub fn row_at(&self, screen_row: usize, page: usize) -> Option<usize> {
+        self.index_at(screen_row, page).map(|(row, _)| row)
+    }
+
+    /// As `row_at`, with which of the row's lines is there.
+    pub fn line_at(&self, screen_row: usize, page: usize) -> Option<(&Row, usize)> {
+        let (row, line) = self.index_at(screen_row, page)?;
+        Some((self.shown.as_ref()?.diff.rows().get(row)?, line))
     }
 
     /// The rows of the rendering on screen in a view `page` rows tall.
@@ -677,12 +720,15 @@ impl DiffPane {
             return 0;
         };
         let to = if down {
-            let below = shown.top(row + 1) + page;
+            let below = shown.offset_at_top(shown.top(row + 1), page) + page;
             let whole = shown.ends.partition_point(|&end| end <= below);
             whole.saturating_sub(1).max(row + 1)
         } else {
             let above = shown.top(row).saturating_sub(page);
-            let whole = (0..row).find(|&row| shown.top(row) >= above);
+            let whole = (0..row).find(|&row| {
+                let top = shown.top(row);
+                top >= above && shown.offset_at_top(top, page) >= above
+            });
             whole.unwrap_or(row.saturating_sub(1))
         };
         to.cast_signed() - row.cast_signed()
@@ -692,21 +738,27 @@ impl DiffPane {
     /// `page` rows tall and goes on that way.
     pub fn offset_paged(&self, offset: usize, page: usize, down: bool) -> Option<usize> {
         let cursor = self.selection?.cursor;
-        let row = self.shown.as_ref()?.screen_rows(cursor..cursor + 1);
-        let last = row.end.checked_sub(page).filter(|&last| last > row.start)?;
+        let shown = self.shown.as_ref()?;
+        let row = shown.screen_rows(cursor..cursor + 1);
+        let start = shown.offset_at_top(row.start, page);
+        let last = row.end.checked_sub(page).filter(|&last| last > start)?;
         if down {
-            Some((offset + page).clamp(row.start, last)).filter(|&paged| paged > offset)
+            let next = shown.offset_at_top(offset + page, page);
+            Some(next.clamp(start, last)).filter(|&paged| paged > offset)
         } else {
-            Some(offset.saturating_sub(page).clamp(row.start, last)).filter(|&paged| paged < offset)
+            let covered = offset - shown.offset_at_top(offset, page);
+            let previous = (offset + covered).saturating_sub(page);
+            Some(previous.clamp(start, last)).filter(|&paged| paged < offset)
         }
     }
 
-    /// The rows of the screen that the selected block takes, up to the next block, if they are more
-    /// than a view `page` rows tall shows.
+    /// The rows of the screen that the selected block takes, up to the next block and with any
+    /// heading pinned over it, if they are more than a view `page` rows tall shows.
     fn tall_block(&self, page: usize) -> Option<Range<usize>> {
         let shown = self.shown.as_ref()?;
         let rows = selection::rows_to_read(self.selection?, &shown.select_rows())?;
-        Some(shown.screen_rows(rows)).filter(|rows| rows.len() > page)
+        let rows = shown.screen_rows(rows);
+        Some(shown.offset_at_top(rows.start, page)..rows.end).filter(|rows| rows.len() > page)
     }
 
     /// The `tall_block`, if a view `page` rows tall shows some of it.
@@ -765,14 +817,17 @@ impl DiffPane {
             } else {
                 before.cursor..before.cursor + 1
             };
+            let after = shown.screen_rows(after);
+            let top = after.start;
             self.offset = scrolling::step_into_view(
                 self.offset,
                 page,
                 shown.height(),
                 shown.screen_rows(before),
-                shown.screen_rows(after),
+                after,
                 scroll_off,
             );
+            self.uncover(top, page);
         }
         self.selection = Some(selection);
         self.read_more(page)
@@ -785,7 +840,9 @@ impl DiffPane {
             && let Some(rows) = selection.rows_moved(before)
         {
             let rows = shown.screen_rows(rows);
+            let top = rows.start;
             self.offset = scrolling::scroll_into_view(self.offset, page, rows);
+            self.uncover(top, page);
         }
         self.read_more(page)
     }

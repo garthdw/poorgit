@@ -864,7 +864,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     let width = app.diff_area(id).map_or(0, |area| area.width.into());
     let lines: Vec<Line> = match &pane.shown {
         Some(_) => (0..height)
-            .map_while(|screen_row| pane.line_at(screen_row))
+            .map_while(|screen_row| pane.line_at(screen_row, height))
             .map(|(row, line)| diff_line(row, line, pane.left, width))
             .collect(),
         None if pane.loading => vec![Line::styled("loading...", app.theme.default_text)],
@@ -876,8 +876,13 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     }
     if let Some(marks) = marks {
         let marks: Vec<Line> = (0..height)
-            .map_while(|screen_row| marks.get(pane.row_at(screen_row)? - visible.start))
-            .cloned()
+            .map_while(|screen_row| pane.row_at(screen_row, height))
+            .map(|row| {
+                // A pinned heading is above the rows that have marks.
+                let mark = row.checked_sub(visible.start);
+                mark.and_then(|row| marks.get(row)).cloned()
+            })
+            .map(Option::unwrap_or_default)
             .collect();
         let gutter = Rect {
             width: GUTTER_WIDTH,
@@ -910,7 +915,9 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         // A row may go on for many lines, so it is searched once.
         let mut searched = None;
         for (y, area) in area.rows().enumerate() {
-            let (Some(index), Some((row, line))) = (pane.row_at(y), pane.line_at(y)) else {
+            let (Some(index), Some((row, line))) =
+                (pane.row_at(y, height), pane.line_at(y, height))
+            else {
                 break;
             };
             let (_, marks) = match searched.take_if(|(searched, _)| *searched == index) {
@@ -1681,11 +1688,20 @@ fn selected_in_view(app: &App, id: PaneId, height: usize) -> Vec<Range<usize>> {
         return Vec::new();
     };
     let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
+    let pinned = pane.pinned_heading(height);
     shown
         .selected_runs(selection)
         .into_iter()
-        .map(|run| shown.screen_rows(run))
-        .map(|selected| in_view(selected.start)..in_view(selected.end))
+        .map(|run| {
+            let selected = shown.screen_rows(run.clone());
+            let (start, end) = (in_view(selected.start), in_view(selected.end));
+            // The view's first row is the heading's, rather than that of the row under it.
+            match pinned {
+                Some(heading) if run.contains(&heading) => start..end.max(1),
+                Some(_) => start.max(1)..end,
+                None => start..end,
+            }
+        })
         .filter(|run| !run.is_empty())
         .collect()
 }

@@ -34,7 +34,7 @@ weight: 30
 
    `semdiff stage` needs semdiff 0.3.0 or later. With an older semdiff, use `entityPatchCommand` in its place, and `semdiff patch` in place of `semdiff stage`. `--order` needs a semdiff later than 0.3.0. Leave `fileOrderCommand` out with an older one.
 
-3. Start poorgit, and select a changed file. Each changed function has a heading of its own.
+3. Start poorgit, and select a changed file. Each changed function has a heading of its own, which stays at the top of the diff while you scroll through the function. Click it there to go back to the start of the function.
 
 If you see git's plain diff instead, run `semdiff --version` in the same shell to check that poorgit can find it.
 
