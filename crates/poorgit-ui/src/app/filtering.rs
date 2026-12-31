@@ -120,7 +120,7 @@ impl App {
         }
         effects.extend(self.filter_branch_commits());
         self.focus_commits(|_, _, _| {});
-        effects.extend(self.relaid_out());
+        effects.extend(self.show_selected_diff());
         effects
     }
 
@@ -143,7 +143,7 @@ impl App {
         } else {
             self.commits.listed.list.scroll_as_little(len, height);
         }
-        let mut effects = self.relaid_out();
+        let mut effects = self.show_selected_diff();
         effects.extend(self.filter_branch_commits());
         effects
     }

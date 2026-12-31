@@ -1301,6 +1301,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.main_focused.then_some(self.focused_pane);
         let side_view = (self.focused, self.view(self.focused));
+        let panel_heights = Panel::ALL.map(|panel| self.panel_height(panel));
         let typed = matches!(
             message,
             Message::Key(_) | Message::KeyRepeat(_) | Message::Mouse { .. }
@@ -1321,6 +1322,7 @@ impl App {
         }
         let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
+        self.keep_selections_in_view(panel_heights);
         if typed {
             self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
         }
@@ -1379,13 +1381,23 @@ impl App {
         effects
     }
 
-    /// Keeps the files' selection in view, and renders the diff again to its pane's new size,
-    /// once the windows have moved.
-    fn relaid_out(&mut self) -> Vec<Effect> {
-        let rows = self.files.tree.rows().len();
-        let height = self.panel_height(Panel::Files);
-        self.files_list.scroll_as_little(rows, height);
-        self.show_selected_diff()
+    /// Keeps the selection of each panel whose height was another of `heights` in view, unless
+    /// the wheel had taken it away.
+    fn keep_selections_in_view(&mut self, heights: [usize; 5]) {
+        for (panel, before) in Panel::ALL.into_iter().zip(heights) {
+            let (len, height) = (self.list_len(panel), self.panel_height(panel));
+            if height == before || height == 0 {
+                continue;
+            }
+            if let Some(list) = self.list_mut(panel) {
+                let shown = list.offset..list.offset + before;
+                if before == 0 || shown.contains(&list.selected) {
+                    list.scroll_as_little(len, height);
+                } else {
+                    list.clamp(len, height);
+                }
+            }
+        }
     }
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
@@ -1398,7 +1410,7 @@ impl App {
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
-                return self.relaid_out();
+                return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             Message::Core(Event::ConflictsResolved(stop)) => self.offer_to_continue(stop),
@@ -2508,7 +2520,7 @@ impl App {
         } else {
             self.screen_mode.previous()
         };
-        self.relaid_out()
+        self.show_selected_diff()
     }
 }
 

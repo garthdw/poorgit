@@ -2386,3 +2386,19 @@ pub(super) fn keybindings(app: &App) -> Vec<(&'static str, String, String)> {
         })
         .collect()
 }
+
+#[test]
+fn keeps_each_panels_selection_in_view_as_the_screen_shrinks() {
+    let mut app = commits_panel(40);
+    for _ in 0..8 {
+        key(&mut app, "j");
+    }
+    key(&mut app, "2");
+    app.update(Message::Resize {
+        width: 120,
+        height: 30,
+    });
+    let list = app.list(Panel::Commits).expect("the commits");
+    let height = app.panel_height(Panel::Commits);
+    assert!((list.offset..list.offset + height).contains(&list.selected));
+}
