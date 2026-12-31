@@ -53,7 +53,7 @@ use crate::command_log::CommandLog;
 use crate::commits::CommitList;
 use crate::icons::Icons;
 use crate::keybindings::Key;
-use crate::layout::{self, Panel};
+use crate::layout::{self, Fitted, Panel, SidePanels};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
@@ -1301,6 +1301,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.main_focused.then_some(self.focused_pane);
         let side_view = (self.focused, self.view(self.focused));
+        let panel_heights = self.panel_heights();
         let typed = matches!(
             message,
             Message::Key(_) | Message::KeyRepeat(_) | Message::Mouse { .. }
@@ -1321,6 +1322,7 @@ impl App {
         }
         let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
+        self.keep_selections_in_view(panel_heights);
         if typed {
             self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
         }
@@ -1379,13 +1381,24 @@ impl App {
         effects
     }
 
-    /// Keeps the files' selection in view, and renders the diff again to its pane's new size,
-    /// once the windows have moved.
-    fn relaid_out(&mut self) -> Vec<Effect> {
-        let rows = self.files.tree.rows().len();
-        let height = self.panel_height(Panel::Files);
-        self.files_list.scroll_as_little(rows, height);
-        self.show_selected_diff()
+    /// Keeps the selection of each panel whose height was another of `heights` in view, unless
+    /// the wheel had taken it away.
+    fn keep_selections_in_view(&mut self, heights: [usize; 5]) {
+        let changed = (Panel::ALL.into_iter().zip(heights)).zip(self.panel_heights());
+        for ((panel, before), height) in changed {
+            if height == before || height == 0 {
+                continue;
+            }
+            let len = self.list_len(panel);
+            if let Some(list) = self.list_mut(panel) {
+                let shown = list.offset..list.offset + before;
+                if before == 0 || shown.contains(&list.selected) {
+                    list.scroll_as_little(len, height);
+                } else {
+                    list.clamp(len, height);
+                }
+            }
+        }
     }
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
@@ -1398,7 +1411,7 @@ impl App {
             Message::Resize { width, height } => {
                 self.width = width;
                 self.height = height;
-                return self.relaid_out();
+                return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
             Message::Core(Event::ConflictsResolved(stop)) => self.offer_to_continue(stop),
@@ -1767,7 +1780,7 @@ impl App {
         effects.extend(self.carry_on_after_staging(self.focused_pane));
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
-        self.files_list.clamp(self.files.tree.rows().len(), height);
+        self.files_list.clamp(self.files.tree.row_count(), height);
         let compared = self.comparison.as_ref().filter(|it| it.can_move());
         effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
@@ -2349,7 +2362,7 @@ impl App {
     pub fn list_len(&self, panel: Panel) -> usize {
         let view = self.view(panel);
         match self.tree(view) {
-            Some((tree, _)) => tree.rows().len(),
+            Some((tree, _)) => tree.row_count(),
             None => self.listed(view).map_or(0, List::len),
         }
     }
@@ -2390,12 +2403,17 @@ impl App {
 
     /// How many rows of its list `panel` shows.
     fn panel_height(&self, panel: Panel) -> usize {
-        match (self.view(panel), &self.branch_commits) {
-            (View::BranchCommits, Some(branch_commits)) => {
-                self.branch_commits_height(branch_commits.local_from.is_some())
-            }
-            _ => usize::from(layout::inner(self.areas().panel(panel)).height),
-        }
+        self.panel_height_in(&self.areas(), panel)
+    }
+
+    fn panel_heights(&self) -> [usize; 5] {
+        let areas = self.areas();
+        Panel::ALL.map(|panel| self.panel_height_in(&areas, panel))
+    }
+
+    fn panel_height_in(&self, areas: &layout::Areas, panel: Panel) -> usize {
+        let rows = usize::from(layout::inner(areas.panel(panel)).height);
+        rows.saturating_sub(self.headings_in(self.view(panel)))
     }
 
     /// The Nerd Font icons to show, as `gui.nerdFontsVersion` has it.
@@ -2435,7 +2453,7 @@ impl App {
     pub fn areas(&self) -> layout::Areas {
         layout::areas(
             Rect::new(0, 0, self.width, self.height),
-            self.focused,
+            &self.side_panels(),
             self.main_focused || self.command_log.focused,
             self.screen_mode,
             &self.config.gui,
@@ -2443,6 +2461,33 @@ impl App {
             self.command_log
                 .window_height(self.height, self.config.gui.command_log_size),
         )
+    }
+
+    /// The side panels, each limited to its rows while one shows what was opened in it, such as a
+    /// pull request's files, which has a better use for the room.
+    fn side_panels(&self) -> SidePanels {
+        let opened = Panel::ALL.map(|panel| self.view(panel).is_subview());
+        SidePanels {
+            focused: self.focused,
+            fitted: opened.contains(&true).then(|| Fitted {
+                opened,
+                needed: Panel::ALL.map(|panel| self.needed_height(panel)),
+            }),
+        }
+    }
+
+    /// The height that shows all of `panel`'s list, or only its title if it is empty.
+    fn needed_height(&self, panel: Panel) -> Option<u16> {
+        self.list(panel)?;
+        let view = self.view(panel);
+        let rows = match self.list_len(panel) {
+            // An empty subview may still be loading.
+            0 if view.is_subview() || panel == self.focused => return None,
+            0 => return Some(1),
+            len if view == View::Commits => len + self.rows_to_drag_among(),
+            len => len + self.headings_in(view),
+        };
+        Some(u16::try_from(rows + 2).unwrap_or(u16::MAX))
     }
 
     /// The rows the command log shows.
@@ -2508,7 +2553,7 @@ impl App {
         } else {
             self.screen_mode.previous()
         };
-        self.relaid_out()
+        self.show_selected_diff()
     }
 }
 
@@ -2574,9 +2619,6 @@ pub struct BranchCommits {
     /// diverged.
     pub local_from: Option<usize>,
 }
-
-/// The headings above the remote and the local commits of two branches that diverged.
-const DIVERGENCE_HEADINGS: usize = 2;
 
 impl BranchCommits {
     /// Reads them again.

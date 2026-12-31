@@ -593,7 +593,7 @@ impl App {
         match changed {
             Ok(true) => {
                 let height = self.panel_height(Panel::Files);
-                let rows = self.files.tree.rows().len();
+                let rows = self.files.tree.row_count();
                 self.files_list.scroll_to_selection(rows, height);
             }
             Ok(false) => {}
@@ -651,7 +651,7 @@ impl App {
         });
         if is_untouched {
             list.selected = 0;
-            list.scroll_to_selection(tree.rows().len(), height);
+            list.scroll_to_selection(tree.row_count(), height);
         }
     }
 
@@ -779,7 +779,7 @@ impl App {
         let height = self.panel_height(self.focused);
         if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
             tree.toggle_collapsed(list.selected);
-            list.scroll_to_selection(tree.rows().len(), height);
+            list.scroll_to_selection(tree.row_count(), height);
         }
     }
 

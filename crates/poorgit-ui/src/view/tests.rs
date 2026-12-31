@@ -2507,7 +2507,7 @@ fn scrolls_a_panels_tabs_to_the_one_shown() -> Result<(), Box<dyn std::error::Er
         (40, Tags, "╭─[3]─Local branches - Remotes - Tags ─╮"),
         (40, PullRequests, "╭─[3]─… Remotes - Tags - Pull requests─╮"),
         // So low, the panel is a line, whose end the count takes.
-        (20, Local, "╶─[3]─Local branches - Remotes -0 of 0─╴"),
+        (20, Local, "╶─[3]─Local branches - Remotes…─0 of 0─╴"),
         (20, Tags, "╶─[3]─…ranches - Remotes - Tags─0 of 0─╴"),
     ] {
         let mut app = app_with_file(*b" M", 120, height);
@@ -2625,11 +2625,7 @@ fn draws_a_one_row_panel_as_a_line_with_its_title_and_count()
     let row: String = (area.x..area.right())
         .map(|x| buffer[(x, area.y)].symbol())
         .collect();
-    assert!(row.starts_with("╶─[3]─Local"), "{row}");
-    assert!(
-        row.ends_with(" 0 of 0─╴"),
-        "the count, over the title: {row}"
-    );
+    assert_eq!(row, "╶─[3]─Loca…─0 of 0─╴");
     Ok(())
 }
 

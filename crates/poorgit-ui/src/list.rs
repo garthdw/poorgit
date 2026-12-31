@@ -509,7 +509,7 @@ pub fn rebuild_tree_in_view<T: AsRef<FileTree> + AsMut<FileTree>, R>(
     rebuild: impl FnOnce(&mut T) -> R,
 ) -> R {
     let result = rebuild_tree(files, list, rebuild);
-    list.scroll_to_selection(files.as_ref().rows().len(), height);
+    list.scroll_to_selection(files.as_ref().row_count(), height);
     result
 }
 

@@ -1030,6 +1030,17 @@ impl App {
         rows
     }
 
+    /// How many rows dragging commits adds at most. The commits panel keeps room for them even with
+    /// none dragged, since its rows would otherwise move under the pointer.
+    pub(super) fn rows_to_drag_among(&self) -> usize {
+        // A panel this long has no room to keep, and finding the branches takes a while.
+        if self.commits.listed.items.len() >= self.height.into() {
+            return 0;
+        }
+        let branches: usize = self.update_ref_branches().iter().map(Vec::len).sum();
+        branches + 1
+    }
+
     /// Where the commits of `drag` go if dropped with the pointer `pointer` rows below the
     /// commits panel's top, as the fork's `commitDragDestination`: above the row pointed at if
     /// it is above them, below it if below, `None` where they would stay where they are.

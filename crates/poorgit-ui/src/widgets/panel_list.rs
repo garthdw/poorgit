@@ -57,11 +57,16 @@ impl PanelList<'_> {
             .collect();
         let text = Paragraph::new(lines).style(theme.default_text);
         frame.render_widget(text.block(panel_block(self.border, area.height)), area);
-        // On a squashed panel's only row, the count is over the end of the title.
+        // On a squashed panel's only row, the count follows the title.
         let covered = (self.selection.as_ref())
             .filter(|_| area.height == 1)
             .map_or(0, |selection| selection.count.len() + 1);
-        let title = title(usize::from(area.width).saturating_sub(4 + covered));
+        let room = usize::from(area.width).saturating_sub(4 + covered);
+        let mut title = title(room);
+        if covered > 0 && title.width() > room {
+            title = scrolled(&title, 0, room.saturating_sub(1));
+            title.push_span("…");
+        }
         draw_title(frame, area, title, self.border);
         if let Some(subtitle) = self.subtitle {
             draw_subtitle(frame, area, subtitle, self.border);

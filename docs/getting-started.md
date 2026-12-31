@@ -30,6 +30,8 @@ The panels on the left show the status, files, branches, commits and stash. The 
 - Press `?` to list the keys that work where you are.
 - Press `+` to give what has focus more of the screen, and again for all of it. A third `+`, or `_`, goes back.
 
+When you open something in a panel, such as the files of a commit or pull request, the other panels shrink to fit their rows. An empty one shrinks to its title, until you focus it.
+
 The mouse works too: click a row to select it, and scroll a panel to move through it.
 
 ## Make a commit

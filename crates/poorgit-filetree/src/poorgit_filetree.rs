@@ -209,11 +209,28 @@ impl Node {
             depth,
             directory_segments,
         });
-        if !self.children.is_empty() && !collapsed.contains(&self.internal_path) {
+        let children = self.shown_children(collapsed);
+        if !children.is_empty() {
             let directory_segments = segments(self.internal_path.as_bstr()).len();
-            for child in &self.children {
+            for child in children {
                 child.push_rows(depth + 1, directory_segments, collapsed, rows);
             }
+        }
+    }
+
+    /// How many rows `push_rows` adds.
+    fn row_count(&self, collapsed: &HashSet<BString>) -> usize {
+        let children = self.shown_children(collapsed).iter();
+        1 + children
+            .map(|child| child.row_count(collapsed))
+            .sum::<usize>()
+    }
+
+    fn shown_children(&self, collapsed: &HashSet<BString>) -> &[Node] {
+        if self.children.is_empty() || collapsed.contains(&self.internal_path) {
+            &[]
+        } else {
+            &self.children
         }
     }
 
@@ -459,6 +476,12 @@ impl FileTree {
             child.push_rows(0, 0, &self.collapsed, &mut rows);
         }
         rows
+    }
+
+    /// How many `rows` there are, without listing them.
+    pub fn row_count(&self) -> usize {
+        let children = self.root.children.iter();
+        children.map(|child| child.row_count(&self.collapsed)).sum()
     }
 
     /// The nodes of `rows`, less those inside a directory among them, as lazygit's
@@ -1045,6 +1068,7 @@ mod tests {
 
     /// Each visible row as its indentation, path, and a `/` for a directory.
     fn render(tree: &FileTree) -> Vec<String> {
+        assert_eq!(tree.row_count(), tree.rows().len());
         tree.rows()
             .iter()
             .map(|row| {

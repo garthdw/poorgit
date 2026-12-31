@@ -9,6 +9,8 @@ use ratatui::widgets::Block;
 /// lazygit's thresholds for squashing the side panels, at its default five.
 const MIN_HEIGHT_FOR_NORMAL_LAYOUT: u16 = 28;
 const MIN_HEIGHT_FOR_TALL_SQUASHED_PANELS: u16 = 21;
+/// The rows a panel that needs more keeps while the focused one takes what it needs.
+const MIN_HEIGHT_BESIDE_FOCUSED: u16 = 5;
 /// lazygit shares the width out in 120ths, so its default `gui.sidePanelWidth` of 0.3333 gives
 /// the side panels 40 of them.
 const WIDTH_WEIGHTS: f64 = 120.0;
@@ -64,6 +66,28 @@ impl Areas {
     }
 }
 
+/// What the side panels' heights depend on.
+pub struct SidePanels {
+    pub focused: Panel,
+    /// Set while a panel shows what was opened in it.
+    pub fitted: Option<Fitted>,
+}
+
+impl SidePanels {
+    fn opened_in(&self, panel: Panel) -> bool {
+        (self.fitted.as_ref()).is_some_and(|fitted| fitted.opened.get(panel.index()) == Some(&true))
+    }
+}
+
+/// How the side panels make room for what was opened in some of them.
+pub struct Fitted {
+    /// Those it was opened in, by `Panel::index`, the first of which takes the rows left over if
+    /// none has a use for them.
+    pub opened: [bool; 5],
+    /// The most rows each has a use for, by `Panel::index`, where that limits it.
+    pub needed: [Option<u16>; 5],
+}
+
 /// lazygit's default window arrangement: side panels on the left, the main pane on the right,
 /// and the options bar along the bottom. Diff panes `side_by_side` take the side panels' room.
 /// Out of the normal `screen_mode`, the focused side panel shows alone, and the side panels make
@@ -72,7 +96,7 @@ impl Areas {
 /// the full mode would hide while it has focus.
 pub fn areas(
     area: Rect,
-    focused: Panel,
+    side_panels: &SidePanels,
     main_window_focused: bool,
     screen_mode: ScreenMode,
     gui: &poorgit_config::Gui,
@@ -109,11 +133,18 @@ pub fn areas(
     let expanded = gui
         .expand_focused_side_panel
         .then_some(gui.expanded_side_panel_weight);
-    let sizes = Panel::ALL.map(|panel| match screen_mode {
-        ScreenMode::Normal => side_size(panel, focused, expanded, side.height),
-        _ if panel == focused => Size::Weight(1),
-        _ => Size::Fixed(0),
-    });
+    let focused = side_panels.focused;
+    let sizes = match screen_mode {
+        ScreenMode::Normal => {
+            let sizes =
+                Panel::ALL.map(|panel| side_size(panel, side_panels, expanded, side.height));
+            match &side_panels.fitted {
+                Some(fitted) => fit(sizes, focused, fitted, side),
+                None => sizes,
+            }
+        }
+        _ => Panel::ALL.map(|panel| Size::Weight((panel == focused).into())),
+    };
     let (main, extras) = match extras_height {
         Some(height) if !main.is_empty() => {
             let [main, extras] = split(
@@ -133,13 +164,15 @@ pub fn areas(
     }
 }
 
-/// `panel`'s height in lazygit's side panel arrangement, the `focused` one weighing `expanded`
-/// where it is set, as `gui.expandFocusedSidePanel` has it.
-fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -> Size {
+/// `panel`'s height in lazygit's side panel arrangement, the focused one weighing `expanded`
+/// where it is set, as `gui.expandFocusedSidePanel` has it. The files of a stash entry have a share
+/// of the room without focus too.
+fn side_size(panel: Panel, side_panels: &SidePanels, expanded: Option<u16>, height: u16) -> Size {
+    let focused = side_panels.focused;
     if height >= MIN_HEIGHT_FOR_NORMAL_LAYOUT {
         return match panel {
             Panel::Status => Size::Fixed(3),
-            Panel::Stash if panel != focused => Size::Fixed(3),
+            Panel::Stash if panel != focused && !side_panels.opened_in(panel) => Size::Fixed(3),
             _ if panel == focused => Size::Weight(expanded.unwrap_or(1)),
             _ => Size::Weight(1),
         };
@@ -151,6 +184,45 @@ fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -
     } else {
         Size::Fixed(1)
     }
+}
+
+/// `sizes`, with no panel in `side` taller than it needs to be, and the `focused` one as tall as
+/// that if the others leave room.
+fn fit(mut sizes: [Size; 5], focused: Panel, fitted: &Fitted, side: Rect) -> [Size; 5] {
+    let kept_by_others: u16 = (Panel::ALL.into_iter().zip(sizes).zip(fitted.needed))
+        .filter(|((panel, _), _)| *panel != focused)
+        .map(|((_, size), needed)| {
+            let kept = match size {
+                Size::Fixed(height) => height,
+                Size::Weight(_) => MIN_HEIGHT_BESIDE_FOCUSED,
+            };
+            needed.map_or(kept, |needed| needed.min(kept))
+        })
+        .sum();
+    if let Some(size) = sizes.get_mut(focused.index())
+        && let Some(Some(needed)) = fitted.needed.get(focused.index())
+    {
+        *size = Size::Fixed(side.height.saturating_sub(kept_by_others).min(*needed));
+    }
+    // What one leaves goes to the others, which can then be taller than they need.
+    loop {
+        let shares = split(side, Direction::Vertical, sizes);
+        let before = sizes;
+        for ((size, share), needed) in sizes.iter_mut().zip(shares).zip(fitted.needed) {
+            if let Some(needed) = needed.filter(|&needed| needed < share.height) {
+                *size = Size::Fixed(needed);
+            }
+        }
+        if sizes == before {
+            break;
+        }
+    }
+    let is_filled = sizes.iter().any(|size| matches!(size, Size::Weight(_)));
+    let first_opened = (sizes.iter_mut().zip(fitted.opened)).find(|(_, is_opened)| *is_opened);
+    if !is_filled && let Some((size, _)) = first_opened {
+        *size = Size::Weight(1);
+    }
+    sizes
 }
 
 /// A window's size in lazygit's boxlayout: fixed, or a weight of the room the fixed ones leave.
