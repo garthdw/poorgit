@@ -53,7 +53,7 @@ use crate::command_log::CommandLog;
 use crate::commits::CommitList;
 use crate::icons::Icons;
 use crate::keybindings::Key;
-use crate::layout::{self, Panel};
+use crate::layout::{self, Panel, SidePanels};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
 use crate::merge_conflicts::MergeView;
@@ -2447,7 +2447,7 @@ impl App {
     pub fn areas(&self) -> layout::Areas {
         layout::areas(
             Rect::new(0, 0, self.width, self.height),
-            self.focused,
+            &self.side_panels(),
             self.main_focused || self.command_log.focused,
             self.screen_mode,
             &self.config.gui,
@@ -2455,6 +2455,33 @@ impl App {
             self.command_log
                 .window_height(self.height, self.config.gui.command_log_size),
         )
+    }
+
+    /// The side panels, each limited to its rows while one shows what was opened in it, such as a
+    /// pull request's files, which has a better use for the room.
+    fn side_panels(&self) -> SidePanels {
+        let opened = Panel::ALL
+            .into_iter()
+            .find(|&panel| self.view(panel).is_subview());
+        SidePanels {
+            focused: self.focused,
+            needed: Panel::ALL.map(|panel| self.needed_height(panel).filter(|_| opened.is_some())),
+            filler: opened,
+        }
+    }
+
+    /// The height that shows all of `panel`'s list, or only its title if it is empty.
+    fn needed_height(&self, panel: Panel) -> Option<u16> {
+        self.list(panel)?;
+        let view = self.view(panel);
+        let rows = match self.list_len(panel) {
+            // It may still be loading.
+            0 if view.is_subview() => return None,
+            0 if panel == self.focused => return None,
+            0 => return Some(1),
+            len => len + self.divergence_headings(view),
+        };
+        Some(u16::try_from(rows + 2).unwrap_or(u16::MAX))
     }
 
     /// The rows the command log shows.

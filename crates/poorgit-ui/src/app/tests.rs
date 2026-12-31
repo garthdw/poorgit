@@ -2402,3 +2402,127 @@ fn keeps_each_panels_selection_in_view_as_the_screen_shrinks() {
     let height = app.panel_height(Panel::Commits);
     assert!((list.offset..list.offset + height).contains(&list.selected));
 }
+
+fn side_heights(app: &App) -> [u16; 5] {
+    app.areas().side.map(|area| area.height)
+}
+
+#[test]
+fn collapses_empty_panels_while_a_panel_shows_what_was_opened_in_it() {
+    let mut app = app_reviewing(&[7]);
+    let before = side_heights(&app);
+    assert_eq!(before, [3, 11, 11, 11, 3], "a list of its own");
+
+    key(&mut app, "<enter>");
+    assert_eq!(app.view(Panel::Commits), View::ReviewCommits);
+    assert_eq!(side_heights(&app), [3, 1, 29, 5, 1]);
+
+    key(&mut app, "2");
+    assert_eq!(
+        side_heights(&app),
+        [3, 15, 15, 5, 1],
+        "the focused one opens"
+    );
+    key(&mut app, "5");
+    assert_eq!(side_heights(&app), [3, 1, 15, 5, 15]);
+
+    key(&mut app, "3");
+    key(&mut app, "<esc>");
+    assert_eq!(side_heights(&app), before);
+}
+
+#[test]
+fn keeps_panels_with_something_to_show_open_beside_what_was_opened() {
+    let mut app = app_with_review_files(&[]);
+    app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+        empty_snapshot(vec![file(b" M", "a")]),
+    )))));
+    let [_, files, _, _, stash] = side_heights(&app);
+    assert_eq!((files, stash), (3, 1));
+}
+
+#[test]
+fn fits_panels_to_their_rows_while_a_panel_shows_what_was_opened_in_it() {
+    let mut app = commits_panel(40);
+    app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
+        branches: vec![branch("main", true), branch("lower", false)],
+        commits: (0..40)
+            .map(|index| git_commit(&format!("c{index}"), &[]))
+            .collect::<Vec<_>>()
+            .into(),
+        ..empty_snapshot(vec![file(b" M", "a")])
+    })))));
+    assert_eq!(side_heights(&app), [3, 11, 11, 11, 3]);
+    key(&mut app, "<enter>");
+    let open = |app: &mut App, count| {
+        let files = (0..count).map(|index| file(b"M ", &format!("f{index:02}")));
+        files_read(app, "c0", Ok(changes("c1", files.collect())));
+    };
+    open(&mut app, 40);
+    let fitted = side_heights(&app);
+    assert_eq!(fitted, [3, 3, 4, 28, 1]);
+    for panel in ["2", "3", "1"] {
+        key(&mut app, panel);
+        assert_eq!(side_heights(&app), fitted, "focus moves nothing");
+    }
+}
+
+#[test]
+fn gives_what_was_opened_the_room_that_nothing_needs() {
+    let app = commit_files_app();
+    let [_, _, branches, commits, _] = side_heights(&app);
+    assert_eq!((branches, commits), (1, 31));
+}
+
+#[test]
+fn collapses_empty_panels_of_a_short_screen_further() {
+    let mut app = app_with_review_files(&[]);
+    app.update(Message::Resize {
+        width: 120,
+        height: 25,
+    });
+    assert_eq!(side_heights(&app), [3, 1, 16, 3, 1]);
+}
+
+#[test]
+fn keeps_the_selection_in_view_as_an_empty_panel_opens() {
+    let mut app = app_reviewing(&[7]);
+    key(&mut app, "<enter>");
+    let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
+    app.update(Message::Core(Event::Review(
+        ReviewEvent::ReviewFilesLoaded {
+            range: (Some("start".into()), "head7".into()),
+            files: Ok(files.collect()),
+        },
+    )));
+    for _ in 0..12 {
+        key(&mut app, "j");
+    }
+    let in_view = |app: &App| {
+        app.list(Panel::Branches).is_some_and(|list| {
+            let height = app.panel_height(Panel::Branches);
+            (list.offset..list.offset + height).contains(&list.selected)
+        })
+    };
+    let refresh = |app: &mut App, files| {
+        app.update(Message::Core(Event::Refreshed(Ok(Box::new(
+            empty_snapshot(files),
+        )))));
+    };
+    let changed: Vec<File> = (0..40)
+        .map(|index| file(b" M", &format!("c{index:02}")))
+        .collect();
+    assert!(in_view(&app));
+    refresh(&mut app, changed.clone());
+    assert_eq!(side_heights(&app), [3, 15, 15, 5, 1]);
+    assert!(in_view(&app));
+
+    refresh(&mut app, vec![]);
+    let inner = layout::inner(app.areas().panel(Panel::Branches));
+    for _ in 0..10 {
+        mouse(&mut app, Mouse::ScrollDown, inner.x, inner.y);
+    }
+    assert!(!in_view(&app));
+    refresh(&mut app, changed.clone());
+    assert!(!in_view(&app), "the wheel took it out of view");
+}

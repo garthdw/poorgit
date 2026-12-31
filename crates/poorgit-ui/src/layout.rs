@@ -64,6 +64,15 @@ impl Areas {
     }
 }
 
+/// What the side panels' heights depend on.
+pub struct SidePanels {
+    pub focused: Panel,
+    /// The most rows each has a use for, by `Panel::index`, where that limits it.
+    pub needed: [Option<u16>; 5],
+    /// The one that takes the rows left over if none has a use for them.
+    pub filler: Option<Panel>,
+}
+
 /// lazygit's default window arrangement: side panels on the left, the main pane on the right,
 /// and the options bar along the bottom. Diff panes `side_by_side` take the side panels' room.
 /// Out of the normal `screen_mode`, the focused side panel shows alone, and the side panels make
@@ -72,7 +81,7 @@ impl Areas {
 /// the full mode would hide while it has focus.
 pub fn areas(
     area: Rect,
-    focused: Panel,
+    side_panels: &SidePanels,
     main_window_focused: bool,
     screen_mode: ScreenMode,
     gui: &poorgit_config::Gui,
@@ -109,11 +118,15 @@ pub fn areas(
     let expanded = gui
         .expand_focused_side_panel
         .then_some(gui.expanded_side_panel_weight);
-    let sizes = Panel::ALL.map(|panel| match screen_mode {
-        ScreenMode::Normal => side_size(panel, focused, expanded, side.height),
-        _ if panel == focused => Size::Weight(1),
-        _ => Size::Fixed(0),
-    });
+    let focused = side_panels.focused;
+    let sizes = match screen_mode {
+        ScreenMode::Normal => fitted(
+            Panel::ALL.map(|panel| side_size(panel, focused, expanded, side.height)),
+            side_panels,
+            side,
+        ),
+        _ => Panel::ALL.map(|panel| Size::Weight((panel == focused).into())),
+    };
     let (main, extras) = match extras_height {
         Some(height) if !main.is_empty() => {
             let [main, extras] = split(
@@ -151,6 +164,30 @@ fn side_size(panel: Panel, focused: Panel, expanded: Option<u16>, height: u16) -
     } else {
         Size::Fixed(1)
     }
+}
+
+/// `sizes`, with no panel in `side` taller than it needs to be.
+fn fitted(mut sizes: [Size; 5], side_panels: &SidePanels, side: Rect) -> [Size; 5] {
+    // What one leaves goes to the others, which can then be taller than they need.
+    loop {
+        let shares = split(side, Direction::Vertical, sizes);
+        let before = sizes;
+        for ((size, share), needed) in sizes.iter_mut().zip(shares).zip(side_panels.needed) {
+            if let Some(needed) = needed.filter(|&needed| needed < share.height) {
+                *size = Size::Fixed(needed);
+            }
+        }
+        if sizes == before {
+            break;
+        }
+    }
+    let is_filled = sizes.iter().any(|size| matches!(size, Size::Weight(_)));
+    if let Some(filler) = side_panels.filler.filter(|_| !is_filled)
+        && let Some(size) = sizes.get_mut(filler.index())
+    {
+        *size = Size::Weight(1);
+    }
+    sizes
 }
 
 /// A window's size in lazygit's boxlayout: fixed, or a weight of the room the fixed ones leave.

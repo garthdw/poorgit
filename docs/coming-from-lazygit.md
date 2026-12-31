@@ -75,6 +75,7 @@ It also asks before the items of the reset menu that discard unstaged, staged or
 
 ## Other differences
 
+- **Panel heights.** While a panel shows what you opened in it, such as a commit's files, the panels are no taller than their rows need. Empty ones shrink to their title. lazygit keeps their heights.
 - **Comparing refs.** While you compare with a ref, the files panel shows your changes as usual, so that you can stage them. lazygit compares your files with the ref there.
 - **Bisecting.** If git can't check out the next commit to test because of your changes, the menu offers to check it out, where lazygit has you mark a commit that you aren't on. Terms that git refuses leave no bisect behind. The commits show no marks in the log of another branch, as in lazygit.
 - **Filtering the log.** The filter leaves the reflog and the stash as they are, and typing a path or an author doesn't suggest any. An author is text to find in any case, not a pattern, so that `name[bot]` works. While you filter, you can still rebase, merge, paste and create fixup commits, as those don't depend on the commits listed.

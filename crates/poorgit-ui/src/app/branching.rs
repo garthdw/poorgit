@@ -1150,6 +1150,16 @@ impl App {
         rows.saturating_sub(if diverged { DIVERGENCE_HEADINGS } else { 0 })
     }
 
+    /// How many headings `view` has among its rows.
+    pub(super) fn divergence_headings(&self, view: View) -> usize {
+        match &self.branch_commits {
+            Some(shown) if view == View::BranchCommits && shown.local_from.is_some() => {
+                DIVERGENCE_HEADINGS
+            }
+            _ => 0,
+        }
+    }
+
     pub fn branch_look(&self) -> BranchLook<'_> {
         BranchLook {
             theme: &self.theme,
