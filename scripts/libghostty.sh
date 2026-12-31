@@ -34,10 +34,15 @@ if [ ! -f "$prefix/lib/libghostty-vt.a" ]; then
         -Dapp-runtime=none --prefix "$prefix" >&2)
 fi
 
+# macOS's linker prefers a .dylib beside the archive, even for a static library, and the binary
+# then can't find it at run time. Link a folder that holds only the archive.
+mkdir -p "$prefix/static"
+ln -sf ../lib/libghostty-vt.a "$prefix/static/libghostty-vt.a"
+
 target=$(rustc -vV | sed -n 's/^host: //p')
 cat <<TOML
 # libghostty-vt $version from Ghostty $commit, built by poorgit's scripts/libghostty.sh.
 [target.$target.ghostty-vt]
-rustc-link-search = ["native=$prefix/lib"]
+rustc-link-search = ["native=$prefix/static"]
 rustc-link-lib = ["static=ghostty-vt"]
 TOML
