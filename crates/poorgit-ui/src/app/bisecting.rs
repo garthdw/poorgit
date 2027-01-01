@@ -95,11 +95,12 @@ impl App {
         if self.is_unfinished(|change| matches!(change, Change::Bisect(_))) {
             return self.refuse("Wait for the last step of the bisect, which may move it on");
         }
-        let in_commits = self.view(self.focused) == View::Commits;
-        let list = self.list(self.focused);
+        let in_commits = self.view(self.panels.focused()) == View::Commits;
+        let list = self.list(self.panels.focused());
         let selects_several = list.is_some_and(ListState::selects_several);
         let selected = self.selected_to_bisect();
-        let mut items = if let Some(bisect) = self.bisect.as_ref().filter(|it| it.is_searching()) {
+        let bisect = self.repository.bisect();
+        let mut items = if let Some(bisect) = bisect.filter(|it| it.is_searching()) {
             if !in_commits {
                 return self.refuse("Bisecting is in progress: use the commits panel");
             }
@@ -117,7 +118,7 @@ impl App {
         } else if selects_several {
             return self.refuse(ONLY_ONE);
         } else {
-            match (&self.bisect, selected) {
+            match (bisect, selected) {
                 (None, None) => return self.refuse("Select a commit to start a bisect with"),
                 (None, Some((revision, name))) => starting_items(&revision, &name),
                 (Some(_), None) => Vec::new(),
@@ -135,7 +136,7 @@ impl App {
                 }
             }
         };
-        if self.bisect.is_some() {
+        if bisect.is_some() {
             items.push(("Reset bisect".into(), Some('r'), Chosen::ResetBisect));
         }
         self.open_menu("Bisect", items);
@@ -144,14 +145,14 @@ impl App {
 
     /// The commit, branch or tag selected, by its hash or full ref name, and what to call it.
     fn selected_to_bisect(&self) -> Option<(String, String)> {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused());
         if let Some((reference, name)) = self.selected_ref() {
             let kind = if view == View::Tags { "tag" } else { "branch" };
             return Some((reference, format!("{kind} '{name}'")));
         }
         let hash = match view {
             // `HEAD`, detached.
-            View::LocalBranches => &self.branches.selected()?.hash,
+            View::LocalBranches => &self.panels.branches().selected()?.hash,
             view => self.selected_hash(view)?,
         };
         Some((hash.to_owned(), format!("commit {}", short_hash(hash))))
@@ -167,7 +168,7 @@ impl App {
 
     /// Says which commit brought the change, or that git can't tell, and offers to end the bisect.
     fn show_bisect_result(&mut self) {
-        let Some(BisectState::Found(commits)) = self.bisect.as_ref().map(|it| &it.state) else {
+        let Some(BisectState::Found(commits)) = self.repository.bisect().map(|it| &it.state) else {
             return self.confirm(
                 "Reset 'git bisect'",
                 "Git can't go on with the commits marked. Do you want to reset 'git bisect'?",
@@ -210,29 +211,21 @@ impl App {
         result: Result<Option<Bisect>, String>,
     ) -> Vec<Effect> {
         match result {
-            Ok(bisect) => self.bisect = bisect,
+            Ok(bisect) => self.repository.bisected(op, bisect),
             Err(error) => {
                 self.alert(error);
                 return vec![];
             }
         }
-        let Some(bisect) = &self.bisect else {
+        let Some(bisect) = self.repository.bisect() else {
             return vec![];
         };
-        if let BisectOp::Skip(skipped) = op
-            && self.bisect_looked_at.as_ref() != Some(skipped)
-        {
-            // The selection stays, for the user to go on skipping commits near it.
-            self.bisect_looked_at = bisect.commit_to_look_at().map(str::to_owned);
-        }
         let is_found = matches!(bisect.state, BisectState::Found(_));
         let mut effects = Vec::new();
-        if bisect.is_searching() && self.view(self.focused) != View::Commits {
+        if bisect.is_searching() && self.view(self.panels.focused()) != View::Commits {
             effects = self.focus_commits(|_, _, _| {});
         }
         if is_found {
-            // It may be the one tested last, which the user may have moved off since.
-            self.bisect_looked_at = None;
             self.show_bisect_result();
         }
         effects
@@ -240,18 +233,11 @@ impl App {
 
     /// Takes the bisect of a refresh, and selects the commit to look at if that is another now.
     pub(super) fn bisect_refreshed(&mut self, bisect: Option<Bisect>) {
-        self.bisect = bisect;
-        let look_at = self.bisect.as_ref().and_then(Bisect::commit_to_look_at);
-        if look_at == self.bisect_looked_at.as_deref() {
-            return;
-        }
-        let look_at = look_at.map(str::to_owned);
-        let place = look_at.as_deref().and_then(|hash| self.position_of(hash));
-        self.bisect_looked_at = look_at;
-        if let Some(place) = place {
+        let look_at = self.repository.bisect_refreshed(bisect).map(str::to_owned);
+        if let Some(place) = look_at.and_then(|hash| self.position_of(&hash)) {
             let height = self.panel_height(Panel::Commits);
-            let len = self.commits.listed.items.len();
-            self.commits.listed.list.select_only(place, len, height);
+            let len = self.panels.commits().listed.items.len();
+            (self.panels.commit_selection_mut()).select_only(place, len, height);
         }
     }
 }
@@ -458,7 +444,7 @@ mod tests {
         let feature = mark("refs/heads/feature", "bad");
         assert_eq!(key(&mut app, "b"), sent(feature.clone()));
         done(&mut app, feature, Some(testing("c3")));
-        assert_eq!(app.focused, Panel::Commits);
+        assert_eq!(app.panels.focused(), Panel::Commits);
         assert_eq!(selected_commit(&app), Some("c3"));
         key(&mut app, "3");
         assert_eq!(key(&mut app, "b"), []);

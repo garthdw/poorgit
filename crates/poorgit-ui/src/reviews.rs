@@ -122,7 +122,7 @@ impl Known {
 
 #[derive(Debug, Default)]
 pub struct Reviews {
-    pub list: Listed<Reviewable>,
+    list: Listed<Reviewable>,
     tab: Tab,
     /// The first row shown of a tab other than the diff, which scrolls in its pane.
     offset: usize,
@@ -156,6 +156,16 @@ pub struct Reviews {
 }
 
 impl Reviews {
+    /// The pull requests that the branches panel lists.
+    pub fn list(&self) -> &Listed<Reviewable> {
+        &self.list
+    }
+
+    /// The list, to select, filter or search in.
+    pub fn list_mut(&mut self) -> &mut Listed<Reviewable> {
+        &mut self.list
+    }
+
     /// Whether to load the pull requests now: if they are being loaded already, `loaded` says to
     /// do so again.
     pub fn start_loading(&mut self) -> bool {

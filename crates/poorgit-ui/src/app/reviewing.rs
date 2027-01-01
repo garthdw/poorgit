@@ -138,12 +138,13 @@ impl App {
 
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
-        self.view(self.focused).is_of_reviews()
+        self.view(self.panels.focused()).is_of_reviews()
     }
 
     /// Whether the commits panel lists the commits of a pull request, as its files are open.
     pub(super) fn lists_review_commits(&self) -> bool {
-        self.commits_tab == CommitsTab::Commits && self.view(Panel::Branches) == View::ReviewFiles
+        self.panels.commits_tab() == CommitsTab::Commits
+            && self.view(Panel::Branches) == View::ReviewFiles
     }
 
     fn list_review_commits(&mut self) {
@@ -160,7 +161,7 @@ impl App {
         if self.is_reviewing() {
             return self.show_selected_diff();
         }
-        if self.focused == Panel::Commits && self.lists_review_commits() {
+        if self.panels.focused() == Panel::Commits && self.lists_review_commits() {
             let mut effects = self.show_selected_diff();
             effects.extend(self.load_review_files());
             return effects;
@@ -170,8 +171,9 @@ impl App {
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
-        (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())
-            .then_some(self.reviews.tab())
+        (self.view(self.panels.focused()) == View::PullRequests
+            && self.reviews.list().selected().is_some())
+        .then_some(self.reviews.tab())
     }
 
     /// The tab shown in place of a diff, if one is.
@@ -331,7 +333,7 @@ impl App {
     /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
     /// marks them as not. That shows at once, and is taken back if it can't be sent.
     pub(super) fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused());
         self.toggle_viewed_of(
             |files| {
                 let nodes = files.tree.nodes(files.list.selected_range());
@@ -343,7 +345,7 @@ impl App {
 
     /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
     pub(super) fn toggle_file_viewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused());
         let Some(shown) = self.diffs.main().shown() else {
             return vec![];
         };
@@ -402,7 +404,7 @@ impl App {
     }
 
     pub(super) fn select_next_unviewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused());
         let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
@@ -461,7 +463,7 @@ impl App {
         }
         if self.is_reviewing() {
             effects.extend(self.show_selected_diff());
-        } else if self.focused == Panel::Commits && self.lists_review_commits() {
+        } else if self.panels.focused() == Panel::Commits && self.lists_review_commits() {
             effects.extend(self.fetch_for_review());
         } else {
             effects.extend(self.show_commits_after_review(had_review_commits));
@@ -472,7 +474,10 @@ impl App {
     /// With focus in the commits panel, shows what it has selected if it listed the commits of a
     /// pull request that has been closed since.
     fn show_commits_after_review(&mut self, had_review_commits: bool) -> Vec<Effect> {
-        if had_review_commits && !self.lists_review_commits() && self.focused == Panel::Commits {
+        if had_review_commits
+            && !self.lists_review_commits()
+            && self.panels.focused() == Panel::Commits
+        {
             return self.show_selected_diff();
         }
         vec![]
@@ -659,7 +664,7 @@ impl App {
     /// Reads the threads of the pull request's diff, from the top down, starting with the one that
     /// the gutter marks at the selection, or else with the next below it.
     pub(super) fn read_threads(&mut self) -> Vec<Effect> {
-        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+        let Some(pull_request) = self.reviews.list().selected().cloned() else {
             return vec![];
         };
         let (Some(selection), Some(shown)) =
@@ -714,7 +719,7 @@ impl App {
     }
 
     fn reply_to_selected_item(&mut self) {
-        if let Some(pull_request) = self.reviews.list.selected().cloned()
+        if let Some(pull_request) = self.reviews.list().selected().cloned()
             && let Some(thread) = self.selected_item_thread().cloned()
         {
             self.reply(ThreadReader {
@@ -801,7 +806,7 @@ impl App {
     }
 
     pub(super) fn delete_selected_comment(&mut self) {
-        let Some(pull_request) = self.reviews.list.selected().cloned() else {
+        let Some(pull_request) = self.reviews.list().selected().cloned() else {
             return;
         };
         let comments = self.selected_pending_comments();
@@ -835,7 +840,7 @@ impl App {
     }
 
     pub(super) fn open_submit_review_menu(&mut self) {
-        let Some(selected) = self.reviews.list.selected().cloned() else {
+        let Some(selected) = self.reviews.list().selected().cloned() else {
             return;
         };
         let title = format!(
@@ -857,7 +862,7 @@ impl App {
     }
 
     pub(super) fn load_merges(&mut self) -> Vec<Effect> {
-        let Some(selected) = self.reviews.list.selected().cloned() else {
+        let Some(selected) = self.reviews.list().selected().cloned() else {
             return vec![];
         };
         self.statuses.start(LOADING_MERGES);
@@ -874,7 +879,7 @@ impl App {
         {
             return self.ask_to_merge(pull_request.clone(), merge.clone());
         }
-        let listed = &self.reviews.list.items;
+        let listed = &self.reviews.list().items;
         let title = (merges.first()).map(|it| merging::merges_title(listed, pull_request, it));
         let items: Vec<_> = merging::merge_offers(listed, pull_request, merges)
             .into_iter()
@@ -902,7 +907,8 @@ impl App {
 
     /// Asks whether to do `merge`.
     pub(super) fn ask_to_merge(&mut self, pull_request: Reviewable, merge: Merge) {
-        let (offer, change) = merging::merge_offer(&self.reviews.list.items, &pull_request, merge);
+        let (offer, change) =
+            merging::merge_offer(&self.reviews.list().items, &pull_request, merge);
         let Some(question) = offer.question else {
             return;
         };
@@ -929,7 +935,7 @@ impl App {
 
     /// Asks whether to put the selected pull request in a stack with those that it builds on.
     pub(super) fn load_stack_link(&mut self) -> Vec<Effect> {
-        let list = &self.reviews.list;
+        let list = self.reviews.list();
         let Some(selected) = list.selected() else {
             return vec![];
         };
@@ -1128,7 +1134,7 @@ impl App {
         self.statuses.stop(LOADING_MERGES);
         match merges {
             Ok(MergeOffer::Ways(merges)) => {
-                let listed = &self.reviews.list.items;
+                let listed = &self.reviews.list().items;
                 let has_moved = (merges.first())
                     .is_some_and(|merge| merging::has_moved(listed, &pull_request, merge));
                 self.offer_merges(&pull_request, merges);
@@ -1184,7 +1190,7 @@ impl App {
             Some("Review"),
         )];
         view_keys.extend(self.pull_request_keys());
-        let list = &self.reviews.list;
+        let list = self.reviews.list();
         let can_stack = (list.selected()).is_some_and(|it| reviews::can_stack(&list.items, it));
         view_keys.push((
             &keys.branches.stack_pull_request,
@@ -1194,7 +1200,7 @@ impl App {
         view_keys.push((
             &keys.branches.select_base_repository,
             Action::PullRequest(PullRequestAction::SelectBaseRepository),
-            (self.remotes.items.len() > 1).then_some("Base repository"),
+            (self.panels.remotes().items.len() > 1).then_some("Base repository"),
         ));
         view_keys
     }

@@ -180,11 +180,11 @@ pub(super) fn render_request(effects: &[Effect]) -> DiffRequest {
 impl App {
     /// Has `operation` under way.
     pub(crate) fn stop_in(&mut self, operation: Operation) {
-        self.stop = Some(Stop {
+        self.repository.set_stop(Some(Stop {
             operation,
             rebase: None,
             at: String::new(),
-        });
+        }));
     }
 
     /// The status shown on `item`.
@@ -384,7 +384,10 @@ pub(super) fn rendered_both_sides(config: Config, rows_each: usize) -> App {
 fn starts_in_the_configured_screen_mode() {
     let mut config = Config::default();
     config.gui.screen_mode = ScreenMode::Full;
-    assert_eq!(configured_app(config).screen_mode, ScreenMode::Full);
+    assert_eq!(
+        configured_app(config).panels.screen_mode(),
+        ScreenMode::Full
+    );
 }
 
 /// The width and height of each side panel, and of the main window.
@@ -400,7 +403,7 @@ fn sizes(app: &App) -> ([(u16, u16); 5], (u16, u16)) {
 #[test]
 fn enlarges_the_focused_side_panel() {
     let mut app = empty_app();
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     let hidden = (60, 0);
     key(&mut app, "+");
     let (panels, main) = sizes(&app);
@@ -464,7 +467,7 @@ fn keeps_the_focused_command_log_in_view() {
     let mut config = Config::default();
     config.gui.screen_mode = ScreenMode::Full;
     let mut app = configured_app(config);
-    app.focus = Focus::CommandLog;
+    app.panels.set_focus(Focus::CommandLog);
     let extras = app.areas().extras.map(|area| area.width);
     assert_eq!(extras, Some(120), "the main window, with the log in it");
 }
@@ -477,7 +480,7 @@ fn renders_the_diff_again_as_focus_moves_the_windows() {
     snapshot(&mut app, vec![file(b" M", "a")]);
     key(&mut app, "@");
     let effects = key(&mut app, "f");
-    assert_eq!(app.focus, Focus::CommandLog);
+    assert_eq!(app.panels.focus(), Focus::CommandLog);
     assert_eq!(renders(&effects), [], "the log hides the diff");
     let effects = key(&mut app, "<esc>");
     assert_eq!(renders(&effects), [], "back to the width it was");
@@ -636,7 +639,7 @@ fn keeps_file_keys_to_the_files_panel() {
     key(&mut app, "3");
     key(&mut app, "`");
     assert!(
-        app.files.tree.layout() == Layout::Tree,
+        app.panels.files().tree.layout() == Layout::Tree,
         "` only toggles the tree in the files panel"
     );
 }
@@ -660,7 +663,7 @@ pub(super) fn order_files(app: &mut App) {
 
 /// The files of the focused panel in the order of their rows, and which is selected.
 pub(super) fn listed_paths(app: &App) -> (Vec<String>, usize) {
-    let (tree, list) = app.tree(app.view(app.focused)).unwrap();
+    let (tree, list) = app.tree(app.view(app.panels.focused())).unwrap();
     let files = tree.root().files().map(|file| file.path.to_string());
     (files.collect(), list.selected)
 }
@@ -1099,8 +1102,8 @@ pub(super) fn app_with_pull_requests() -> App {
         })
     };
     let mut app = app_with_branches();
-    app.branches.items[0].upstream = tracking("main");
-    app.branches.items[1].upstream = tracking("topic");
+    app.panels.branches_mut().items[0].upstream = tracking("main");
+    app.panels.branches_mut().items[1].upstream = tracking("topic");
     let remote = |name: &str, url: &str, branches: &[&str]| Remote {
         name: name.into(),
         url: url.into(),
@@ -1113,7 +1116,7 @@ pub(super) fn app_with_pull_requests() -> App {
             })
             .collect(),
     };
-    app.remotes.items = vec![
+    app.panels.remotes_mut().items = vec![
         remote("origin", "git@github.com:fork/repo.git", &["main", "topic"]),
         remote(
             "upstream",
@@ -1136,7 +1139,7 @@ pub(super) fn alert_message(app: &App) -> Option<&str> {
 pub(super) fn app_over_a_pull_requests_diff() -> App {
     let mut app = commits_panel(3);
     app.config.gui.use_hunk_mode_in_diff_view = false;
-    app.branches.items = vec![Branch {
+    app.panels.branches_mut().items = vec![Branch {
         name: "topic".into(),
         hash: "c0".into(),
         head: true,
@@ -1153,7 +1156,7 @@ pub(super) fn app_over_a_pull_requests_diff() -> App {
             push_replaces: None,
         }),
     }];
-    app.remotes.items = vec![Remote {
+    app.panels.remotes_mut().items = vec![Remote {
         name: "origin".into(),
         url: "git@github.com:fork/repo.git".into(),
         branches: Vec::new(),
@@ -1193,14 +1196,14 @@ pub(super) fn fetched_pull_request(head: &str, owner: &str, number: u64) -> Pull
 }
 
 pub(super) fn hosted_remotes(app: &App) -> Vec<HostedRemote> {
-    let remotes = app.remotes.items.iter();
+    let remotes = app.panels.remotes().items.iter();
     let remotes = remotes.map(|remote| (remote.name.as_str(), remote.url.as_str()));
     app.forges.remotes(remotes, &app.config.services)
 }
 
 /// Open pull request `number`, between commits `base` and `head` followed by its number.
 pub(super) fn reviewable(app: &App, number: u64) -> Reviewable {
-    let remotes = [("upstream", app.remotes.items[1].url.as_str())];
+    let remotes = [("upstream", app.panels.remotes().items[1].url.as_str())];
     Reviewable {
         repo: app.forges.remotes(remotes, &app.config.services)[0]
             .repo
@@ -1570,7 +1573,7 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
         [],
         "as lazygit, which remembers only the toggle"
     );
-    assert_eq!(app.focus, Focus::CommandLog);
+    assert_eq!(app.panels.focus(), Focus::CommandLog);
     assert_eq!(
         app.areas().extras.map(|extras| extras.height),
         Some(app.areas().extras.map_or(0, |extras| extras.bottom()) - app.areas().main.y),
@@ -1592,7 +1595,7 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
     key(&mut app, "<");
     assert_eq!(app.command_log.offset(height), 0, "scrolled to the top");
     key(&mut app, "<esc>");
-    assert_eq!(app.focus, Focus::SidePanel);
+    assert_eq!(app.panels.focus(), Focus::SidePanel);
     assert_eq!(
         app.command_log
             .offset(usize::from(app.command_log_height())),
@@ -1720,7 +1723,7 @@ pub(super) fn app_with_worktrees() -> App {
 #[test]
 fn makes_no_worktree_from_a_branch_without_commits() {
     let mut app = app_with_worktrees();
-    app.branches.items[0].hash.clear();
+    app.panels.branches_mut().items[0].hash.clear();
     for name in ["repo", "new"] {
         key(&mut app, "n");
         type_text(&mut app, name);
@@ -1787,7 +1790,7 @@ fn makes_a_worktree_for_an_existing_or_a_new_branch_and_switches_to_it() {
 #[test]
 fn makes_a_worktree_for_a_remote_branch() {
     let mut app = app_with_worktrees();
-    app.remotes.items = app_with_branches().remotes.items;
+    app.panels.remotes_mut().items = app_with_branches().panels.remotes().items.clone();
     key(&mut app, "n");
     type_text(&mut app, "origin/topic");
     key(&mut app, "<enter>");
@@ -1804,12 +1807,12 @@ fn makes_a_worktree_for_a_remote_branch() {
 #[test]
 fn opens_on_the_tab_a_switch_names() {
     let mut app = App::new("repo".into(), Config::default(), Background::Dark);
-    app.branches_tab = BranchesTab::Tags;
+    app.panels.set_branches_tab(BranchesTab::Tags);
     app.open_on(OpenOn::Worktrees);
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     assert_eq!(app.view(Panel::Files), View::Worktrees);
     app.open_on(OpenOn::LocalBranches);
-    assert_eq!(app.focused, Panel::Branches);
+    assert_eq!(app.panels.focused(), Panel::Branches);
     assert_eq!(app.view(Panel::Branches), View::LocalBranches);
 }
 
@@ -1817,7 +1820,7 @@ fn opens_on_the_tab_a_switch_names() {
 fn enters_a_submodule_and_escapes_back_to_its_parent() {
     let mut app = app_with_worktrees();
     key(&mut app, "]");
-    assert_eq!(app.files_tab, FilesTab::Submodules);
+    assert_eq!(app.panels.files_tab(), FilesTab::Submodules);
     assert_eq!(
         key(&mut app, "<enter>"),
         [Effect::OpenRepo {
@@ -1860,8 +1863,8 @@ fn reads_the_files_shown_of_a_commit_again_once_renames_are_told_otherwise() {
     ));
     files_read(&mut app, "c1", renamed);
     let shown = app
-        .commit_files
-        .as_ref()
+        .panels
+        .commit_files()
         .map(|shown| shown.files.root().files().count());
     assert_eq!(shown, Some(2));
 
@@ -1973,10 +1976,10 @@ fn keeps_the_command_log_in_another_repository() {
     assert!(!app.command_log.shown());
 
     app.command_log.set_shown(true);
-    app.focus = Focus::CommandLog;
+    app.panels.set_focus(Focus::CommandLog);
     let app = app.switched_to("repo".into());
     assert!(app.command_log.shown());
-    assert_eq!(app.focus, Focus::SidePanel);
+    assert_eq!(app.panels.focus(), Focus::SidePanel);
 }
 
 #[test]
@@ -2031,8 +2034,8 @@ fn selects_the_commit_clicked() {
     let mut app = app_with_commits(5, Some(300));
     let inner = layout::inner(app.areas().panel(Panel::Commits));
     let effects = mouse(&mut app, Mouse::Click, inner.x + 1, inner.y + 2);
-    assert_eq!(app.focused, Panel::Commits);
-    assert_eq!(app.commits.listed.list.selected, 2);
+    assert_eq!(app.panels.focused(), Panel::Commits);
+    assert_eq!(app.panels.commits().listed.list.selected, 2);
     assert_eq!(
         commit_render(&effects).as_deref(),
         Some("c2"),
@@ -2132,7 +2135,7 @@ pub(super) fn above(hash: &str, branches: &[&str]) -> MoveTo {
 /// Commits `c0` (the newest) to the root `c{count - 1}`, with the commits panel focused.
 pub(super) fn commits_panel(count: usize) -> App {
     let mut app = app_with_commits(count, None);
-    if let Some(root) = app.commits.listed.items.last_mut() {
+    if let Some(root) = app.panels.commits_mut().listed.items.last_mut() {
         root.parents.clear();
     }
     key(&mut app, "4");
@@ -2141,7 +2144,11 @@ pub(super) fn commits_panel(count: usize) -> App {
 
 /// The hash of the commit selected in the commits panel.
 pub(super) fn selected_commit(app: &App) -> Option<&str> {
-    app.commits.listed.selected().map(|it| it.hash.as_str())
+    app.panels
+        .commits()
+        .listed
+        .selected()
+        .map(|it| it.hash.as_str())
 }
 
 pub(super) fn confirm_title(app: &App) -> Option<&str> {
@@ -2184,11 +2191,11 @@ pub(super) fn rebasing_app() -> App {
             flag: String::new(),
         })
     };
-    for commit in &mut app.commits.listed.items[..2] {
+    for commit in &mut app.panels.commits_mut().listed.items[..2] {
         commit.status = CommitStatus::Rebasing;
         commit.action = todo(TodoCommand::Pick);
     }
-    app.commits.listed.items.insert(
+    app.panels.commits_mut().listed.items.insert(
         0,
         GitCommit {
             hash: String::new(),
@@ -2371,7 +2378,9 @@ pub(super) fn patched_app() -> App {
 }
 
 pub(super) fn file_rows(app: &App) -> Vec<String> {
-    let tree = app.tree(app.view(app.focused)).map(|(tree, _)| tree.rows());
+    let tree = app
+        .tree(app.view(app.panels.focused()))
+        .map(|(tree, _)| tree.rows());
     tree.into_iter()
         .flatten()
         .map(|row| row.node.path().to_string())
@@ -2456,7 +2465,7 @@ fn keeps_panels_with_something_to_show_open_beside_what_was_opened() {
 #[test]
 fn fits_panels_to_their_rows_while_a_panel_shows_what_was_opened_in_it() {
     let mut app = commits_panel(40);
-    app.branches.items = vec![branch("main", true), branch("lower", false)];
+    app.panels.branches_mut().items = vec![branch("main", true), branch("lower", false)];
     assert_eq!(side_heights(&app), [3, 11, 11, 11, 3]);
     key(&mut app, "<enter>");
     let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
@@ -2479,7 +2488,7 @@ fn gives_the_focused_panel_the_rows_it_needs_first() {
     assert_eq!(side_heights(&app), [3, 3, 5, 27, 1]);
     key(&mut app, "2");
     assert_eq!(side_heights(&app), [3, 3, 16, 16, 1], "it needs no more");
-    app.commits.listed.items.truncate(5);
+    app.panels.commits_mut().listed.items.truncate(5);
     key(&mut app, "4");
     assert_eq!(side_heights(&app), [3, 3, 24, 8, 1], "with room to drag");
 }
@@ -2538,7 +2547,7 @@ fn keeps_the_selection_in_view_as_an_empty_panel_opens() {
 #[test]
 fn shows_a_stash_entrys_files_as_focus_leaves_them() {
     let mut app = commits_panel(40);
-    app.stash = app_with_stash().stash;
+    app.panels.stash_mut().items = app_with_stash().panels.stash().items.clone();
     key(&mut app, "5");
     key(&mut app, "<enter>");
     let files = (0..40).map(|index| file(b"M ", &format!("f{index:02}")));
@@ -2553,8 +2562,8 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
 
 /// Shows 40 branches of a remote in the branches panel.
 fn open_remote(app: &mut App) {
-    app.branches_tab = BranchesTab::Remotes;
-    app.remote_branches = Some(super::RemoteBranches {
+    app.panels.set_branches_tab(BranchesTab::Remotes);
+    app.panels.set_remote_branches(Some(super::RemoteBranches {
         remote: "origin".into(),
         branches: (0..40)
             .map(|index| poorgit_git::RemoteBranch {
@@ -2564,15 +2573,15 @@ fn open_remote(app: &mut App) {
             })
             .collect::<Vec<_>>()
             .into(),
-    });
+    }));
     assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
 }
 
 #[test]
 fn has_room_for_where_dragged_commits_go() {
     let mut app = commits_panel(5);
-    app.updates_refs = true;
-    app.branches.items.push(Branch {
+    app.repository.set_updates_refs(true);
+    app.panels.branches_mut().items.push(Branch {
         hash: "c2".into(),
         ..branch("lower", false)
     });

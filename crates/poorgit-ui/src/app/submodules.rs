@@ -108,7 +108,7 @@ impl App {
     }
 
     pub(super) fn edit_submodule_url(&mut self) {
-        if let Some(submodule) = self.submodules.selected() {
+        if let Some(submodule) = self.panels.submodules().selected() {
             let (name, url) = (submodule.name.clone(), submodule.url.clone());
             let title = format!("Update URL for submodule '{name}'");
             self.ask(title, url, Prompted::SubmoduleUrl { name });
@@ -116,7 +116,7 @@ impl App {
     }
 
     pub(super) fn change_submodule(&mut self, op: impl Fn(String) -> SubmoduleOp) -> Vec<Effect> {
-        match self.submodules.selected() {
+        match self.panels.submodules().selected() {
             Some(submodule) => {
                 let op = op(submodule.name.clone());
                 self.send_change(Change::Submodule(op))
@@ -126,7 +126,7 @@ impl App {
     }
 
     pub(super) fn remove_submodule(&mut self) -> Vec<Effect> {
-        match self.submodules.selected() {
+        match self.panels.submodules().selected() {
             Some(submodule) => {
                 let remove = DiscardOp::RemoveSubmodule(submodule.name.clone());
                 self.discard(remove, Vec::new())
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn enters_no_submodule_that_is_not_checked_out() {
         let mut app = app_with_submodules();
-        app.submodules.items[0].checked_out = false;
+        app.panels.submodules_mut().items[0].checked_out = false;
         assert_eq!(key(&mut app, "<enter>"), []);
         assert_eq!(
             app.notice.as_deref(),

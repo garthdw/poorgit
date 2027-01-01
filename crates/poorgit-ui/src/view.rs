@@ -91,7 +91,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 /// The row the pointer rests on, over what is beside its panel, if the panel is too narrow for it.
 fn draw_hovered_row(frame: &mut Frame, app: &App) {
-    let Some((panel, row)) = app.hovered.filter(|_| app.popups.shown().is_none()) else {
+    let Some((panel, row)) = app
+        .panels
+        .hovered()
+        .filter(|_| app.popups.shown().is_none())
+    else {
         return;
     };
     let area = app.areas().panel(panel);
@@ -117,9 +121,10 @@ fn draw_hovered_row(frame: &mut Frame, app: &App) {
 }
 
 fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
-    let is_focused = app.focused == panel;
+    let is_focused = app.panels.focused() == panel;
     let lines = panel_lines(app, panel, area);
-    let filter = (app.files.tree.status_filter()).filter(|_| app.view(panel) == View::Files);
+    let filter =
+        (app.panels.files().tree.status_filter()).filter(|_| app.view(panel) == View::Files);
     let list = PanelList {
         border: panel_border(app, panel),
         subtitle: filter.map(|filter| match filter {
@@ -129,7 +134,11 @@ fn draw_panel(frame: &mut Frame, app: &App, panel: Panel, area: Rect) {
             StatusFilter::Untracked => "(only untracked)",
             StatusFilter::Conflicted => "(only conflicting)",
         }),
-        left: if is_focused { app.side_left } else { 0 },
+        left: if is_focused {
+            app.panels.side_left()
+        } else {
+            0
+        },
         selection: app.list(panel).map(|list| {
             let len = app.list_len(panel);
             let index = if len == 0 { 0 } else { list.selected + 1 };
@@ -352,7 +361,8 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
     }
     let keys = &app.config.keybinding;
     let palette = app.theme.palette;
-    let in_commits = app.focus == Focus::SidePanel && app.view(app.focused) == View::Commits;
+    let in_commits =
+        app.panels.focus() == Focus::SidePanel && app.view(app.panels.focused()) == View::Commits;
     let pastes = in_commits && !app.copied.shown().is_empty();
     [
         app.patch.is_some().then_some((
@@ -368,7 +378,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
                 palette.yellow,
             )
         }),
-        (in_commits && app.bisect.is_some()).then_some((
+        (in_commits && app.repository.bisect().is_some()).then_some((
             "View bisect options",
             &keys.commits.view_bisect_options,
             palette.green,
@@ -412,7 +422,7 @@ fn fit_hints(hints: Vec<Span<'static>>, style: Style, width: usize) -> Vec<Span<
 }
 
 fn panel_border(app: &App, panel: Panel) -> Style {
-    if app.focused == panel && !app.main_focused() {
+    if app.panels.focused() == panel && !app.main_focused() {
         focused_border(app, Searched::View(app.view(panel)))
     } else {
         app.theme.inactive_border
@@ -675,9 +685,9 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
             .jump_to_block
             .get(panel.index()),
     );
-    let untabbed = match (app.view(panel), &app.branch_commits) {
+    let untabbed = match (app.view(panel), app.panels.branch_commits()) {
         (View::CommitFiles, _) => {
-            let by = by_dependency(app.commit_files.as_ref().map(|shown| &shown.files));
+            let by = by_dependency(app.panels.commit_files().map(|shown| &shown.files));
             Some(format!("{}{by}", app.panel_title(panel)))
         }
         (View::ReviewFiles, _) => Some(review_files_title(app)),
@@ -690,31 +700,40 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
         (Some(title), _) => vec![(title, false)],
         (None, Panel::Files) => vec![
             (
-                format!("Files{}", by_dependency(Some(&app.files.tree))),
-                app.files_tab == FilesTab::Files,
+                format!("Files{}", by_dependency(Some(&app.panels.files().tree))),
+                app.panels.files_tab() == FilesTab::Files,
             ),
-            ("Worktrees".into(), app.files_tab == FilesTab::Worktrees),
-            ("Submodules".into(), app.files_tab == FilesTab::Submodules),
+            (
+                "Worktrees".into(),
+                app.panels.files_tab() == FilesTab::Worktrees,
+            ),
+            (
+                "Submodules".into(),
+                app.panels.files_tab() == FilesTab::Submodules,
+            ),
         ],
         (None, Panel::Branches) => {
             let mut tabs = vec![
                 (
                     "Local branches".into(),
-                    app.branches_tab == BranchesTab::Local,
+                    app.panels.branches_tab() == BranchesTab::Local,
                 ),
                 (
-                    app.remote_branches.as_ref().map_or_else(
+                    app.panels.remote_branches().map_or_else(
                         || "Remotes".into(),
                         |open| format!("Remote branches ({})", open.remote),
                     ),
-                    app.branches_tab == BranchesTab::Remotes,
+                    app.panels.branches_tab() == BranchesTab::Remotes,
                 ),
-                ("Tags".into(), app.branches_tab == BranchesTab::Tags),
+                (
+                    "Tags".into(),
+                    app.panels.branches_tab() == BranchesTab::Tags,
+                ),
             ];
             if app.capabilities.reviews {
                 tabs.push((
                     "Pull requests".into(),
-                    app.branches_tab == BranchesTab::PullRequests,
+                    app.panels.branches_tab() == BranchesTab::PullRequests,
                 ));
             }
             tabs
@@ -729,9 +748,12 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
                     ),
                     _ => "Commits".into(),
                 },
-                app.commits_tab == CommitsTab::Commits,
+                app.panels.commits_tab() == CommitsTab::Commits,
             ),
-            ("Reflog".into(), app.commits_tab == CommitsTab::Reflog),
+            (
+                "Reflog".into(),
+                app.panels.commits_tab() == CommitsTab::Reflog,
+            ),
         ],
         (None, _) => vec![(app.panel_title(panel).to_owned(), false)],
     };
@@ -747,7 +769,7 @@ fn panel_title(app: &App, panel: Panel, width: usize) -> Line<'static> {
 
 /// The number of the pull request selected to review.
 fn review_number(app: &App) -> u64 {
-    (app.reviews.list.selected()).map_or(0, |review| review.summary.number)
+    (app.reviews.list().selected()).map_or(0, |review| review.summary.number)
 }
 
 /// The number of the pull request whose files are open, and how many of them the user has viewed.
@@ -794,10 +816,7 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
             app.comparison.as_ref()?.status(),
             Style::new().fg(palette.magenta),
         ),
-        (Mode::Filtering, _) => (
-            app.filtering.as_ref()?.status(),
-            Style::new().fg(palette.red),
-        ),
+        (Mode::Filtering, _) => (app.filter_status()?, Style::new().fg(palette.red)),
         (Mode::Patch, _) => ("Building patch".to_owned(), yellow.bold()),
         (Mode::MarkedBase, _) => ("Marked a base commit for rebase".to_owned(), cyan),
         (Mode::Copied, 1) => ("1 commit copied".to_owned(), cyan),
@@ -954,7 +973,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
 /// each command indented, as lazygit's `LogCommand` writes them, and what one printed after a
 /// magenta `Git output:`, as lazygit's `getCmdWriter` does, from the row scrolled to.
 fn draw_command_log(frame: &mut Frame, app: &App, area: Rect) {
-    let border = if app.focus == Focus::CommandLog {
+    let border = if app.panels.focus() == Focus::CommandLog {
         app.theme.active_border
     } else {
         app.theme.inactive_border
@@ -1398,7 +1417,7 @@ fn review_page_width(app: &App) -> usize {
 /// The rows of the tab of the selected pull request that is shown in place of its diff.
 pub fn review_page_rows(app: &App) -> Vec<TextRow> {
     let width = review_page_width(app);
-    match (app.review_page(), app.reviews.list.selected()) {
+    match (app.review_page(), app.reviews.list().selected()) {
         (Some(Tab::Description), Some(selected)) => description_rows(app, selected, width),
         (Some(Tab::Comments), Some(_)) => match app.reviews.items() {
             None => {

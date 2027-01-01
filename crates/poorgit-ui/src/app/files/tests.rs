@@ -88,7 +88,7 @@ fn orders_the_files_again_on_every_refresh_and_keeps_the_selected_path() {
     assert_eq!(listed_paths(&app), (by_order, 1));
 
     key(&mut app, "`");
-    assert_eq!(app.files.tree.layout(), Layout::Tree);
+    assert_eq!(app.panels.files().tree.layout(), Layout::Tree);
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn selects_the_file_row_clicked() {
         [],
         "below the last row"
     );
-    assert_eq!(app.files_list.selected, 2);
+    assert_eq!(app.panels.files_list().selected, 2);
 }
 
 #[test]
@@ -125,12 +125,12 @@ fn drops_a_rendering_for_a_file_no_longer_selected() {
 fn moves_between_panels() {
     let (mut app, _) = app_with(vec![]);
     key(&mut app, "l");
-    assert_eq!(app.focused, Panel::Branches);
+    assert_eq!(app.panels.focused(), Panel::Branches);
     key(&mut app, "5");
     key(&mut app, "l");
-    assert_eq!(app.focused, Panel::Status, "wraps around");
+    assert_eq!(app.panels.focused(), Panel::Status, "wraps around");
     key(&mut app, "h");
-    assert_eq!(app.focused, Panel::Stash);
+    assert_eq!(app.panels.focused(), Panel::Stash);
 }
 
 #[test]
@@ -182,7 +182,11 @@ fn shows_and_applies_pops_drops_and_renames_stash_entries() {
         },
         result: Ok(()),
     }));
-    assert_eq!(app.stash.list.selected, 0, "the renamed entry is newest");
+    assert_eq!(
+        app.panels.stash().list.selected,
+        0,
+        "the renamed entry is newest"
+    );
 }
 
 #[test]
@@ -193,7 +197,7 @@ fn goes_to_the_files_once_a_stash_entry_is_applied() {
         op: StashOp::Pop(NEWEST_STASH.into()),
         result: Ok(()),
     }));
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     assert!(!effects.is_empty(), "the files' diff is shown");
 }
 
@@ -255,11 +259,12 @@ fn has_git_ignore_a_file_asking_first_if_it_is_tracked() {
         file(b"??", "src/zzz"),
     ];
     let (mut app, _) = app_with(files);
-    app.files
+    app.panels
+        .files_mut()
         .tree
         .set_status_filter(Some(StatusFilter::Untracked));
     let rows = |app: &App| -> Vec<String> {
-        let rows = app.files.tree.rows();
+        let rows = app.panels.files().tree.rows();
         (rows.iter().map(|row| row.node.path().to_string())).collect()
     };
     assert_eq!(rows(&app), [".", "new", "src", "src/zzz"]);
@@ -269,7 +274,7 @@ fn has_git_ignore_a_file_asking_first_if_it_is_tracked() {
         Some("Cannot ignore the whole repository")
     );
 
-    app.files_list.selected = 2;
+    app.panels.files_list_mut().selected = 2;
     key(&mut app, "i");
     assert_eq!(key(&mut app, "e"), []);
     assert_eq!(confirm_title(&app), Some("Exclude tracked file"));
@@ -279,7 +284,7 @@ fn has_git_ignore_a_file_asking_first_if_it_is_tracked() {
         "for the tracked file hidden in it"
     );
 
-    app.files_list.selected = 1;
+    app.panels.files_list_mut().selected = 1;
     key(&mut app, "i");
     assert_eq!(
         key(&mut app, "i"),
@@ -291,7 +296,7 @@ fn has_git_ignore_a_file_asking_first_if_it_is_tracked() {
 fn filters_the_files_by_status() {
     let (mut app, _) = app_with(vec![file(b"M ", "a"), file(b" M", "b"), file(b"??", "c")]);
     let shown = |app: &App| -> Vec<String> {
-        let files = app.files.tree.root().files();
+        let files = app.panels.files().tree.root().files();
         files.map(|file| file.path.to_string()).collect()
     };
     for (picked, files) in [
@@ -349,7 +354,7 @@ fn switches_tabs_with_a_focused_panels_jump_key_once_set() {
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(
         empty_snapshot(Vec::new()),
     )))));
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     key(&mut app, "]");
     assert_eq!(app.view(Panel::Files), View::Worktrees);
     key(&mut app, "3");
@@ -364,11 +369,11 @@ fn switches_tabs_with_a_focused_panels_jump_key_once_set() {
     assert_eq!(app.view(Panel::Branches), View::LocalBranches);
     key(&mut app, "2");
     assert_eq!(
-        (app.focused, app.view(Panel::Files)),
+        (app.panels.focused(), app.view(Panel::Files)),
         (Panel::Files, View::Worktrees),
         "jumping from another panel keeps its tab"
     );
-    app.focus = Focus::Pane(PaneId::Main);
+    app.panels.set_focus(Focus::Pane(PaneId::Main));
     key(&mut app, "2");
     assert_eq!(
         (app.main_focused(), app.view(Panel::Files)),
@@ -384,11 +389,11 @@ fn switches_tabs_with_a_focused_panels_jump_key_once_set() {
 fn app_with_repositories(files: Vec<File>) -> App {
     let mut app = app_with_worktrees();
     key(&mut app, "[");
-    let mut worktrees = app.worktrees.items.clone();
+    let mut worktrees = app.panels.worktrees().items.clone();
     worktrees[1].path = "/code/repo/tree".into();
     let snapshot = Snapshot {
         worktrees,
-        submodules: app.submodules.items.clone(),
+        submodules: app.panels.submodules().items.clone(),
         ..empty_snapshot(files)
     };
     app.update(Message::Core(Event::Refreshed(Ok(Box::new(snapshot)))));
@@ -437,7 +442,7 @@ fn stages_the_selected_files_and_directories_or_all() {
     let (mut app, _) = app_with(files());
     // The conflict shows alone until it's resolved.
     assert_eq!(key(&mut app, "a"), toggle(&files()[2..3]));
-    app.files.tree.set_status_filter(None);
+    app.panels.files_mut().tree.set_status_filter(None);
     key(&mut app, "<");
     assert_eq!(key(&mut app, "a"), toggle(&files()));
     assert_eq!(key(&mut app, "<space>"), toggle(&files()));
@@ -495,8 +500,8 @@ fn resolves_a_submodules_conflict_as_the_commit_checked_out() {
     };
     let (mut app, _) = app_with(vec![conflict]);
     let with_submodule = app_with_worktrees();
-    app.worktrees.items = with_submodule.worktrees.items;
-    app.submodules.items = with_submodule.submodules.items;
+    app.panels.worktrees_mut().items = with_submodule.panels.worktrees().items.clone();
+    app.panels.submodules_mut().items = with_submodule.panels.submodules().items.clone();
     assert_eq!(key(&mut app, "<space>"), []);
     assert_eq!(
         menu_labels(&app),
@@ -543,8 +548,8 @@ fn discards_no_unstaged_changes_of_a_conflict() {
     for status in [b"AA", b"AU", b"DD", b"DU"] {
         let (mut app, _) = app_with(vec![file(b"MM", "a"), file(status, "conflict")]);
         // All of them, rather than the conflict alone.
-        app.files.tree.set_status_filter(None);
-        app.files_list.selected = 0;
+        app.panels.files_mut().tree.set_status_filter(None);
+        app.panels.files_list_mut().selected = 0;
         key(&mut app, "d");
         assert_eq!(key(&mut app, "u"), []);
         assert_eq!(
@@ -723,7 +728,7 @@ fn asks_what_discarding_loses_once_what_was_opened_since_is_closed() {
     would_lose(&mut app);
     app.popups.show(popup.expect("the commit message popup"));
     would_lose(&mut app);
-    app.head = Some(Head::Branch("other".into()));
+    app.repository.set_head(Some(Head::Branch("other".into())));
     assert_eq!(key(&mut app, "<esc>"), []);
     assert_eq!(
         app.popups.shown(),
@@ -748,8 +753,8 @@ fn refreshes_the_files_behind_another_tab() {
 }
 
 fn selected_paths(app: &App) -> Vec<String> {
-    let rows = app.files.tree.rows();
-    rows[app.files_list.selected_range()]
+    let rows = app.panels.files().tree.rows();
+    rows[app.panels.files_list().selected_range()]
         .iter()
         .map(|row| row.node.path().to_string())
         .collect()
@@ -768,7 +773,7 @@ fn discards_a_range_of_files_each_once() {
     };
     let (mut app, _) = app_with(files());
     // The conflict shows alone until it's resolved.
-    app.files.tree.set_status_filter(None);
+    app.panels.files_mut().tree.set_status_filter(None);
     key(&mut app, "j");
     key(&mut app, "v");
     for _ in 0..5 {
@@ -794,7 +799,10 @@ fn discards_a_range_of_files_each_once() {
         result: would_lose,
     }));
     key(&mut app, "<esc>");
-    assert!(app.files_list.selects_several(), "answering no keeps it");
+    assert!(
+        app.panels.files_list().selects_several(),
+        "answering no keeps it"
+    );
     let discarded = |op: &DiscardOp| {
         Message::Core(Event::Discarded {
             op: op.clone(),
@@ -805,7 +813,7 @@ fn discards_a_range_of_files_each_once() {
     key(&mut app, "j");
     key(&mut app, "j");
     app.update(discarded(&op));
-    assert!(app.files_list.selects_several(), "another range");
+    assert!(app.panels.files_list().selects_several(), "another range");
     key(&mut app, "k");
     app.update(discarded(&op));
     assert_eq!(selected_paths(&app), ["dir"]);
@@ -820,7 +828,7 @@ fn keeps_a_range_of_files_only_while_it_selects_the_same_ones() {
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(
             empty_snapshot(files(&names)),
         )))));
-        app.files_list = ListState::default();
+        *app.panels.files_list_mut() = ListState::default();
         key(app, "j");
         key(app, "<s-down>");
         assert_eq!(selected_paths(app), ["b", "d"]);
@@ -840,7 +848,7 @@ fn keeps_a_range_of_files_only_while_it_selects_the_same_ones() {
     }
     range(&mut app);
     key(&mut app, "-");
-    assert!(!app.files_list.selects_several(), "collapsed");
+    assert!(!app.panels.files_list().selects_several(), "collapsed");
 }
 
 #[test]
@@ -864,7 +872,8 @@ fn refuses_a_range_of_files_for_what_acts_on_one() {
 fn shows_only_the_conflicted_files_while_there_are_some() {
     let mut app = App::new("repo".into(), Config::default(), Background::Dark);
     let shown = |app: &App| -> Vec<String> {
-        app.files
+        app.panels
+            .files()
             .tree
             .rows()
             .iter()
@@ -1119,7 +1128,7 @@ fn opens_a_file_or_directory() {
 #[test]
 fn edits_files_where_their_branch_is_checked_out() {
     let mut app = app_with_branches();
-    app.worktrees.items = vec![Worktree {
+    app.panels.worktrees_mut().items = vec![Worktree {
         name: "linked".into(),
         path: "/code/linked".into(),
         branch: Some("feature".into()),
@@ -1150,7 +1159,7 @@ fn edits_files_where_their_branch_is_checked_out() {
             }),
         }]
     );
-    app.worktrees.items[0].missing = true;
+    app.panels.worktrees_mut().items[0].missing = true;
     assert_eq!(
         key(&mut app, "e"),
         [Effect::Edit {

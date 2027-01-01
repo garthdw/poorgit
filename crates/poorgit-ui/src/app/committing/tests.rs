@@ -236,17 +236,17 @@ fn selects_the_commit_that_the_changes_belong_to() {
     );
     let effects = app.update(found(false, true, "c1"));
     assert!(!stages(&effects));
-    assert_eq!(app.view(app.focused), View::Commits);
-    assert_eq!(app.commits.listed.list.selected, 1);
+    assert_eq!(app.view(app.panels.focused()), View::Commits);
+    assert_eq!(app.panels.commits().listed.list.selected, 1);
 
     key(&mut app, "2");
     app.update(found(true, false, "c2"));
     assert_eq!(confirm_title(&app), Some(FIND_FIXUP_BASE));
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     app.popups.read_all();
     assert!(stages(&key(&mut app, "<enter>")));
-    assert_eq!(app.focused, Panel::Commits);
-    assert_eq!(app.commits.listed.list.selected, 2);
+    assert_eq!(app.panels.focused(), Panel::Commits);
+    assert_eq!(app.panels.commits().listed.list.selected, 2);
 
     app.update(found(false, false, "older"));
     assert!(matches!(
@@ -263,7 +263,7 @@ fn opens_a_commit_in_the_browser() {
         app.notice.as_deref(),
         Some("A remote named 'origin' does not exist")
     );
-    app.remotes.items = vec![Remote {
+    app.panels.remotes_mut().items = vec![Remote {
         name: "origin".into(),
         url: "git@github.com:me/repo.git".into(),
         branches: Vec::new(),
@@ -314,10 +314,10 @@ fn changes_how_commits_are_listed() {
         "only drawn differently"
     );
     assert!(!app.commit_line_options().shows_graph);
-    app.screen_mode = ScreenMode::Half;
+    app.panels.set_screen_mode(ScreenMode::Half);
     assert!(app.commit_line_options().shows_graph);
 
-    app.commits.limit = Some(300);
+    app.panels.commits_mut().limit = Some(300);
     let log = Log {
         show_whole_graph: true,
         show_graph: ShowGraph::WhenMaximised,
@@ -425,7 +425,7 @@ fn answers_the_question_that_a_popup_asks() {
     assert_eq!(app.update(branch_not_found()), [Effect::GiveTimeToRead(1)]);
     app.update(Message::PopupRead(1));
     assert_eq!(key(&mut app, "x"), [], "still asked");
-    let base = app.branches.selected().and_then(Branch::revision);
+    let base = app.panels.branches().selected().and_then(Branch::revision);
     let create = Change::Branch(BranchOp::Checkout(CheckoutOp::Create {
         name: "new".into(),
         base,
@@ -565,7 +565,7 @@ fn leaves_a_commits_patch_shown_through_a_refresh() {
         .expect("the commit's patch renders");
     rendered(&mut app, &request, 0, rows(3, "patch"), true);
     let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-        commits: app.commits.listed.items.clone().into(),
+        commits: app.panels.commits().listed.items.clone().into(),
         ..empty_snapshot(vec![file(b"MM", "a")])
     })))));
     assert_eq!(
@@ -606,7 +606,7 @@ fn pages_and_jumps_through_side_panels() {
     key(&mut app, "4");
     let selected = |app: &mut App, label: &str| {
         key(app, label);
-        app.commits.listed.list.selected
+        app.panels.commits().listed.list.selected
     };
     let height = app.panel_height(Panel::Commits);
     assert_eq!(selected(&mut app, "."), height - 1);
@@ -615,9 +615,9 @@ fn pages_and_jumps_through_side_panels() {
     assert_eq!(selected(&mut app, "<home>"), 0);
     key(&mut app, "v");
     key(&mut app, ">");
-    assert_eq!(app.commits.listed.list.selected_range(), 0..=99);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 0..=99);
     key(&mut app, "<");
-    assert_eq!(app.commits.listed.list.selected_range(), 0..=0);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 0..=0);
 }
 
 #[test]
@@ -625,20 +625,20 @@ fn reads_every_commit_from_the_bottom_of_those_read() {
     let mut app = app_with_commits(300, Some(300));
     key(&mut app, "4");
     assert!(key(&mut app, ">").contains(&Effect::Core(Command::LoadAllCommits)));
-    assert_eq!(app.commits.listed.list.selected, 299);
+    assert_eq!(app.panels.commits().listed.list.selected, 299);
 }
 
 #[test]
 fn stops_at_the_end_of_the_branch_before_the_bottom() {
     let mut app = app_with_commits(5, None);
-    for commit in &mut app.commits.listed.items[3..] {
+    for commit in &mut app.panels.commits_mut().listed.items[3..] {
         commit.status = CommitStatus::Merged;
     }
     key(&mut app, "4");
     key(&mut app, ">");
-    assert_eq!(app.commits.listed.list.selected, 2);
+    assert_eq!(app.panels.commits().listed.list.selected, 2);
     key(&mut app, ">");
-    assert_eq!(app.commits.listed.list.selected, 4);
+    assert_eq!(app.panels.commits().listed.list.selected, 4);
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn reads_every_commit_once_the_selection_nears_the_last_read() {
             .count();
     }
     assert_eq!(loads, 1);
-    assert_eq!(app.commits.listed.list.selected, 250);
+    assert_eq!(app.panels.commits().listed.list.selected, 250);
     let stale: Vec<GitCommit> = (0..300)
         .map(|index| git_commit(&format!("s{index}"), &[]))
         .collect();
@@ -662,7 +662,8 @@ fn reads_every_commit_once_the_selection_nears_the_last_read() {
         ..empty_snapshot(vec![])
     })))));
     assert_eq!(
-        app.commits
+        app.panels
+            .commits()
             .listed
             .items
             .first()
@@ -718,7 +719,7 @@ fn opens_a_commits_files_and_diffs_the_one_selected() {
         "enter collapses a directory rather than opening anything"
     );
     let effects = key(&mut app, "<esc>");
-    assert!(app.commit_files.is_none());
+    assert!(app.panels.commit_files().is_none());
     assert_eq!(app.panel_title(Panel::Commits), "Commits");
     assert_eq!(
         commit_file_render(&effects),
@@ -777,7 +778,10 @@ fn amends_an_attribute_of_head_or_of_a_range() {
 fn asks_to_move_a_patch_into_the_index_only_over_what_git_stashes() {
     for (status, asks) in [(b"??", false), (b" M", true), (b"A ", true)] {
         let mut app = patched_app();
-        app.files.tree.set_files(vec![file(status, "file")]);
+        app.panels
+            .files_mut()
+            .tree
+            .set_files(vec![file(status, "file")]);
         key(&mut app, "<c-p>");
         key(&mut app, "i");
         let title = asks.then_some("Must stash");
@@ -910,7 +914,7 @@ fn escape_leaves_a_range_before_it_resets_a_patch() {
 #[test]
 fn escape_asks_before_it_aborts() {
     let mut app = commits_panel(3);
-    app.files.tree.set_files(Vec::new());
+    app.panels.files_mut().tree.set_files(Vec::new());
     app.stop_in(Operation::CherryPick);
     assert_eq!(app.escape_hint(), Some("Abort the cherry-pick"));
     assert_eq!(key(&mut app, "<esc>"), []);
@@ -934,7 +938,7 @@ fn escape_asks_once_about_an_abort_that_discards_changes() {
     let mut app = commits_panel(3);
     app.stop_in(Operation::Merge);
     let both = file(b"MM", "both");
-    app.files.tree.set_files(vec![both.clone()]);
+    app.panels.files_mut().tree.set_files(vec![both.clone()]);
     key(&mut app, "<esc>");
     assert!(matches!(
         app.popups.shown(),
@@ -1097,7 +1101,7 @@ fn merges_a_branch_into_the_checked_out_one_as_lazygit() {
 #[test]
 fn switches_to_and_removes_worktrees_but_not_the_main_or_current_one() {
     let mut app = app_with_worktrees();
-    assert_eq!(app.files_tab, FilesTab::Worktrees);
+    assert_eq!(app.panels.files_tab(), FilesTab::Worktrees);
     assert_eq!(key(&mut app, "<space>"), []);
     assert_eq!(
         app.notice.as_deref(),
@@ -1204,7 +1208,9 @@ fn drops_a_commit_or_a_merge_with_what_it_merged() {
     assert_eq!(shown_status(&app).as_deref(), Some("Dropping"));
 
     let mut app = commits_panel(3);
-    app.commits.listed.items[0].parents.push("other".into());
+    app.panels.commits_mut().listed.items[0]
+        .parents
+        .push("other".into());
     key(&mut app, "d");
     assert!(
         matches!(app.popups.shown(), Some(Popup::Confirm { prompt, .. }) if prompt.contains("merge commit"))
@@ -1280,7 +1286,7 @@ fn changes_only_the_todos_it_may() {
 #[test]
 fn pulls_rather_than_picking_when_not_rebasing() {
     let mut app = commits_panel(3);
-    app.branches.items = vec![Branch {
+    app.panels.branches_mut().items = vec![Branch {
         upstream: Some(poorgit_git::Upstream {
             reference: "refs/remotes/origin/main".into(),
             remote: "origin".into(),
@@ -1360,7 +1366,7 @@ fn offers_to_view_or_abort_conflicts_a_rebase_stopped_for() {
         ]
     );
     key(&mut app, "<enter>");
-    assert_eq!(app.focused, Panel::Files);
+    assert_eq!(app.panels.focused(), Panel::Files);
     assert_eq!(app.popups.shown(), None);
 
     app.update(Message::Core(Event::Rebased {
@@ -1532,11 +1538,12 @@ fn keeps_a_message_typed_for_what_is_not_done() {
         let op = submit(&mut app);
         app.alert("in use".into());
         asked(&mut app, op);
-        let checked_out = app.head.replace(Head::Branch("other".into()));
+        let checked_out = app.repository.head().cloned();
+        app.repository.set_head(Some(Head::Branch("other".into())));
         app.popups.read_all();
         key(&mut app, "<esc>");
         is_back(&app, "another checkout");
-        app.head = checked_out;
+        app.repository.set_head(checked_out);
 
         let op = submit(&mut app);
         app.update(Message::Core(Event::Rebased {
@@ -1550,7 +1557,7 @@ fn keeps_a_message_typed_for_what_is_not_done() {
         let op = submit(&mut app);
         asked(&mut app, op);
         app.popups.read_all();
-        app.commits.listed.items.drain(..2);
+        app.panels.commits_mut().listed.items.drain(..2);
         let effects = key_with_heads(&mut app, "<enter>");
         let [Effect::Core(Command::Change(Change::Rebase { op, head, .. }))] = &effects[..] else {
             panic!("{purpose:?}: {effects:?}");
@@ -1582,9 +1589,9 @@ fn plans_on_the_head_that_shows() {
         effects => panic!("{effects:?}"),
     };
     let come_above = |app: &mut App| {
-        let mut newer = app.commits.listed.items[0].clone();
+        let mut newer = app.panels.commits().listed.items[0].clone();
         newer.hash = "newer".into();
-        app.commits.listed.items.insert(0, newer);
+        app.panels.commits_mut().listed.items.insert(0, newer);
     };
     for (keys, asked_on) in [
         // A rebase changes the commit asked about, whatever has come above it since.
@@ -1610,9 +1617,9 @@ fn changes_the_commit_asked_about_once_others_come_above_it() {
         let mut app = commits_panel(3);
         key(&mut app, "j");
         key(&mut app, label);
-        let mut newer = app.commits.listed.items[0].clone();
+        let mut newer = app.panels.commits().listed.items[0].clone();
         newer.hash = "newer".into();
-        app.commits.listed.items.insert(0, newer);
+        app.panels.commits_mut().listed.items.insert(0, newer);
         assert_eq!(key(&mut app, "<enter>"), rebase_effect(op));
     }
 }
@@ -1676,7 +1683,8 @@ fn moves_a_commit_down_and_up_by_rebasing() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.commits.listed.list.selected, 2,
+        app.panels.commits().listed.list.selected,
+        2,
         "the selection follows the commit"
     );
     assert_eq!(
@@ -1687,7 +1695,9 @@ fn moves_a_commit_down_and_up_by_rebasing() {
     key(&mut app, "k");
     assert_eq!(key(&mut app, "<c-k>"), []);
     assert_eq!(app.notice.as_deref(), Some("Cannot move any further"));
-    app.commits.listed.items[0].parents.push("other".into());
+    app.panels.commits_mut().listed.items[0]
+        .parents
+        .push("other".into());
     assert_eq!(key(&mut app, "<c-j>"), []);
     assert_eq!(app.notice.as_deref(), Some("Cannot move a merge commit"));
 }
@@ -1717,7 +1727,7 @@ fn moves_a_todo_among_the_others_while_rebasing() {
         },
         result: Ok(()),
     }));
-    assert_eq!(app.commits.listed.list.selected, 0);
+    assert_eq!(app.panels.commits().listed.list.selected, 0);
     key(&mut app, "j");
     key(&mut app, "j");
     assert_eq!(key(&mut app, "<c-j>"), [], "not past the commit stopped at");
@@ -1734,7 +1744,7 @@ fn follows_a_moved_commit_with_another_tab_shown() {
         result: Ok(()),
     }));
     assert_eq!(app.view(Panel::Commits), View::Reflog);
-    assert_eq!(app.commits.listed.list.selected, 2);
+    assert_eq!(app.panels.commits().listed.list.selected, 2);
 }
 
 #[test]
@@ -1756,19 +1766,19 @@ fn selects_a_range_of_commits_as_lazygit() {
     let mut app = commits_panel(5);
     key(&mut app, "v");
     key(&mut app, "j");
-    assert_eq!(app.commits.listed.list.selected_range(), 0..=1);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 0..=1);
     key(&mut app, "<esc>");
     assert_eq!(
-        app.commits.listed.list.selected_range(),
+        app.panels.commits().listed.list.selected_range(),
         1..=1,
         "escape ends it"
     );
     key(&mut app, "<s-down>");
     key(&mut app, "<s-down>");
-    assert_eq!(app.commits.listed.list.selected_range(), 1..=3);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 1..=3);
     key(&mut app, "k");
     assert_eq!(
-        app.commits.listed.list.selected_range(),
+        app.panels.commits().listed.list.selected_range(),
         2..=2,
         "moving without shift ends it"
     );
@@ -1800,8 +1810,8 @@ fn acts_on_a_range_of_commits_by_rebasing() {
     }));
     assert_eq!(
         (
-            app.commits.listed.list.selected,
-            app.commits.listed.list.range
+            app.panels.commits().listed.list.selected,
+            app.panels.commits().listed.list.range
         ),
         (0, None),
         "the commit left in the first one's place is selected"
@@ -1830,7 +1840,9 @@ fn acts_on_a_range_of_commits_by_rebasing() {
 #[test]
 fn acts_on_a_range_ending_at_a_merge_as_lazygit() {
     let mut app = commits_panel(5);
-    app.commits.listed.items[2].parents.push("other".into());
+    app.panels.commits_mut().listed.items[2]
+        .parents
+        .push("other".into());
     key(&mut app, "v");
     key(&mut app, "j");
     key(&mut app, "j");
@@ -1855,8 +1867,8 @@ fn acts_on_a_range_ending_at_a_merge_as_lazygit() {
 /// Commits `c0` to `c4` on `main`, with `rebase.updateRefs` set and branch `lower` at `c2`.
 fn stacked_commits_panel() -> App {
     let mut app = commits_panel(5);
-    app.updates_refs = true;
-    app.branches.items.push(Branch {
+    app.repository.set_updates_refs(true);
+    app.panels.branches_mut().items.push(Branch {
         hash: "c2".into(),
         ..branch("lower", false)
     });
@@ -1926,18 +1938,18 @@ fn selects_the_commit_pressed_when_the_selection_is_released_unmoved() {
     key(&mut app, "<shift+down>");
     assert_eq!(on_commit_row(&mut app, Mouse::Click, 0), []);
     assert!(
-        app.commits.listed.list.selects_several(),
+        app.panels.commits().listed.list.selects_several(),
         "pressing keeps it"
     );
     on_commit_row(&mut app, Mouse::Release, 0);
-    assert_eq!(app.commits.listed.list.selected_range(), 0..=0);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 0..=0);
     on_commit_row(&mut app, Mouse::Click, 2);
     assert_eq!(
         app.commit_rows(Panel::Commits),
         None,
         "elsewhere, a click as ever"
     );
-    assert_eq!(app.commits.listed.list.selected, 2);
+    assert_eq!(app.panels.commits().listed.list.selected, 2);
     assert_eq!(on_commit_row(&mut app, Mouse::Release, 2), []);
 }
 
@@ -1978,7 +1990,7 @@ fn cancels_a_drag_with_escape() {
     assert_eq!(key(&mut app, "<esc>"), []);
     assert_eq!(app.commit_rows(Panel::Commits), None);
     assert_eq!(on_commit_row(&mut app, Mouse::Release, 4), []);
-    assert_eq!(app.commits.listed.list.selected, 0);
+    assert_eq!(app.panels.commits().listed.list.selected, 0);
 }
 
 #[test]
@@ -1992,7 +2004,7 @@ fn scrolls_while_dragging_past_the_panels_edge() {
     };
     assert_eq!(tick.after, std::time::Duration::from_millis(300));
     let next = app.update(Message::Autoscroll(tick.generation));
-    assert_eq!(app.commits.listed.list.offset, 1);
+    assert_eq!(app.panels.commits().listed.list.offset, 1);
     assert!(
         matches!(next[..], [Effect::Autoscroll(next)] if next.after < tick.after),
         "{next:?}"
@@ -2025,7 +2037,7 @@ fn moves_a_commit_into_and_out_of_a_stacked_branch() {
         [rebasing(move_commits(&["c2"], below("c1"), false, 0))],
         "out of lower, staying where it is"
     );
-    app.updates_refs = false;
+    app.repository.set_updates_refs(false);
     assert_eq!(
         key(&mut app, "<c-k>"),
         [rebasing(move_commits(&["c2"], below("c0"), false, -1))],
@@ -2046,7 +2058,7 @@ fn moves_a_range_of_commits_by_rebasing() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.commits.listed.list.selected_range(),
+        app.panels.commits().listed.list.selected_range(),
         2..=3,
         "the range follows the commits"
     );
@@ -2095,7 +2107,7 @@ fn acts_on_a_range_of_todos_while_rebasing() {
         op: up,
         result: Ok(()),
     }));
-    assert_eq!(app.commits.listed.list.selected_range(), 0..=1);
+    assert_eq!(app.panels.commits().listed.list.selected_range(), 0..=1);
     key(&mut app, "<esc>");
     key(&mut app, "j");
     key(&mut app, "<s-down>");
@@ -2123,7 +2135,7 @@ fn drops_update_refs_among_a_range_of_todos_through_git() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.commits.listed.list.selected_range(),
+        app.panels.commits().listed.list.selected_range(),
         0..=0,
         "the range is short of the update-ref"
     );
@@ -2211,7 +2223,7 @@ fn applies_fixup_commits_above_the_selection_or_in_the_branch() {
             .as_deref()
             .is_some_and(|notice| notice.starts_with("Cannot squash commits in current branch"))
     );
-    app.commits.listed.items[2].status = CommitStatus::Merged;
+    app.panels.commits_mut().listed.items[2].status = CommitStatus::Merged;
     key(&mut app, "S");
     assert_eq!(
         key(&mut app, "b"),
@@ -2234,7 +2246,7 @@ fn sets_whose_message_a_fixup_todo_keeps() {
         app.notice.as_deref(),
         Some("This action only works on fixup commits")
     );
-    if let Some(todo) = &mut app.commits.listed.items[1].action {
+    if let Some(todo) = &mut app.panels.commits_mut().listed.items[1].action {
         todo.command = TodoCommand::Fixup;
     }
     key(&mut app, "c");
@@ -2257,7 +2269,7 @@ fn starts_a_rebase_from_the_branchs_first_commit() {
             .as_deref()
             .is_some_and(|notice| notice.ends_with("by selecting the commit and pressing `e`."))
     );
-    app.commits.listed.items[2].status = CommitStatus::Merged;
+    app.panels.commits_mut().listed.items[2].status = CommitStatus::Merged;
     assert_eq!(key(&mut app, "i"), rebase_effect(RebaseOp::EditBranch));
 }
 
@@ -2481,7 +2493,7 @@ fn stops_warning_of_an_aborted_merge_once_its_rebase_has_moved_on() {
     ] {
         let mut app = merging_app();
         refresh_during(&mut app, vec![file(before, "a")], rebase);
-        app.aborted_merge = Some("Merge branch 'topic'".into());
+        app.repository.set_aborted_merge("Merge branch 'topic'");
         key(&mut app, "m");
         key(&mut app, "c");
         assert_eq!(confirm_title(&app), Some("Continue"));
@@ -2508,8 +2520,8 @@ fn shows_the_files_of_a_commit_as_it_is_once_rewritten() {
     let files = || Ok(changes("c2", vec![file(b"M ", "file2")]));
     files_read(&mut app, "new1", files());
     let shown = |app: &App| {
-        app.commit_files
-            .as_ref()
+        app.panels
+            .commit_files()
             .map(|shown| (shown.hash.clone(), shown.files.files().len()))
     };
     assert_eq!(shown(&app), Some(("new1".into(), 1)));

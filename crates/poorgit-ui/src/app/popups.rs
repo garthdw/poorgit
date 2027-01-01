@@ -159,7 +159,7 @@ impl App {
                             remote: remote.into(),
                             branch: branch.into(),
                         };
-                        choices::checkout_remote(&self.branches.items, branch)
+                        choices::checkout_remote(&self.panels.branches().items, branch)
                     }
                     _ => CheckoutOp::Checkout(name.into()),
                 };
@@ -201,11 +201,12 @@ impl App {
                 self.sync(SyncOp::PushTag { remote, tag })
             }
             Prompted::NewWorktreeBranch => {
-                let branches = &self.branches.items;
-                let branch = match WorktreeBranch::typed(text, branches, &self.remotes.items) {
-                    Ok(branch) => branch,
-                    Err(refused) => return self.refuse(refused),
-                };
+                let branches = &self.panels.branches().items;
+                let branch =
+                    match WorktreeBranch::typed(text, branches, &self.panels.remotes().items) {
+                        Ok(branch) => branch,
+                        Err(refused) => return self.refuse(refused),
+                    };
                 let title = match &branch {
                     WorktreeBranch::Local(branch) => format!("Worktree for branch '{branch}':"),
                     WorktreeBranch::Tracking { branch, upstream } => {
@@ -215,7 +216,7 @@ impl App {
                         format!("New branch '{branch}' from '{}':", short_ref_name(base))
                     }
                 };
-                let path = branch.suggested_path(&self.worktrees.items);
+                let path = branch.suggested_path(&self.panels.worktrees().items);
                 self.ask(title, path, Prompted::NewWorktreePath(branch));
                 vec![]
             }
@@ -359,7 +360,7 @@ impl App {
                     Some(why) => self.notice = Some(why.into()),
                     None => self.popups.show_asking(*popup, question),
                 },
-                Waiting::Losing { popup, head } if head == self.head => {
+                Waiting::Losing { popup, head } if head.as_ref() == self.repository.head() => {
                     self.popups.show_asking(*popup, question);
                 }
                 Waiting::Losing { popup, .. } => {
@@ -452,7 +453,7 @@ impl App {
     pub(super) fn confirm_losing(&mut self, then: Confirmed) {
         let popup = losing_popup(then);
         if self.popups.in_use() {
-            let head = self.head.clone();
+            let head = self.repository.head().cloned();
             let popup = Box::new(popup);
             self.popups.wait(Waiting::Losing { popup, head });
         } else {
@@ -752,7 +753,10 @@ impl App {
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Continue) => {
-                let (Some(merge), Some(stop)) = (&self.aborted_merge, self.stop.clone()) else {
+                let (Some(merge), Some(stop)) = (
+                    self.repository.aborted_merge(),
+                    self.repository.stop().cloned(),
+                ) else {
                     return self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue));
                 };
                 self.confirm(
@@ -780,7 +784,7 @@ impl App {
             Chosen::FocusCommandLog => {
                 self.command_log.set_shown(true);
                 let left_main = self.release_main();
-                self.focus = Focus::CommandLog;
+                self.panels.set_focus(Focus::CommandLog);
                 if left_main {
                     self.show_selected_diff()
                 } else {
@@ -788,7 +792,7 @@ impl App {
                 }
             }
             Chosen::ViewConflicts => {
-                self.files_tab = FilesTab::Files;
+                self.panels.show_files_tab(FilesTab::Files);
                 self.focus_side_panel(Panel::Files)
             }
         }
@@ -1161,7 +1165,7 @@ mod tests {
                 DiscardLoss::Ignored(vec!["ignored".into()]),
             ])),
         }));
-        app.head = Some(Head::Branch("other".into()));
+        app.repository.set_head(Some(Head::Branch("other".into())));
         assert_eq!(
             key(&mut app, "<enter>"),
             [
@@ -1487,7 +1491,7 @@ mod tests {
     #[test]
     fn offers_upstream_options_for_the_selected_branch() {
         let mut app = app_with_branches();
-        app.branches.items[1].upstream = tracking(1, 0);
+        app.panels.branches_mut().items[1].upstream = tracking(1, 0);
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "u"),

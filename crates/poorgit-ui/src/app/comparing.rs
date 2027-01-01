@@ -63,6 +63,11 @@ pub(super) fn between(from: Option<String>, to: String) -> Source {
 }
 
 impl CommitFiles {
+    /// What its commit is, or was last amended to.
+    pub fn newest_hash(&self) -> &String {
+        self.becomes.as_ref().unwrap_or(&self.hash)
+    }
+
     /// What the diffs of its files are of.
     pub(super) fn source(&self) -> Source {
         if self.compared {
@@ -81,10 +86,10 @@ impl App {
     pub(super) fn compared_range(&self) -> Option<DiffRange> {
         let comparison = self.comparison.as_ref()?;
         let with = comparison.commit.clone()?;
-        let selected = match self.view(self.focused) {
-            View::LocalBranches => &self.branches.selected()?.hash,
-            View::RemoteBranches => &(self.remote_branches.as_ref()?.branches.selected())?.hash,
-            View::Tags => &self.tags.selected()?.hash,
+        let selected = match self.view(self.panels.focused()) {
+            View::LocalBranches => &self.panels.branches().selected()?.hash,
+            View::RemoteBranches => &(self.panels.remote_branches()?.branches.selected())?.hash,
+            View::Tags => &self.panels.tags().selected()?.hash,
             view => self.selected_hash(view)?,
         };
         let selected = Some(selected.to_owned()).filter(|hash| !hash.is_empty())?;
@@ -100,8 +105,8 @@ impl App {
         let mut offered = Vec::new();
         if let Some((revision, name)) = self.selected_ref() {
             offered.push(Comparison::called(&name, &revision));
-            let upstream = (self.branches.selected())
-                .filter(|_| self.view(self.focused) == View::LocalBranches)
+            let upstream = (self.panels.branches().selected())
+                .filter(|_| self.view(self.panels.focused()) == View::LocalBranches)
                 .and_then(|branch| branch.upstream.as_ref())
                 .filter(|upstream| upstream.is_stored());
             offered.extend(upstream.map(|upstream: &Upstream| {
@@ -142,8 +147,8 @@ impl App {
 
     /// The hash of the commit selected, or of the one whose files are shown.
     fn selected_or_shown_hash(&self) -> Option<&str> {
-        match self.view(self.focused) {
-            View::CommitFiles => Some(&self.commit_files.as_ref()?.hash),
+        match self.view(self.panels.focused()) {
+            View::CommitFiles => Some(&self.panels.commit_files()?.hash),
             view => self.selected_hash(view),
         }
     }
@@ -161,7 +166,7 @@ impl App {
                 self.asked_comparison = None;
                 self.comparison = comparison;
                 // They are the files of what was compared, or not compared, until now.
-                self.commit_files = None;
+                self.panels.close_commit_files();
                 self.show_selected_diff()
             }
         }
@@ -270,11 +275,11 @@ mod tests {
         assert_eq!(pick(&mut app, "Diff main"), find("refs/heads/main"));
         named(&mut app, "refs/heads/main", Ok("before"));
         key(&mut app, "j");
-        let feature = app.branches.items[1].hash.clone();
+        let feature = app.panels.branches().items[1].hash.clone();
         assert_eq!(compared(&app), range("before", &feature));
 
         let refreshed = |app: &mut App| {
-            let branches = app.branches.items.clone();
+            let branches = app.panels.branches().items.clone();
             app.update(Message::Core(Event::Refreshed(Ok(Box::new(
                 poorgit_core::Snapshot {
                     branches,
@@ -295,11 +300,11 @@ mod tests {
     #[test]
     fn offers_a_branchs_upstream_and_what_is_typed() {
         let mut app = app_with_branches();
-        app.branches.items[0] = poorgit_git::Branch {
+        app.panels.branches_mut().items[0] = poorgit_git::Branch {
             upstream: tracking(0, 0),
             ..branch("main", true)
         };
-        app.head = Some(Head::Branch("main".into()));
+        app.repository.set_head(Some(Head::Branch("main".into())));
         key(&mut app, "W");
         assert_eq!(
             labels_shown(&app),
@@ -350,7 +355,7 @@ mod tests {
             commit: Some("c0".into()),
             ..Comparison::with("c0")
         });
-        assert_eq!(app.focused, Panel::Files);
+        assert_eq!(app.panels.focused(), Panel::Files);
         assert_eq!(app.compared_range(), None);
         key(&mut app, "W");
         assert_eq!(

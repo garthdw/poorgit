@@ -17,24 +17,22 @@ mod searching;
 mod submodules;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
-use poorgit_core::pull_requests::PullRequests;
+use poorgit_config::{Background, FileTreeSortOrder};
 use poorgit_core::{
-    Capabilities, Change, Command, CommitLayout, CommitsOf, Event, OfDiff, ReviewCommand, Snapshot,
-    Source, Unfinished, WorkingTreeFiles,
+    Capabilities, Change, Command, CommitLayout, CommitsOf, Event, GraphedCommits, OfDiff,
+    ReviewCommand, Snapshot, Source, Unfinished, WorkingTreeFiles,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, RecentRepository,
-    ReflogEntry, Remote, RemoteBranch, Stop, Submodule, Tag, Worktree,
+    Commit as GitCommit, LineCounts, Operation, RecentRepository, Remote, RemoteBranch,
 };
 use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
@@ -47,7 +45,6 @@ pub use committing::{CommitAction, RebaseAction};
 pub use comparing::Comparison;
 pub use copying::CopyAction;
 pub use files::{FileAction, MergeKey, StashAction, WorktreeAction};
-pub use filtering::Filtering;
 pub use navigating::{Move, Navigation};
 pub use panes::DiffAction;
 pub use patching::CommitFileAction;
@@ -63,12 +60,14 @@ use crate::drafts::Drafts;
 use crate::icons::Icons;
 use crate::keybindings::Key;
 use crate::layout::{self, Fitted, Panel, SidePanels};
-use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
+use crate::list::{List, ListState, Listed};
 use crate::markdown::Look;
 use crate::pane::PaneId;
+use crate::panels::Panels;
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::Prompted;
 use crate::popups::Popups;
+use crate::repository::Repository;
 use crate::reviews::Reviews;
 use crate::search::Match;
 use crate::status::{self, Statuses};
@@ -84,7 +83,7 @@ pub use poorgit_core::DiffRequest;
 /// What the keys are for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    /// The one in `App::focused`.
+    /// The one in `Panels::focused`.
     SidePanel,
     Pane(PaneId),
     CommandLog,
@@ -462,10 +461,6 @@ const FIXING_UP: &str = "Fixing up";
 
 const DROPPING: &str = "Dropping";
 
-/// lazygit's `loadAllCommitsMargin`: selecting a commit this near the last of those read
-/// reads the rest.
-const LOAD_ALL_COMMITS_MARGIN: usize = 100;
-
 /// The files panel's tabs, as lazygit's files window has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesTab {
@@ -709,26 +704,10 @@ pub struct App {
     pub capabilities: Capabilities,
     pub pictures: Pictures,
     pub repo_name: String,
-    pub head: Option<Head>,
-    pub files: WorkingTreeFiles,
-    pub files_list: ListState,
-    pub commits: CommitList,
-    /// The selected commit's files, while the commits panel shows them.
-    pub commit_files: Option<CommitFiles>,
+    pub repository: Repository,
+    pub panels: Panels,
     pub commit_layout: CommitLayout,
-    pub branches: Listed<Branch>,
-    pub branches_tab: BranchesTab,
-    pub remotes: Listed<Remote>,
-    /// The branches of a remote the remotes tab shows in place of the remotes.
-    pub remote_branches: Option<RemoteBranches>,
-    /// The commits of a branch or tag the branches panel shows in place of the branches.
-    pub branch_commits: Option<BranchCommits>,
-    /// Those asked for last to show there. Others asked for before can take longer to read.
-    branch_commits_wanted: Option<CommitsOf>,
-    pushes_to_current: bool,
-    updates_refs: bool,
     pub copied: Copied,
-    pub pull_requests: PullRequests,
     /// The commit that the next rebase onto a branch leaves behind, with those below it.
     pub marked_base: Option<String>,
     asked_messages: Asked<MessageFor>,
@@ -736,48 +715,21 @@ pub struct App {
     pub command_log: CommandLog,
     /// What the pointer is dragging.
     drag: Option<Drag>,
-    pub stash: Listed<StashEntry>,
-    pub commits_tab: CommitsTab,
-    pub reflog: Listed<ReflogEntry>,
-    pub tags: Listed<Tag>,
     pub reviews: Reviews,
     drafts: Drafts,
-    /// Where the rebase, merge or the like under way has stopped.
-    stop: Option<Stop>,
-    pub rebased_branch: Option<String>,
-    pub bisect: Option<Bisect>,
-    /// The commit of the bisect that was last selected for the user to look at.
-    bisect_looked_at: Option<String>,
-    /// The subject of a merge aborted in the rebase under way, which goes on without it.
-    aborted_merge: Option<String>,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
     /// What the selected commit, branch or tag is compared with, if anything.
     pub comparison: Option<Comparison>,
     /// The comparison to start once the commit it is with is known.
     asked_comparison: Option<Comparison>,
-    /// What the commits are filtered by, if anything.
-    pub filtering: Option<Filtering>,
-    pub files_tab: FilesTab,
-    pub worktrees: Listed<Worktree>,
-    pub submodules: Listed<Submodule>,
     /// The repositories a submodule was entered from, to return to, the nearest last.
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
-    /// The side panel last focused, which the main pane shows what is selected in.
-    pub focused: Panel,
-    /// What the keys are for.
-    pub focus: Focus,
-    /// How much of the screen the focused side panel or diff takes.
-    pub screen_mode: ScreenMode,
     pub background: Background,
     pub graph_symbols: Symbols,
     pub diffs: Diffs,
-    /// How many columns the focused side panel's list is scrolled sideways.
-    pub side_left: usize,
-    /// The side panel and the row of its view that the pointer rests on.
-    pub hovered: Option<(Panel, usize)>,
     /// An error, shown in place of the key hints until the next key press.
     pub notice: Option<String>,
     /// What is under way, and toasts, before the key hints.
@@ -850,55 +802,25 @@ impl App {
             forges,
             capabilities,
             pictures: Pictures::default(),
-            screen_mode: config.gui.screen_mode,
+            panels: Panels::new(files, config.gui.screen_mode),
             config,
             repo_name,
-            head: None,
-            files,
-            files_list: ListState::default(),
-            commits: CommitList::default(),
-            commit_files: None,
+            repository: Repository::default(),
             commit_layout: CommitLayout::default(),
-            branches: Listed::default(),
-            branches_tab: BranchesTab::Local,
-            remotes: Listed::default(),
-            remote_branches: None,
-            branch_commits: None,
-            branch_commits_wanted: None,
-            pushes_to_current: false,
-            updates_refs: false,
             copied: Copied::default(),
-            pull_requests: PullRequests::default(),
             marked_base: None,
             asked_messages: Asked::default(),
             asked_files: Asked::default(),
             drag: None,
-            stash: Listed::default(),
-            commits_tab: CommitsTab::Commits,
-            reflog: Listed::default(),
-            tags: Listed::default(),
             reviews: Reviews::default(),
             drafts: Drafts::default(),
-            stop: None,
-            rebased_branch: None,
-            bisect: None,
-            bisect_looked_at: None,
-            aborted_merge: None,
             patch: None,
             comparison: None,
             asked_comparison: None,
-            filtering: None,
-            files_tab: FilesTab::Files,
-            worktrees: Listed::default(),
-            submodules: Listed::default(),
             parent_repos: Vec::new(),
             syncing: Vec::new(),
-            focused: Panel::Files,
-            focus: Focus::SidePanel,
             background,
             diffs: Diffs::default(),
-            side_left: 0,
-            hovered: None,
             notice: None,
             statuses: Statuses::default(),
             unfinished: Unfinished::default(),
@@ -913,16 +835,16 @@ impl App {
 
     /// Focuses `tab`, in a repository just opened.
     pub fn open_on(&mut self, tab: OpenOn) {
-        self.focused = match tab {
+        match tab {
             OpenOn::Worktrees => {
-                self.files_tab = FilesTab::Worktrees;
-                Panel::Files
+                self.panels.show_files_tab(FilesTab::Worktrees);
+                self.panels.focus_panel(Panel::Files);
             }
             OpenOn::LocalBranches => {
-                self.branches_tab = BranchesTab::Local;
-                Panel::Branches
+                self.panels.show_local_branches();
+                self.panels.focus_panel(Panel::Branches);
             }
-        };
+        }
     }
 
     /// What to do as the app starts: read the repository, and probe the renderers.
@@ -939,7 +861,7 @@ impl App {
     /// action it is for, as lazygit's `LogAction` labels the commands that follow.
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.focused_pane();
-        let side_view = (self.focused, self.view(self.focused));
+        let side_view = (self.panels.focused(), self.view(self.panels.focused()));
         let panel_heights = self.panel_heights();
         let typed = matches!(
             message,
@@ -954,7 +876,7 @@ impl App {
                     ..
                 }
         ) {
-            self.hovered = None;
+            self.panels.hover(None);
         }
         if typed && !matches!(message, Message::KeyRepeat(_)) {
             self.reviews.key_released();
@@ -995,8 +917,8 @@ impl App {
             // Stacked, the focused pane is the taller one.
             effects.extend(self.read_to_pane_heights());
         }
-        if (self.focused, self.view(self.focused)) != side_view {
-            self.side_left = 0;
+        if (self.panels.focused(), self.view(self.panels.focused())) != side_view {
+            self.panels.scroll_to_start_of_lines();
         }
         // As lazygit, a diff's search ends once it loses focus.
         for id in PaneId::ALL {
@@ -1122,7 +1044,7 @@ impl App {
             Event::CommandLogged(logged) => self.command_log.log(logged),
             Event::HookStarted => self.command_log.hook_started(),
             Event::HookFinished { failed } => {
-                let is_focused = self.focus == Focus::CommandLog;
+                let is_focused = self.panels.focus() == Focus::CommandLog;
                 self.command_log.hook_finished(failed, is_focused);
             }
             Event::FetchedInBackground => return self.recheck_reviews_listed(),
@@ -1130,7 +1052,7 @@ impl App {
             Event::QueueChanged(unfinished) => self.queue_changed(unfinished),
             Event::Cancelled(cancelled) => self.cancelled(&cancelled),
             Event::PullRequestsFound(Ok(pull_requests)) => {
-                self.pull_requests = pull_requests;
+                self.repository.pull_requests_found(pull_requests);
                 return self.show_pull_request_header();
             }
             Event::PullRequestsFound(Err(error)) => {
@@ -1152,7 +1074,7 @@ impl App {
             }
             Event::StagedAll(result) => return self.staged_all(result),
             Event::UnstagedFound { stop, .. }
-                if self.stop.as_ref() != Some(&stop) || self.has_conflicts() => {}
+                if self.repository.stop() != Some(&stop) || self.has_conflicts() => {}
             Event::UnstagedFound { stop, result } => {
                 return self.unstaged_found(stop, result);
             }
@@ -1293,52 +1215,19 @@ impl App {
         vec![]
     }
 
-    fn refreshed(&mut self, snapshot: Snapshot) -> Vec<Effect> {
+    fn refreshed(&mut self, mut snapshot: Snapshot) -> Vec<Effect> {
         self.conflicts_refreshed(&snapshot);
         self.say_what_stayed_stashed(&snapshot);
-        self.head = Some(snapshot.head);
-        let [files_height, branches_height, commits_height, stash_height] =
-            [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
-                .map(|panel| self.panel_height(panel));
-        let log_may_have_changed = !(self.all_commits().listed.items)
-            .starts_with(&snapshot.commits.commits)
-            || self.branches.items != snapshot.branches
-            || self.remotes.items != snapshot.remotes
-            || self.tags.items != snapshot.tags
-            || self.bisect != snapshot.bisect;
-        let commits = self.all_commits_mut();
-        if !commits.has_more_than(snapshot.commit_limit) {
-            commits.set(snapshot.commits, snapshot.commit_limit, commits_height);
-        }
-        self.branches.set(snapshot.branches, branches_height);
-        self.remotes.set(snapshot.remotes, branches_height);
-        self.pushes_to_current = snapshot.pushes_to_current;
-        self.updates_refs = snapshot.updates_refs;
-        self.stop = snapshot.stop;
-        self.rebased_branch = snapshot.rebased_branch;
-        self.aborted_merge = snapshot.aborted_merge;
-        let stash = snapshot.stash.into_iter().map(StashEntry).collect();
-        self.stash.set(stash, stash_height);
-        self.reflog.set(snapshot.reflog, commits_height);
-        self.tags.set(snapshot.tags, branches_height);
-        self.worktrees.set(snapshot.worktrees, files_height);
-        self.submodules.set(snapshot.submodules, files_height);
-        let commits = &self.all_commits().listed.items;
-        self.all_commits_mut().stack_branch_heads =
-            self.stack_branch_heads_in(commits, self.current_branch());
-        if let Some(open) = &mut self.remote_branches {
-            let mut remotes = self.remotes.items.iter();
-            match remotes.find(|remote| remote.name == open.remote) {
-                Some(remote) => open.branches.set(remote.branches.clone(), branches_height),
-                None => self.remote_branches = None,
-            }
-        }
-        // A refresh leaves the view where it is, even when the wheel has taken it away
-        // from the selection.
-        let ordering = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
-            files.refresh(snapshot.files)
-        });
-        self.bisect_refreshed(snapshot.bisect);
+        self.repository.refreshed(&snapshot);
+        let bisect = snapshot.bisect.take();
+        let log_may_have_changed = self.panels.log_may_have_changed(&snapshot)
+            || self.repository.bisect() != bisect.as_ref();
+        let heights = self.panel_heights();
+        let ordering = self.panels.refreshed(snapshot, heights);
+        let stack_branch_heads = self
+            .stack_branch_heads_in(&self.panels.log().all().listed.items, self.current_branch());
+        self.panels.log_mut().mark_stack(stack_branch_heads);
+        self.bisect_refreshed(bisect);
         self.diffs.refreshed();
         let mut effects = self.show_selected_diff();
         // This refresh shows what staging did: the renders it starts are the ones the
@@ -1348,18 +1237,23 @@ impl App {
         effects.extend(self.carry_on_after_staging(self.current_pane()));
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
-        self.files_list.clamp(self.files.tree.row_count(), height);
+        self.panels.clamp_files(height);
         let compared = self.comparison.as_ref().filter(|it| it.can_move());
         effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
-        if self.filtering.is_none() {
+        if self.panels.log().filter().is_none() {
             effects.extend(self.go_to_awaited_match(View::Commits));
         }
-        if self.must_read_commits_again(log_may_have_changed) {
+        if (self.panels.log()).must_read_again(log_may_have_changed) {
             effects.extend(self.refresh_filtered());
             // As lazygit refreshes its sub-commits.
-            effects.extend(self.branch_commits.as_ref().map(BranchCommits::reload));
+            effects.extend(
+                self.panels
+                    .branch_commits()
+                    .map(BranchCommits::reload)
+                    .map(Effect::Core),
+            );
         }
         effects
     }
@@ -1391,7 +1285,7 @@ impl App {
 
     /// Loads the images in the text on screen, and fits those in view.
     fn load_pictures(&mut self) -> Vec<Effect> {
-        let Some(repo) = self.reviews.list.selected().map(|it| it.repo.clone()) else {
+        let Some(repo) = self.reviews.list().selected().map(|it| it.repo.clone()) else {
             return vec![];
         };
         let (described, in_view) = view::pictures_shown(self);
@@ -1438,7 +1332,7 @@ impl App {
 
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
-        self.filter_again_after_refresh();
+        self.panels.log_mut().filter_again_after_refresh();
         let mut effects = vec![Effect::Core(Command::RefreshAll)];
         effects.extend(self.reload_reviews_shown());
         effects
@@ -1452,7 +1346,7 @@ impl App {
 
     /// The diff pane with focus, if one has it.
     pub fn focused_pane(&self) -> Option<PaneId> {
-        match self.focus {
+        match self.panels.focus() {
             Focus::Pane(pane) => Some(pane),
             Focus::SidePanel | Focus::CommandLog => None,
         }
@@ -1464,21 +1358,21 @@ impl App {
 
     /// The rebase, merge or the like under way.
     pub fn operation(&self) -> Option<Operation> {
-        self.stop.as_ref().map(|stop| stop.operation)
+        self.repository.operation()
     }
 
     /// What `panel` shows.
     pub fn view(&self, panel: Panel) -> View {
         match panel {
             Panel::Status => View::Status,
-            Panel::Files => match self.files_tab {
+            Panel::Files => match self.panels.files_tab() {
                 FilesTab::Files => View::Files,
                 FilesTab::Worktrees => View::Worktrees,
                 FilesTab::Submodules => View::Submodules,
             },
             Panel::Branches if self.commit_files_in(Panel::Branches) => View::CommitFiles,
-            Panel::Branches if self.branch_commits.is_some() => View::BranchCommits,
-            Panel::Branches => match (self.branches_tab, &self.remote_branches) {
+            Panel::Branches if self.panels.branch_commits().is_some() => View::BranchCommits,
+            Panel::Branches => match (self.panels.branches_tab(), self.panels.remote_branches()) {
                 (BranchesTab::Local, _) => View::LocalBranches,
                 (BranchesTab::Remotes, None) => View::Remotes,
                 (BranchesTab::Remotes, Some(_)) => View::RemoteBranches,
@@ -1488,7 +1382,7 @@ impl App {
                 }
                 (BranchesTab::PullRequests, _) => View::PullRequests,
             },
-            Panel::Commits => match self.commits_tab {
+            Panel::Commits => match self.panels.commits_tab() {
                 _ if self.commit_files_in(Panel::Commits) => View::CommitFiles,
                 CommitsTab::Commits if self.lists_review_commits() => View::ReviewCommits,
                 CommitsTab::Commits => View::Commits,
@@ -1510,37 +1404,17 @@ impl App {
     /// The list `view` shows, unless it shows a tree.
     fn listed(&self, view: View) -> Option<&dyn List> {
         Some(match view {
-            View::Status | View::Files | View::CommitFiles | View::ReviewFiles => return None,
-            View::Worktrees => &self.worktrees,
-            View::Submodules => &self.submodules,
-            View::LocalBranches => &self.branches,
-            View::Remotes => &self.remotes,
-            View::RemoteBranches => &self.remote_branches.as_ref()?.branches,
-            View::BranchCommits => &self.branch_commits.as_ref()?.commits.listed,
-            View::Tags => &self.tags,
-            View::PullRequests => &self.reviews.list,
-            View::Commits => &self.commits.listed,
+            View::PullRequests => self.reviews.list(),
             View::ReviewCommits => &self.reviews.files()?.commits.listed,
-            View::Reflog => &self.reflog,
-            View::Stash => &self.stash,
+            view => return self.panels.listed(view),
         })
     }
 
     fn listed_mut(&mut self, view: View) -> Option<&mut dyn List> {
         Some(match view {
-            View::Status | View::Files | View::CommitFiles | View::ReviewFiles => return None,
-            View::Worktrees => &mut self.worktrees,
-            View::Submodules => &mut self.submodules,
-            View::LocalBranches => &mut self.branches,
-            View::Remotes => &mut self.remotes,
-            View::RemoteBranches => &mut self.remote_branches.as_mut()?.branches,
-            View::BranchCommits => &mut self.branch_commits.as_mut()?.commits.listed,
-            View::Tags => &mut self.tags,
-            View::PullRequests => &mut self.reviews.list,
-            View::Commits => &mut self.commits.listed,
+            View::PullRequests => self.reviews.list_mut(),
             View::ReviewCommits => &mut self.reviews.files_mut()?.commits.listed,
-            View::Reflog => &mut self.reflog,
-            View::Stash => &mut self.stash,
+            view => return self.panels.listed_mut(view),
         })
     }
 
@@ -1565,10 +1439,10 @@ impl App {
     /// The row that going to the bottom of the focused panel's list selects: in commits, the
     /// end of the section the selection is in.
     fn bottom_row(&self) -> usize {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused());
         match self.commits_in(view) {
             Some(commits) => commits.section_end(self.local_from(view)),
-            None => self.list_len(self.focused).saturating_sub(1),
+            None => self.list_len(self.panels.focused()).saturating_sub(1),
         }
     }
 
@@ -1636,7 +1510,7 @@ impl App {
         if let [pane] = workable[..]
             && self.main_focused()
         {
-            self.focus = Focus::Pane(pane);
+            self.panels.set_focus(Focus::Pane(pane));
         }
     }
 
@@ -1649,14 +1523,14 @@ impl App {
         layout::areas(
             Rect::new(0, 0, self.width, self.height),
             &self.side_panels(),
-            self.focus != Focus::SidePanel,
-            self.screen_mode,
+            self.panels.focus() != Focus::SidePanel,
+            self.panels.screen_mode(),
             &self.config.gui,
             self.side_by_side(),
             self.command_log.window_height(
                 self.height,
                 self.config.gui.command_log_size,
-                self.focus == Focus::CommandLog,
+                self.panels.focus() == Focus::CommandLog,
             ),
         )
     }
@@ -1666,7 +1540,7 @@ impl App {
     fn side_panels(&self) -> SidePanels {
         let opened = Panel::ALL.map(|panel| self.view(panel).is_subview());
         SidePanels {
-            focused: self.focused,
+            focused: self.panels.focused(),
             fitted: opened.contains(&true).then(|| Fitted {
                 opened,
                 needed: Panel::ALL.map(|panel| self.needed_height(panel)),
@@ -1680,7 +1554,7 @@ impl App {
         let view = self.view(panel);
         let rows = match self.list_len(panel) {
             // An empty subview may still be loading.
-            0 if view.is_subview() || panel == self.focused => return None,
+            0 if view.is_subview() || panel == self.panels.focused() => return None,
             0 => return Some(1),
             len if view == View::Commits => len + self.rows_to_drag_among(),
             len => len + self.headings_in(view),
@@ -1780,12 +1654,31 @@ pub struct BranchCommits {
 
 impl BranchCommits {
     /// Reads them again.
-    fn reload(&self) -> Effect {
-        Effect::Core(Command::LoadBranchCommits {
+    pub fn reload(&self) -> Command {
+        Command::LoadBranchCommits {
             of: self.of.clone(),
             limit: self.commits.limit,
             reload: true,
-        })
+        }
+    }
+
+    /// Takes in those `read` again, at most `limit`, in a view `height` rows tall.
+    pub fn reloaded(
+        &mut self,
+        read: GraphedCommits,
+        limit: Option<usize>,
+        height: usize,
+        stack_branch_heads: HashSet<String>,
+    ) {
+        // Commits fetched come in above the local ones.
+        let moved = self.local_from.is_some() && self.follow_selected(&read.commits);
+        self.local_from = read.local_from;
+        self.commits.set(read, limit, height);
+        self.commits.stack_branch_heads = stack_branch_heads;
+        if moved {
+            let listed = &mut self.commits.listed;
+            listed.list.scroll_as_little(listed.items.len(), height);
+        }
     }
 
     /// Whether commits of both sides of a divergence are selected, which have no diff in common.
@@ -1872,7 +1765,7 @@ fn tree_options(config: &Config) -> Options {
 }
 
 /// The tab after `current` in `tabs`, or the one before it unless `forward`, wrapping around.
-fn cycle<T: Copy + PartialEq>(tabs: &[T], current: T, forward: bool) -> T {
+pub fn cycle<T: Copy + PartialEq>(tabs: &[T], current: T, forward: bool) -> T {
     let index = tabs
         .iter()
         .position(|&tab| tab == current)

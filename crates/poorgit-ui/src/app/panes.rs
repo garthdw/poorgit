@@ -237,7 +237,7 @@ impl App {
         if !self.shows(other) {
             return Some(section);
         }
-        if self.screen_mode == ScreenMode::Full
+        if self.panels.screen_mode() == ScreenMode::Full
             && let Some(focused) = self.focused_pane()
         {
             return (pane == focused).then_some(section);
@@ -273,7 +273,7 @@ impl App {
     /// no entity, and the title would flicker.
     pub fn pane_title(&self, pane: PaneId) -> String {
         if self.is_reviewing() {
-            return match self.reviews.list.selected() {
+            return match self.reviews.list().selected() {
                 Some(Reviewable {
                     summary: pull_request,
                     ..
@@ -307,7 +307,7 @@ impl App {
             };
         }
         let title = match pane {
-            _ if self.focused == Panel::Branches
+            _ if self.panels.focused() == Panel::Branches
                 && !matches!(
                     self.view(Panel::Branches),
                     View::BranchCommits | View::CommitFiles
@@ -360,7 +360,7 @@ impl App {
                 }) => Some(blocks),
                 _ => None,
             };
-            self.focus = Focus::Pane(other);
+            self.panels.set_focus(Focus::Pane(other));
             self.establish_selection(other);
             if let Some(blocks) = user_blocks {
                 self.diffs.pane_mut(other).carry_hunk_mode(blocks);
@@ -395,7 +395,7 @@ impl App {
     pub(super) fn focus_pane(&mut self, pane: PaneId) -> Vec<Effect> {
         self.leave_command_log();
         let was_focused = self.main_focused();
-        self.focus = Focus::Pane(pane);
+        self.panels.set_focus(Focus::Pane(pane));
         let effects = if was_focused {
             vec![]
         } else {
@@ -549,7 +549,9 @@ impl App {
                 hash: hash.to_owned(),
                 files,
             }),
-            _ => shown.diff.comment_on(files, self.files.tree.files()),
+            _ => shown
+                .diff
+                .comment_on(files, self.panels.files().tree.files()),
         }
     }
 
@@ -747,7 +749,7 @@ impl App {
         if !self.main_focused() {
             return false;
         }
-        self.focus = Focus::SidePanel;
+        self.panels.set_focus(Focus::SidePanel);
         self.reviews.stop_going();
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
@@ -922,7 +924,7 @@ impl App {
             let paths = self.filtered_path().cloned().into_iter().collect();
             return self.show_in_main(Some((BString::default(), paths, source)), renderer);
         }
-        match self.view(self.focused) {
+        match self.view(self.panels.focused()) {
             View::Commits
             | View::CommitFiles
             | View::Reflog
@@ -937,7 +939,8 @@ impl App {
             View::Stash => {
                 let renderer = self.rendering_renderer();
                 let shown = self
-                    .stash
+                    .panels
+                    .stash()
                     .selected_index()
                     .map(|index| (BString::default(), Vec::new(), Source::Stash(index)));
                 return self.show_in_main(shown, renderer);
@@ -973,8 +976,8 @@ impl App {
             return self.diffs.clear();
         };
         let path = node.path().to_owned();
-        let paths: Arc<[BString]> = self.files.tree.diff_paths(node).into();
-        let version = self.files.tree.version(path.as_ref());
+        let paths: Arc<[BString]> = self.panels.files().tree.diff_paths(node).into();
+        let version = self.panels.files().tree.version(path.as_ref());
         let unstaged = node.unstaged_side();
         let has_unstaged = node.files().any(File::has_unstaged_changes);
         let has_staged = node.files().any(File::has_staged_changes);
@@ -1034,7 +1037,7 @@ impl App {
 
     /// Whether the status panel has focus and shows the log of all branches.
     pub(super) fn shows_all_branches_log(&self) -> bool {
-        self.focused == Panel::Status
+        self.panels.focused() == Panel::Status
             && (self.diffs.all_branches_log.is_asked_for()
                 || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog)
     }
@@ -1118,7 +1121,7 @@ impl App {
         // Not a commit's in its panel, where moving through them would ask for the order of each.
         let is_whole_review = paths.is_empty()
             && matches!(
-                self.view(self.focused),
+                self.view(self.panels.focused()),
                 View::PullRequests | View::ReviewFiles
             );
         let request = DiffRequest {
@@ -1303,7 +1306,7 @@ impl App {
                 Action::Review(ReviewAction::ReadComments),
                 selects.then_some("Read comments"),
             ));
-            if self.view(self.focused) == View::ReviewFiles {
+            if self.view(self.panels.focused()) == View::ReviewFiles {
                 pane_keys.push((
                     &universal.select,
                     Action::Review(ReviewAction::ToggleFileViewed),
@@ -1347,7 +1350,7 @@ impl App {
                 ),
             ]);
         }
-        if self.view(self.focused) != View::ReviewFiles {
+        if self.view(self.panels.focused()) != View::ReviewFiles {
             pane_keys.push((
                 &universal.select,
                 Action::Diff(DiffAction::Stage),
