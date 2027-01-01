@@ -69,8 +69,7 @@ use crate::task::{Commit, EndIn, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
-use committing::CommitDrag;
-use mouse::PaneDrag;
+use mouse::Drag;
 use panes::{AllBranchesLog, CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
@@ -1063,8 +1062,8 @@ pub struct App {
     asked_messages: Asked<MessageFor>,
     asked_files: Asked<FilesFor>,
     pub command_log: CommandLog,
-    /// The selected commits being dragged, to move them where they are dropped.
-    commit_drag: Option<CommitDrag>,
+    /// What the pointer is dragging.
+    drag: Option<Drag>,
     pub stash: Listed<StashEntry>,
     pub commits_tab: CommitsTab,
     pub reflog: Listed<ReflogEntry>,
@@ -1110,8 +1109,6 @@ pub struct App {
     pub screen_mode: ScreenMode,
     /// The main window's width when the diff was last asked for.
     diff_width: u16,
-    /// A range being selected by dragging in a diff pane.
-    pane_drag: Option<PaneDrag>,
     carry_on: Option<CarryOn>,
     renderer: RendererChoice,
     pub background: Background,
@@ -1211,7 +1208,7 @@ impl App {
             marked_base: None,
             asked_messages: Asked::default(),
             asked_files: Asked::default(),
-            commit_drag: None,
+            drag: None,
             stash: Listed::default(),
             commits_tab: CommitsTab::Commits,
             reflog: Listed::default(),
@@ -1238,7 +1235,6 @@ impl App {
             focused: Panel::Files,
             main_focused: false,
             focused_pane: PaneId::Main,
-            pane_drag: None,
             carry_on: None,
             renderer: RendererChoice::default(),
             background,
@@ -1558,10 +1554,10 @@ impl App {
             Message::ClipboardRead(result) => self.clipboard_read(result),
             Message::StatusExpired(id) => self.statuses.expire(id),
             Message::Autoscroll(generation) => {
-                return if self.commit_drag.is_some() {
-                    self.autoscroll_drag(generation)
-                } else {
-                    self.autoscroll_pane(generation)
+                return match self.drag {
+                    Some(Drag::Commits(_)) => self.autoscroll_drag(generation),
+                    Some(Drag::Pane(_)) => self.autoscroll_pane(generation),
+                    None => vec![],
                 };
             }
             Message::Paste(_) if !self.popups.is_read() => {}
@@ -1700,8 +1696,10 @@ impl App {
             return self.popup_key(key);
         }
         // As the fork's `handleCommitDragCancel`: nothing happens on release then.
-        if self.commit_drag.is_some() && self.config.keybinding.universal.return_.contains(key) {
-            self.commit_drag = None;
+        if matches!(self.drag, Some(Drag::Commits(_)))
+            && self.config.keybinding.universal.return_.contains(key)
+        {
+            self.drag = None;
             return vec![];
         }
         if let Some(effects) = self.search_key(key) {

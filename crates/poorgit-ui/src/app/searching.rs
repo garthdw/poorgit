@@ -62,9 +62,8 @@ impl App {
         let Some(searched) = self.searched() else {
             return vec![];
         };
-        // With the mouse ignored, they wouldn't see the button let go.
-        self.commit_drag = None;
-        self.pane_drag = None;
+        // With the mouse ignored, it wouldn't see the button let go.
+        self.drag = None;
         self.prompt = Some(SearchPrompt::new(searched));
         match searched {
             Searched::View(view) if !searched.is_filtered() => {

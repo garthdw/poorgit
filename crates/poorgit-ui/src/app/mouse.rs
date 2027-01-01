@@ -4,12 +4,21 @@ use poorgit_diff::selection;
 use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr;
 
+use super::committing::CommitDrag;
 use super::{App, CommitRow, Effect, Mouse, RESET, first_row_shown};
 use crate::autoscroll::Autoscroll;
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
 use crate::scrolling::Scroll;
 use crate::{diffstat, view};
+
+/// What the pointer is dragging, from when its button is pressed until it is let go.
+#[derive(Debug)]
+pub(super) enum Drag {
+    /// The selected commits, to move them where they are dropped.
+    Commits(CommitDrag),
+    Pane(PaneDrag),
+}
 
 /// A range being selected by dragging in a diff pane, from the row clicked.
 #[derive(Debug)]
@@ -30,22 +39,15 @@ impl App {
             self.awaited_match = None;
         }
         // A drag follows the pointer wherever it goes.
-        if self.commit_drag.is_some() {
-            match kind {
-                Mouse::Drag => return self.drag_commits(position),
-                Mouse::Release => return self.drop_commits(),
-                _ => {}
+        match (&self.drag, kind) {
+            (Some(Drag::Commits(_)), Mouse::Drag) => return self.drag_commits(position),
+            (Some(Drag::Commits(_)), Mouse::Release) => return self.drop_commits(),
+            (Some(Drag::Pane(_)), Mouse::Drag) => return self.drag_to(position),
+            (Some(Drag::Pane(_)), Mouse::Release) => {
+                self.drag = None;
+                return vec![];
             }
-        }
-        if self.pane_drag.is_some() {
-            match kind {
-                Mouse::Drag => return self.drag_to(position),
-                Mouse::Release => {
-                    self.pane_drag = None;
-                    return vec![];
-                }
-                _ => {}
-            }
+            _ => {}
         }
         if kind == Mouse::Click
             && let Some(link) = view::link_at(self, position)
@@ -155,7 +157,7 @@ impl App {
         } else {
             self.focus_pane(pane)
         };
-        self.pane_drag = None;
+        self.drag = None;
         let Some(row) = self.row_under(pane, position) else {
             return effects;
         };
@@ -166,11 +168,11 @@ impl App {
         if shown.selection.is_some() {
             let prior = shown.selection.filter(|_| was_focused);
             shown.selection = Some(selection::click(prior, &rows, row, hunks));
-            self.pane_drag = Some(PaneDrag {
+            self.drag = Some(Drag::Pane(PaneDrag {
                 pane,
                 from: row,
                 autoscroll: Autoscroll::default(),
-            });
+            }));
         }
         let shown = self.pane_mut(pane);
         if shown.pinned_heading(page) == Some(row) {
@@ -182,7 +184,7 @@ impl App {
     /// Selects from the row clicked to the one under the pointer, or the nearest in view, and
     /// scrolls on once it is held at the pane's edge, as the fork's `onDragInFocusedView`.
     fn drag_to(&mut self, position: Position) -> Vec<Effect> {
-        let Some(mut drag) = self.pane_drag.take() else {
+        let Some(Drag::Pane(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let Some(inner) = self.pane_area(drag.pane).map(layout::inner) else {
@@ -194,7 +196,7 @@ impl App {
         let tick = drag
             .autoscroll
             .update(pointer, usize::from(inner.height), |_| true);
-        self.pane_drag = Some(drag);
+        self.drag = Some(Drag::Pane(drag));
         tick.map(Effect::Autoscroll).into_iter().collect()
     }
 
@@ -218,7 +220,7 @@ impl App {
     /// to the row the pointer is then over, as the fork's `handleDragAutoscroll`. Down, it waits
     /// on the rendering for rows not yet read rather than stopping at them.
     pub(super) fn autoscroll_pane(&mut self, generation: u64) -> Vec<Effect> {
-        let Some(mut drag) = self.pane_drag.take() else {
+        let Some(Drag::Pane(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let mut effects = Vec::new();
@@ -244,7 +246,7 @@ impl App {
                 effects.push(Effect::Autoscroll(drag.autoscroll.next()));
             }
         }
-        self.pane_drag = Some(drag);
+        self.drag = Some(Drag::Pane(drag));
         effects
     }
 

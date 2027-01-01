@@ -20,6 +20,7 @@ use ratatui::layout::Position;
 
 use super::changes::{commit_status, in_footer, rebase_status};
 use super::keys::ViewKey;
+use super::mouse::Drag;
 use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
@@ -938,7 +939,7 @@ impl App {
             return false;
         }
         let (min, max) = self.drag_bounds(start, end);
-        self.commit_drag = Some(CommitDrag {
+        self.drag = Some(Drag::Commits(CommitDrag {
             pressed: row,
             start,
             end,
@@ -949,7 +950,7 @@ impl App {
             moved: false,
             left_pressed_row: false,
             autoscroll: Autoscroll::default(),
-        });
+        }));
         true
     }
 
@@ -977,10 +978,10 @@ impl App {
     /// while commits are dragged, and in a divergence.
     pub fn commit_rows(&self, panel: Panel) -> Option<Vec<CommitRow>> {
         match self.view(panel) {
-            View::Commits => self
-                .commit_drag
-                .as_ref()
-                .map(|drag| self.rows_while_dragging(drag)),
+            View::Commits => match &self.drag {
+                Some(Drag::Commits(drag)) => Some(self.rows_while_dragging(drag)),
+                _ => None,
+            },
             View::BranchCommits => {
                 let branch_commits = self.branch_commits.as_ref()?;
                 let local_from = branch_commits.local_from?;
@@ -1099,7 +1100,7 @@ impl App {
     /// Follows the pointer with the dragged commits, as the fork's `handleCommitDrag`, scrolling
     /// once it is held at the panel's edge.
     pub(super) fn drag_commits(&mut self, position: Position) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let inner = layout::inner(self.areas().panel(Panel::Commits));
@@ -1116,14 +1117,14 @@ impl App {
             .update(pointer, usize::from(inner.height), |direction| {
                 can_scroll_drag(edges, direction)
             });
-        self.commit_drag = Some(drag);
+        self.drag = Some(Drag::Commits(drag));
         tick.map(Effect::Autoscroll).into_iter().collect()
     }
 
     /// Scrolls the commits panel a row for the drag's autoscroll tick `generation`, as the fork's
     /// `handleCommitDragAutoscroll`, until there is nowhere further to drop them that way.
     pub(super) fn autoscroll_drag(&mut self, generation: u64) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let mut effects = Vec::new();
@@ -1147,7 +1148,7 @@ impl App {
                 }
             }
         }
-        self.commit_drag = Some(drag);
+        self.drag = Some(Drag::Commits(drag));
         effects
     }
 
@@ -1155,7 +1156,7 @@ impl App {
     /// `handleCommitDragRelease`, finding them again in case a refresh moved them; released
     /// without moving, the commit pressed is selected, as a click would.
     pub(super) fn drop_commits(&mut self) -> Vec<Effect> {
-        let Some(drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(drag)) = self.drag.take() else {
             return vec![];
         };
         let (len, height) = (
