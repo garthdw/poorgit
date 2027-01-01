@@ -453,13 +453,14 @@ impl Layout<'_> {
 
     /// Adds `text`, with the URLs in it as links, as on GitHub.
     fn text(&mut self, text: &str) {
-        static URL: LazyLock<Option<Regex>> =
-            LazyLock::new(|| Regex::new(r#"https?://[^\s<>"]*[^\s<>"'.,:;!?*_~)\]]"#).ok());
+        static URL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"https?://[^\s<>"]*[^\s<>"'.,:;!?*_~)\]]"#).expect("the pattern is valid")
+        });
         let text = text.replace('\t', " ");
         let format = self.format();
         let mut start = 0;
-        if let Some(url) = URL.as_ref().filter(|_| format.link.is_none()) {
-            for url in url.find_iter(&text) {
+        if format.link.is_none() {
+            for url in URL.find_iter(&text) {
                 self.inline.push(&text[start..url.start()], format.clone());
                 self.inline
                     .push(url.as_str(), self.link_format(url.as_str()));

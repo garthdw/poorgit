@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use poorgit_config as config;
 use poorgit_git::{
-    Diverged, GitCommand, Head, NewUpstream, PushTarget, Reconcile, RemoteTip, Repo, Stopper,
+    GitCommand, Head, NewUpstream, PullError, PushTarget, Reconcile, RemoteTip, Repo, Stopper,
 };
 
 use crate::branches::{BranchDeletion, BranchFailure, check_deletion, delete_branches};
@@ -56,10 +56,15 @@ pub enum SyncFailure {
 
 impl From<anyhow::Error> for SyncFailure {
     fn from(error: anyhow::Error) -> Self {
-        if error.is::<Diverged>() {
-            Self::Diverged
-        } else {
-            Self::Failed(error_text(error))
+        Self::Failed(error_text(error))
+    }
+}
+
+impl From<PullError> for SyncFailure {
+    fn from(error: PullError) -> Self {
+        match error {
+            PullError::Diverged => Self::Diverged,
+            PullError::Other(error) => error.into(),
         }
     }
 }

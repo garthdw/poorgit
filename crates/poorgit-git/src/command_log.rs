@@ -108,15 +108,14 @@ impl Output {
 }
 
 /// The escape sequences a terminal takes rather than shows, such as colours and links.
-static ESCAPES: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))").ok());
+static ESCAPES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+        .expect("the pattern is valid")
+});
 
 /// `text` without its escape sequences: git and its hooks print them, as they run in a pty.
 pub(crate) fn plain(text: &str) -> String {
-    match ESCAPES.as_ref() {
-        Some(escapes) => escapes.replace_all(text, "").into_owned(),
-        None => text.to_owned(),
-    }
+    ESCAPES.replace_all(text, "").into_owned()
 }
 
 /// `text` with each of `secrets` starred out.

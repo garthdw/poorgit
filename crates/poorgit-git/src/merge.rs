@@ -207,7 +207,7 @@ impl RepoMerge<'_> {
 mod tests {
     use super::*;
     use crate::test_support::{ISOLATED, git, open_repo};
-    use crate::{Diverged, Operation, OperationStep, Ran, Reconcile};
+    use crate::{Operation, OperationStep, PullError, Ran, Reconcile};
     use pretty_assertions::assert_eq;
 
     fn run(repo: &Repo, mut command: GitCommand) -> Result<Ran> {
@@ -493,7 +493,7 @@ mod tests {
                 repo.sync().pulled(pull.run_with_credentials(|_| None))
             };
             let refused = pull(None).err().context("pulled without being told how")?;
-            assert!(refused.is::<Diverged>(), "{refused:#}");
+            assert!(matches!(refused, PullError::Diverged), "{refused:#}");
             pull(Some(reconcile))?;
             git(path, &["merge-base", "--is-ancestor", "topic", "HEAD"])?;
             assert_eq!(
