@@ -965,7 +965,7 @@ impl App {
         }
         if pane == PaneId::Main
             && self.diffs_files()
-            && let Some(merge) = &mut self.merge
+            && let Some(merge) = self.conflicts.shown_mut()
         {
             let rows = merge.picker.lines().len();
             merge.offset = scroll.apply(merge.offset, page, rows);
@@ -1237,14 +1237,10 @@ impl App {
             .and_then(|node| node.file.as_ref())
             .filter(|file| file.has_inline_merge_conflicts())
             .map(|file| file.path.to_string())
-            .filter(|path| self.unmarked.as_ref() != Some(path));
+            .filter(|path| !self.conflicts.is_unmarked(path));
         if let Some(path) = conflicted {
-            if self
-                .merge
-                .as_ref()
-                .is_none_or(|merge| merge.picker.path != path)
-            {
-                self.merge = None;
+            if (self.conflicts.shown()).is_some_and(|merge| merge.picker.path != path) {
+                self.conflicts.stop_showing();
             }
             self.sides = Sides {
                 unstaged: true,
@@ -1255,7 +1251,7 @@ impl App {
             effects.push(Effect::Core(Command::LoadConflicts(path)));
             return effects;
         }
-        self.merge = None;
+        self.conflicts.stop_showing();
         let Some(node) = self.selected_node() else {
             self.sides = Sides::default();
             let mut effects = self.main.clear();

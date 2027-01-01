@@ -4,6 +4,7 @@ use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
 use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
 use crate::keybindings::Key;
 use crate::list::{RangeStart, StashEntry};
+use crate::merge_conflicts::Conflicts;
 use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
 use crate::reviews::Loaded;
 use poorgit_config::ScreenMode;
@@ -1823,14 +1824,14 @@ fn lays_a_conflicted_files_tabs_out_every_tab_width_columns()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b"UU", 120, 40);
     app.config.gui.tab_width = 2;
-    app.merge = Some(MergeView::new(poorgit_git::ConflictPicker::new(
+    app.conflicts = Conflicts::Shown(MergeView::new(poorgit_git::ConflictPicker::new(
         "file".into(),
         "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
         poorgit_git::MARKER_SIZE,
     )));
     let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
     for (left, ours, theirs) in [(0, "  ours", "a theirs"), (3, "urs", "heirs")] {
-        if let Some(merge) = &mut app.merge {
+        if let Some(merge) = app.conflicts.shown_mut() {
             merge.left = left;
         }
         let rows = screen(&app);

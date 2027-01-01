@@ -56,7 +56,7 @@ use crate::keybindings::Key;
 use crate::layout::{self, Fitted, Panel, SidePanels};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
-use crate::merge_conflicts::MergeView;
+use crate::merge_conflicts::Conflicts;
 use crate::pane::{DiffPane, PaneId};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{Popup, Prompted, TextBox};
@@ -1085,10 +1085,7 @@ pub struct App {
     bisect_looked_at: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
     aborted_merge: Option<String>,
-    /// The conflicts of the selected file, which the main pane shows in place of its diff.
-    pub merge: Option<MergeView>,
-    /// A file git calls conflicted that has no markers left, whose diff is shown instead.
-    unmarked: Option<String>,
+    pub conflicts: Conflicts,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
     /// What the selected commit, branch or tag is compared with, if anything.
@@ -1228,8 +1225,7 @@ impl App {
             bisect: None,
             bisect_looked_at: None,
             aborted_merge: None,
-            merge: None,
-            unmarked: None,
+            conflicts: Conflicts::None,
             patch: None,
             comparison: None,
             asked_comparison: None,
@@ -1357,7 +1353,7 @@ impl App {
         if self.main_focused.then_some(self.focused_pane) != focused_pane {
             self.main.left = 0;
             self.secondary.left = 0;
-            if let Some(merge) = &mut self.merge {
+            if let Some(merge) = self.conflicts.shown_mut() {
                 merge.left = 0;
             }
             // Stacked, the focused pane is the taller one.
@@ -2215,7 +2211,7 @@ impl App {
             .diff_area(id)
             .map_or(0, |area| usize::from(area.width) / 3);
         let diffs_files = self.diffs_files();
-        if let Some(merge) = self.merge.as_mut().filter(|_| diffs_files) {
+        if let Some(merge) = self.conflicts.shown_mut().filter(|_| diffs_files) {
             merge.left = scroll(merge.left, columns);
             return;
         }

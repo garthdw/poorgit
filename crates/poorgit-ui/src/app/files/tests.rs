@@ -15,6 +15,7 @@ use crate::app::tests::{
     render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
 };
 use crate::app::{Message, Mouse};
+use crate::merge_conflicts::Conflicts;
 
 #[test]
 fn diffs_staged_untracked_and_directory_changes() {
@@ -904,16 +905,16 @@ fn finds_conflicts_by_the_files_marker_size() {
         path: "a".into(),
         result: Ok("<<<<<<<<<< HEAD\nours\n==========\ntheirs\n>>>>>>>>>> topic\n".into()),
     }));
-    assert!((app.merge.as_ref()).is_some_and(|merge| merge.picker.has_conflicts()));
+    assert!((app.conflicts.shown()).is_some_and(|merge| merge.picker.has_conflicts()));
     app.update(Message::Core(Event::ConflictsLoaded {
         path: "a".into(),
         result: Ok(CONFLICTED.into()),
     }));
     assert_eq!(
-        app.merge, None,
+        app.conflicts,
+        Conflicts::Unmarked("a".into()),
         "7-character markers aren't this file's, and it shows as resolved"
     );
-    assert_eq!(app.unmarked.as_deref(), Some("a"));
 }
 
 #[test]
@@ -924,7 +925,7 @@ fn shows_a_conflicted_files_conflicts_and_resolves_them_a_hunk_at_a_time() {
     key(&mut app, "<enter>");
     assert!(app.main_focused, "enter goes into the conflicts");
     key(&mut app, "<down>");
-    let pick = app.merge.as_ref().map(|merge| merge.picker.pick());
+    let pick = app.conflicts.shown().map(|merge| merge.picker.pick());
     assert_eq!(pick, Some(Pick::Bottom));
     let effects = key(&mut app, "<space>");
     assert_eq!(
@@ -943,7 +944,7 @@ fn shows_a_conflicted_files_conflicts_and_resolves_them_a_hunk_at_a_time() {
 #[test]
 fn scrolls_conflicts_sideways_until_they_are_left() {
     let mut app = merging_app();
-    let left = |app: &App| app.merge.as_ref().map(|merge| merge.left);
+    let left = |app: &App| app.conflicts.shown().map(|merge| merge.left);
     key(&mut app, "0");
     key(&mut app, "L");
     assert!(left(&app) > Some(0));
@@ -1009,7 +1010,7 @@ fn shows_the_diff_of_a_conflicted_file_without_markers() {
         result: Ok("resolved\n".into()),
     }));
     assert_eq!(renders(&effects), [diff_request("a", DiffSide::Unstaged)]);
-    assert_eq!(app.merge, None);
+    assert_eq!(app.conflicts.shown(), None);
 }
 
 #[test]
