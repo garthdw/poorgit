@@ -3,7 +3,7 @@
 use poorgit_config::FilterMode;
 use poorgit_search::Filter;
 
-use super::{App, Effect, Move, View};
+use super::{App, Effect, Focus, Move, View};
 use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::list::{FilterOn, List, ListState, rebuild_tree};
@@ -18,15 +18,15 @@ impl App {
             Some(_) => return None,
             None => {}
         }
-        if self.command_log.focused {
-            return None;
+        match self.focus {
+            Focus::CommandLog => None,
+            Focus::Pane(pane) => (self.shown_merge().is_none() && self.review_page().is_none())
+                .then_some(Searched::Pane(pane)),
+            Focus::SidePanel => {
+                let view = self.view(self.focused);
+                (view != View::Status).then_some(Searched::View(view))
+            }
         }
-        if self.main_focused {
-            return (self.shown_merge().is_none() && self.review_page().is_none())
-                .then_some(Searched::Pane(self.focused_pane));
-        }
-        let view = self.view(self.focused);
-        (view != View::Status).then_some(Searched::View(view))
     }
 
     /// What the list `searched` is filtered by.
@@ -62,9 +62,8 @@ impl App {
         let Some(searched) = self.searched() else {
             return vec![];
         };
-        // With the mouse ignored, they wouldn't see the button let go.
-        self.commit_drag = None;
-        self.pane_drag = None;
+        // With the mouse ignored, it wouldn't see the button let go.
+        self.drag = None;
         self.prompt = Some(SearchPrompt::new(searched));
         match searched {
             Searched::View(view) if !searched.is_filtered() => {
@@ -253,7 +252,7 @@ impl App {
 
     /// Goes to a match in the focused pane, once its diff is read to the end.
     pub(super) fn go_to_match_in_pane(&mut self, to: Match) -> Vec<Effect> {
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let page = self.page(id);
         let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
         let columns = self.diff_area(id).map(|area| usize::from(area.width));
@@ -654,7 +653,7 @@ mod tests {
         assert_eq!(app.main.offset, offset, "searched where it is");
 
         key(&mut app, "<esc>");
-        assert!(app.main_focused, "the search ends first");
+        assert!(app.main_focused(), "the search ends first");
         assert_eq!(current(&app), None);
 
         search_for(&mut app, "line");

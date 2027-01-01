@@ -25,7 +25,7 @@ use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
 use ratatui::layout::Rect;
 
-use super::{App, BranchesTab, Effect, FilesTab, Message, Mouse, View};
+use super::{App, BranchesTab, Effect, FilesTab, Focus, Message, Mouse, View};
 use crate::app::TerminalUser;
 use crate::command_log::Entry;
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
@@ -178,6 +178,15 @@ pub(super) fn render_request(effects: &[Effect]) -> DiffRequest {
 }
 
 impl App {
+    /// Has `operation` under way.
+    pub(crate) fn stop_in(&mut self, operation: Operation) {
+        self.stop = Some(Stop {
+            operation,
+            rebase: None,
+            at: String::new(),
+        });
+    }
+
     /// The status shown on `item`.
     pub(super) fn operation_on(&self, item: &Item) -> Option<&str> {
         self.statuses.shown_on(item, std::time::Instant::now())
@@ -454,7 +463,7 @@ fn keeps_the_focused_command_log_in_view() {
     let mut config = Config::default();
     config.gui.screen_mode = ScreenMode::Full;
     let mut app = configured_app(config);
-    app.command_log.focused = true;
+    app.focus = Focus::CommandLog;
     let extras = app.areas().extras.map(|area| area.width);
     assert_eq!(extras, Some(120), "the main window, with the log in it");
 }
@@ -467,7 +476,7 @@ fn renders_the_diff_again_as_focus_moves_the_windows() {
     snapshot(&mut app, vec![file(b" M", "a")]);
     key(&mut app, "@");
     let effects = key(&mut app, "f");
-    assert!(app.command_log.focused);
+    assert_eq!(app.focus, Focus::CommandLog);
     assert_eq!(renders(&effects), [], "the log hides the diff");
     let effects = key(&mut app, "<esc>");
     assert_eq!(renders(&effects), [], "back to the width it was");
@@ -1560,7 +1569,7 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
         [],
         "as lazygit, which remembers only the toggle"
     );
-    assert!(app.command_log.focused);
+    assert_eq!(app.focus, Focus::CommandLog);
     assert_eq!(
         app.areas().extras.map(|extras| extras.height),
         Some(app.areas().extras.map_or(0, |extras| extras.bottom()) - app.areas().main.y),
@@ -1582,7 +1591,7 @@ fn hides_and_focuses_the_command_log_from_its_menu() {
     key(&mut app, "<");
     assert_eq!(app.command_log.offset(height), 0, "scrolled to the top");
     key(&mut app, "<esc>");
-    assert!(!app.command_log.focused);
+    assert_eq!(app.focus, Focus::SidePanel);
     assert_eq!(
         app.command_log
             .offset(usize::from(app.command_log_height())),
@@ -1959,14 +1968,14 @@ fn keeps_the_command_log_in_another_repository() {
         "the end of a hook in the other repository isn't heard of"
     );
     app.command_log.hook_started();
-    app.command_log.hook_finished(false);
+    app.command_log.hook_finished(false, false);
     assert!(!app.command_log.shown());
 
     app.command_log.set_shown(true);
-    app.command_log.focused = true;
+    app.focus = Focus::CommandLog;
     let app = app.switched_to("repo".into());
     assert!(app.command_log.shown());
-    assert!(!app.command_log.focused);
+    assert_eq!(app.focus, Focus::SidePanel);
 }
 
 #[test]
@@ -2187,7 +2196,7 @@ pub(super) fn rebasing_app() -> App {
             ..git_commit("", &[])
         },
     );
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     app
 }
 
@@ -2329,7 +2338,7 @@ pub(super) fn refresh_commits(
 /// Goes into the selected commit file's diff, rendered as `diff`, and gives its request.
 pub(super) fn into_commit_file(app: &mut App, diff: &str) -> DiffRequest {
     let effects = key(app, "<enter>");
-    assert!(app.main_focused, "enter goes into the file's diff");
+    assert!(app.main_focused(), "enter goes into the file's diff");
     let request = app
         .main
         .shown

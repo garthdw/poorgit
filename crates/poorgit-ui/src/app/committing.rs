@@ -20,6 +20,7 @@ use ratatui::layout::Position;
 
 use super::changes::{commit_status, in_footer, rebase_status};
 use super::keys::ViewKey;
+use super::mouse::Drag;
 use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
@@ -193,7 +194,7 @@ impl App {
                     self.commits.listed.list.shrink_range(references.len());
                 }
                 // The lines taken out of the commit are gone from its diff.
-                if self.main_focused
+                if self.main_focused()
                     && matches!(
                         &op,
                         RebaseOp::Patch {
@@ -417,7 +418,7 @@ impl App {
         match amended::marked_base(
             &self.all_commits().listed.items,
             &self.reflog.items,
-            self.operation,
+            self.operation(),
             marked,
         ) {
             MarkedBase::Stays => None,
@@ -513,7 +514,7 @@ impl App {
     /// The branches of the stack below the checked-out one at each commit, which a rebase moves:
     /// none unless `rebase.updateRefs` is set, nor while something is under way.
     pub fn update_ref_branches(&self) -> Vec<Vec<String>> {
-        if !self.updates_refs || self.operation.is_some() {
+        if !self.updates_refs || self.operation().is_some() {
             return Vec::new();
         }
         poorgit_git::update_ref_branches(
@@ -584,7 +585,7 @@ impl App {
     }
 
     pub(super) fn commit_rules(&self) -> CommitRules<'_> {
-        CommitRules::new(&self.commits.listed.items, self.operation)
+        CommitRules::new(&self.commits.listed.items, self.operation())
             .filtered_from(&self.all_commits().listed.items)
     }
 
@@ -620,7 +621,7 @@ impl App {
         } else if !self.copied.shown().is_empty() {
             Some(Mode::Copied)
         } else {
-            self.operation
+            self.operation()
                 .filter(|_| !self.is_rebasing())
                 .map(Mode::Stopped)
                 .or(self.bisect.as_ref().map(|_| Mode::Bisecting))
@@ -923,13 +924,13 @@ impl App {
         let Some(commits) = self.commits.listed.items.get(range.clone()) else {
             return false;
         };
-        let movable = if self.operation.is_some() {
+        let movable = if self.operation().is_some() {
             self.commit_rules().move_commits(&range).is_none()
         } else {
             commits.iter().all(|commit| !commit.hash.is_empty())
         };
         if self.focused != Panel::Commits
-            || self.main_focused
+            || self.main_focused()
             || self.filtering.is_some()
             || self.view(Panel::Commits) != View::Commits
             || !range.contains(&row)
@@ -938,7 +939,7 @@ impl App {
             return false;
         }
         let (min, max) = self.drag_bounds(start, end);
-        self.commit_drag = Some(CommitDrag {
+        self.drag = Some(Drag::Commits(CommitDrag {
             pressed: row,
             start,
             end,
@@ -949,7 +950,7 @@ impl App {
             moved: false,
             left_pressed_row: false,
             autoscroll: Autoscroll::default(),
-        });
+        }));
         true
     }
 
@@ -961,7 +962,7 @@ impl App {
             index,
             refs_above: 0,
         };
-        if self.operation.is_none() {
+        if self.operation().is_none() {
             return (at(0), at(items.len()));
         }
         let movable = |index: &usize| rules::is_movable_todo(&items[*index]);
@@ -977,10 +978,10 @@ impl App {
     /// while commits are dragged, and in a divergence.
     pub fn commit_rows(&self, panel: Panel) -> Option<Vec<CommitRow>> {
         match self.view(panel) {
-            View::Commits => self
-                .commit_drag
-                .as_ref()
-                .map(|drag| self.rows_while_dragging(drag)),
+            View::Commits => match &self.drag {
+                Some(Drag::Commits(drag)) => Some(self.rows_while_dragging(drag)),
+                _ => None,
+            },
             View::BranchCommits => {
                 let branch_commits = self.branch_commits.as_ref()?;
                 let local_from = branch_commits.local_from?;
@@ -1099,7 +1100,7 @@ impl App {
     /// Follows the pointer with the dragged commits, as the fork's `handleCommitDrag`, scrolling
     /// once it is held at the panel's edge.
     pub(super) fn drag_commits(&mut self, position: Position) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let inner = layout::inner(self.areas().panel(Panel::Commits));
@@ -1116,14 +1117,14 @@ impl App {
             .update(pointer, usize::from(inner.height), |direction| {
                 can_scroll_drag(edges, direction)
             });
-        self.commit_drag = Some(drag);
+        self.drag = Some(Drag::Commits(drag));
         tick.map(Effect::Autoscroll).into_iter().collect()
     }
 
     /// Scrolls the commits panel a row for the drag's autoscroll tick `generation`, as the fork's
     /// `handleCommitDragAutoscroll`, until there is nowhere further to drop them that way.
     pub(super) fn autoscroll_drag(&mut self, generation: u64) -> Vec<Effect> {
-        let Some(mut drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(mut drag)) = self.drag.take() else {
             return vec![];
         };
         let mut effects = Vec::new();
@@ -1147,7 +1148,7 @@ impl App {
                 }
             }
         }
-        self.commit_drag = Some(drag);
+        self.drag = Some(Drag::Commits(drag));
         effects
     }
 
@@ -1155,7 +1156,7 @@ impl App {
     /// `handleCommitDragRelease`, finding them again in case a refresh moved them; released
     /// without moving, the commit pressed is selected, as a click would.
     pub(super) fn drop_commits(&mut self) -> Vec<Effect> {
-        let Some(drag) = self.commit_drag.take() else {
+        let Some(Drag::Commits(drag)) = self.drag.take() else {
             return vec![];
         };
         let (len, height) = (
@@ -1345,7 +1346,7 @@ impl App {
     }
 
     pub(super) fn open_rebase_options(&mut self) -> Vec<Effect> {
-        let Some(operation) = self.operation else {
+        let Some(operation) = self.operation() else {
             return self.refuse("You are currently neither rebasing nor merging");
         };
         let steps = [
@@ -1785,7 +1786,7 @@ impl App {
             ),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
-        if self.operation.is_some() {
+        if self.operation().is_some() {
             view_keys.push((&keys.commits.pick_commit, Action::PickCommit, None));
         }
         view_keys

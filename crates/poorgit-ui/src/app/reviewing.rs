@@ -126,7 +126,7 @@ impl App {
     /// Whether a pull request is being read, which would go from the screen if a list loaded
     /// meanwhile no longer had it.
     fn is_reading_review(&self) -> bool {
-        self.reviews.files().is_some() || (self.main_focused && self.is_reviewing())
+        self.reviews.files().is_some() || (self.main_focused() && self.is_reviewing())
     }
 
     /// Loads what the open files of a pull request lack: the files, or which are viewed.

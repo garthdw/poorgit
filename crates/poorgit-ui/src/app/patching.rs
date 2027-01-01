@@ -1025,7 +1025,7 @@ mod tests {
             app.notice.clone().unwrap_or_default()
         };
         let mut app = commit_files_app();
-        app.operation = Some(Operation::Merge);
+        app.stop_in(Operation::Merge);
         assert!(refused(&mut app).contains("merging or rebasing state"));
         let local = "Changes can only be discarded from local commits";
         let mut app = commit_files_app();
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(refused(&mut stash), only_local);
 
         let mut rebasing = commit_diff_focused(commits_panel(3));
-        rebasing.operation = Some(Operation::Rebase);
+        rebasing.stop_in(Operation::Rebase);
         assert!(refused(&mut rebasing).starts_with("You cannot build a patch"));
 
         let mut range = commits_panel(3);

@@ -449,35 +449,35 @@ fn cycles_the_screen_mode() {
 fn tab_switches_between_the_shown_panes() {
     let (mut app, _) = app_with(vec![file(b"MM", "a")]);
     key(&mut app, "0");
-    assert_eq!((app.main_focused, app.focused_pane), (true, PaneId::Main));
+    assert_eq!(app.focused_pane(), Some(PaneId::Main));
     key(&mut app, "<tab>");
-    assert_eq!(app.focused_pane, PaneId::Secondary);
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
     assert_eq!(app.focused, Panel::Files, "not the next side panel");
     key(&mut app, "<tab>");
-    assert_eq!(app.focused_pane, PaneId::Main);
+    assert_eq!(app.focused_pane(), Some(PaneId::Main));
     key(&mut app, "<esc>");
-    assert!(!app.main_focused);
+    assert!(!app.main_focused());
 
     let (mut app, _) = app_with(vec![file(b"M ", "a")]);
     key(&mut app, "0");
-    assert_eq!(app.focused_pane, PaneId::Secondary, "the one shown");
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary), "the one shown");
     key(&mut app, "<tab>");
-    assert_eq!(app.focused_pane, PaneId::Secondary, "no other to go to");
+    assert_eq!(
+        app.focused_pane(),
+        Some(PaneId::Secondary),
+        "no other to go to"
+    );
 }
 
 #[test]
 fn enter_focuses_a_files_diff() {
     let (mut app, _) = app_with(vec![file(b" M", "a")]);
     key(&mut app, "<enter>");
-    assert_eq!((app.main_focused, app.focused_pane), (true, PaneId::Main));
+    assert_eq!(app.focused_pane(), Some(PaneId::Main));
 
     let (mut app, _) = app_with(vec![file(b"M ", "a")]);
     key(&mut app, "<enter>");
-    assert_eq!(
-        (app.main_focused, app.focused_pane),
-        (true, PaneId::Secondary),
-        "the one shown"
-    );
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary), "the one shown");
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn focus_follows_into_the_pane_left_with_changes() {
     key(&mut app, "<tab>");
     // The staged changes were committed elsewhere.
     snapshot(&mut app, vec![file(b" M", "a")]);
-    assert_eq!(app.focused_pane, PaneId::Main);
+    assert_eq!(app.focused_pane(), Some(PaneId::Main));
     assert_eq!(app.pane_area(PaneId::Secondary), None);
 }
 
@@ -501,7 +501,7 @@ fn focus_leaves_an_always_split_pane_left_empty() {
     key(&mut app, "<tab>");
     snapshot(&mut app, vec![file(b" M", "a")]);
     assert!(app.pane_area(PaneId::Secondary).is_some(), "still shown");
-    assert_eq!(app.focused_pane, PaneId::Main);
+    assert_eq!(app.focused_pane(), Some(PaneId::Main));
 }
 
 #[test]
@@ -536,10 +536,7 @@ fn scrolls_and_focuses_the_pane_under_the_pointer() {
     mouse(&mut app, Mouse::ScrollDown, column, row);
     assert_eq!((app.main.offset, app.secondary.offset), (0, 2));
     mouse(&mut app, Mouse::Click, column, row);
-    assert_eq!(
-        (app.main_focused, app.focused_pane),
-        (true, PaneId::Secondary)
-    );
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
 }
 
 const USER_HUNK: selection::Mode = selection::Mode::Hunk {
@@ -564,7 +561,7 @@ fn selects_the_first_hunk_on_focusing_and_moves_by_hunk() {
     assert_eq!(selected(&app, PaneId::Main), Some((8..10, HUNK)));
     key(&mut app, "<esc>");
     assert!(
-        !app.main_focused,
+        !app.main_focused(),
         "hunk mode by default takes no escape of its own"
     );
 }
@@ -684,10 +681,10 @@ fn toggles_hunk_mode_and_escapes_it_first() {
     assert_eq!(app.escape_hint(), Some("Select line-by-line"));
     key(&mut app, "<esc>");
     assert_eq!(selected(&app, PaneId::Main), Some((8..9, LINE)));
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(app.escape_hint(), Some("Exit back to side panel"));
     key(&mut app, "<esc>");
-    assert!(!app.main_focused);
+    assert!(!app.main_focused());
 }
 
 #[test]
@@ -730,7 +727,7 @@ fn selects_ranges() {
     key(&mut app, "<shift+down>");
     key(&mut app, "<esc>");
     assert_eq!(selected(&app, PaneId::Main), Some((9..10, LINE)));
-    assert!(app.main_focused, "escape ends the range first");
+    assert!(app.main_focused(), "escape ends the range first");
 }
 
 #[test]
@@ -750,7 +747,7 @@ fn selects_a_line_of_a_file_that_is_one_hunk() {
     let rows: Vec<Row> = diff.iter().map(|text| text_row(text, Vec::new())).collect();
     rendered(&mut app, &request, 0, rows, true);
     key(&mut app, "0");
-    assert_eq!(app.focused_pane, PaneId::Secondary);
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
     assert_eq!(selected(&app, PaneId::Secondary), Some((5..6, LINE)));
     key(&mut app, "a");
     assert_eq!(selected(&app, PaneId::Secondary), Some((5..8, USER_HUNK)));
@@ -895,7 +892,7 @@ fn clicks_and_drags_select() {
     let at = |row: u16| (inner.x + 1, inner.y + row);
     let (column, row) = at(18);
     mouse(&mut app, Mouse::Click, column, row);
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(
         selected(&app, PaneId::Main),
         Some((17..19, HUNK)),
@@ -1938,7 +1935,7 @@ diff --git a/file1 b/file1
         &[(PaneId::Secondary, diff)],
     );
     assert_eq!(app.pane_area(PaneId::Main), None);
-    assert_eq!(app.focused_pane, PaneId::Secondary);
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
     assert_eq!(selected(&app, PaneId::Secondary), Some((5..7, HUNK)));
 }
 
@@ -2629,7 +2626,7 @@ fn stages_again_after_discarding_the_last_change() {
         diff(),
         true,
     );
-    if !app.main_focused {
+    if !app.main_focused() {
         let effects = key(&mut app, "0");
         rendered(
             &mut app,
@@ -2862,7 +2859,7 @@ fn cycles_on_from_the_focused_renderer_and_keeps_the_one_cycled_to() {
         Some(1),
         "the focused renderer"
     );
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(rendered_with(&key(&mut app, "|")), Some(2));
     assert_eq!(
         shown_status(&app).as_deref(),
@@ -2884,7 +2881,7 @@ fn cycles_on_from_the_focused_renderer_and_keeps_the_one_cycled_to() {
         Some(Some(2)),
         "git was chosen while focused, so it stays"
     );
-    assert!(!app.main_focused);
+    assert!(!app.main_focused());
 }
 
 #[test]
@@ -3031,7 +3028,7 @@ fn names_the_entity_of_the_selected_block_in_the_title() {
     key(&mut app, "a");
     key(&mut app, "<esc>");
     key(&mut app, "<esc>");
-    assert!(!app.main_focused);
+    assert!(!app.main_focused());
     assert_eq!(app.pane_title(PaneId::Main), "Unstaged changes");
 }
 
@@ -3043,7 +3040,7 @@ fn keeps_the_entity_mode_across_panes() {
     key(&mut app, "0");
     key(&mut app, "a");
     key(&mut app, "<tab>");
-    assert_eq!(app.focused_pane, PaneId::Secondary);
+    assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
     assert_eq!(selected(&app, PaneId::Secondary), Some((1..5, ENTITY)));
     assert_eq!(app.select_mode_hint(), Some("Selecting entities"));
 }
@@ -3714,7 +3711,7 @@ fn cycles_the_consumers_depth() {
     );
     key(&mut app, "<esc>");
     assert_eq!(app.popups.shown(), None);
-    assert!(app.main_focused, "escape closes the popup alone");
+    assert!(app.main_focused(), "escape closes the popup alone");
 }
 
 #[test]
@@ -3742,7 +3739,7 @@ fn says_why_there_are_no_consumers_to_show() {
         Some("The consumersCommand failed: no report for depth 7")
     );
     assert_eq!(app.popups.shown(), None);
-    assert!(app.main_focused);
+    assert!(app.main_focused());
 }
 
 #[test]

@@ -18,7 +18,7 @@ use super::branching::new_branch_prompt;
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
 use super::reviewing::merge_question;
-use super::{App, Comparison, DELETING, Effect, FilesTab, SENDING_COMMENT, TerminalUser};
+use super::{App, Comparison, DELETING, Effect, FilesTab, Focus, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel};
 use crate::list::List;
@@ -869,8 +869,9 @@ impl App {
             }
             Chosen::FocusCommandLog => {
                 self.command_log.set_shown(true);
-                self.command_log.focused = true;
-                if self.release_main() {
+                let left_main = self.release_main();
+                self.focus = Focus::CommandLog;
+                if left_main {
                     self.show_selected_diff()
                 } else {
                     vec![]

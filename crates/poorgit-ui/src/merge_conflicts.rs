@@ -4,6 +4,52 @@ use poorgit_git::ConflictPicker;
 
 use crate::scrolling::scroll_into_view;
 
+/// What is known of the conflicts in the selected file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum Conflicts {
+    #[default]
+    None,
+    /// The main pane shows them in place of the file's diff.
+    Shown(MergeView),
+    /// git calls the file at this path conflicted, but it has no markers left, so its diff is
+    /// shown.
+    Unmarked(String),
+}
+
+impl Conflicts {
+    pub fn shown(&self) -> Option<&MergeView> {
+        match self {
+            Self::Shown(merge) => Some(merge),
+            Self::None | Self::Unmarked(_) => None,
+        }
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut MergeView> {
+        match self {
+            Self::Shown(merge) => Some(merge),
+            Self::None | Self::Unmarked(_) => None,
+        }
+    }
+
+    pub fn is_unmarked(&self, path: &str) -> bool {
+        matches!(self, Self::Unmarked(unmarked) if unmarked == path)
+    }
+
+    /// Forgets those shown, but not that a file has no markers.
+    pub fn stop_showing(&mut self) {
+        if let Self::Shown(_) = self {
+            *self = Self::None;
+        }
+    }
+
+    /// Has a file with no markers looked at again, as it may have some by now.
+    pub fn forget_unmarked(&mut self) {
+        if let Self::Unmarked(_) = self {
+            *self = Self::None;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeView {
     pub picker: ConflictPicker,

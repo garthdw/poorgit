@@ -4,6 +4,7 @@ use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
 use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
 use crate::keybindings::Key;
 use crate::list::{RangeStart, StashEntry};
+use crate::merge_conflicts::Conflicts;
 use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
 use crate::reviews::Loaded;
 use poorgit_config::ScreenMode;
@@ -194,7 +195,7 @@ fn says_in_the_footer_what_escape_resets() {
     let mut app = app_with_file(*b" M", 200, 40);
     let shown = |app: &App| mode_status(app).map(|line| line.to_string());
     assert_eq!(shown(&app), None);
-    app.operation = Some(poorgit_git::Operation::Rebase);
+    app.stop_in(poorgit_git::Operation::Rebase);
     assert_eq!(shown(&app).as_deref(), Some("Rebasing (Reset)"));
     app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
     assert_eq!(shown(&app).as_deref(), Some("Building patch (Reset)"));
@@ -205,7 +206,7 @@ fn names_the_keys_for_what_is_under_way_first() -> Result<(), Box<dyn std::error
     let mut app = app_with_file(*b" M", 200, 40);
     let palette = app.theme.palette;
     app.commits.listed.items = history(&[("a", &[])]).commits;
-    app.operation = Some(poorgit_git::Operation::CherryPick);
+    app.stop_in(poorgit_git::Operation::CherryPick);
     app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
     let patch = ("View custom patch options: <ctrl+p>", palette.yellow);
     let cherry_pick = ("View cherry-pick options: m", palette.yellow);
@@ -1823,14 +1824,14 @@ fn lays_a_conflicted_files_tabs_out_every_tab_width_columns()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b"UU", 120, 40);
     app.config.gui.tab_width = 2;
-    app.merge = Some(MergeView::new(poorgit_git::ConflictPicker::new(
+    app.conflicts = Conflicts::Shown(MergeView::new(poorgit_git::ConflictPicker::new(
         "file".into(),
         "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
         poorgit_git::MARKER_SIZE,
     )));
     let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
     for (left, ours, theirs) in [(0, "  ours", "a theirs"), (3, "urs", "heirs")] {
-        if let Some(merge) = &mut app.merge {
+        if let Some(merge) = app.conflicts.shown_mut() {
             merge.left = left;
         }
         let rows = screen(&app);
@@ -2706,7 +2707,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
             });
         }
     }
-    app.main_focused = true;
+    app.focus = Focus::Pane(PaneId::Main);
     app.main.offset = 10;
     let line = poorgit_diff::selection::Selection::line;
     let scenarios = [

@@ -491,7 +491,7 @@ fn a_commit_finishing_leaves_an_amend_under_way() {
 fn commits_from_the_diff_too() {
     let (mut app, _) = app_with(vec![file(b"M ", "a")]);
     key(&mut app, "0");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(
         key(&mut app, "C"),
         [Effect::Core(Command::Change(Change::Commit(
@@ -594,7 +594,7 @@ fn neither_stages_nor_commits_from_a_commits_patch() {
     let mut app = app_with_commits(3, Some(300));
     key(&mut app, "4");
     key(&mut app, "0");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(key(&mut app, "<space>"), []);
     assert_eq!(key(&mut app, "c"), []);
     assert_eq!(app.popups.shown(), None);
@@ -765,7 +765,7 @@ fn amends_an_attribute_of_head_or_of_a_range() {
         "oldest first"
     );
     assert_eq!(shown_status(&app).as_deref(), Some("Amending"));
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     assert_eq!(key(&mut app, "a"), []);
     assert_eq!(
         app.notice.as_deref(),
@@ -884,7 +884,7 @@ fn escape_resets_what_is_under_way_one_at_a_time() {
     let mut app = patched_app();
     key(&mut app, "B");
     key(&mut app, "C");
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     for (hint, mode) in [
         ("Reset custom patch", Mode::Patch),
         ("Cancel marked base commit", Mode::MarkedBase),
@@ -911,7 +911,7 @@ fn escape_leaves_a_range_before_it_resets_a_patch() {
 fn escape_asks_before_it_aborts() {
     let mut app = commits_panel(3);
     app.files.tree.set_files(Vec::new());
-    app.operation = Some(Operation::CherryPick);
+    app.stop_in(Operation::CherryPick);
     assert_eq!(app.escape_hint(), Some("Abort the cherry-pick"));
     assert_eq!(key(&mut app, "<esc>"), []);
     assert!(matches!(
@@ -932,7 +932,7 @@ fn escape_asks_before_it_aborts() {
 #[test]
 fn escape_asks_once_about_an_abort_that_discards_changes() {
     let mut app = commits_panel(3);
-    app.operation = Some(Operation::Merge);
+    app.stop_in(Operation::Merge);
     let both = file(b"MM", "both");
     app.files.tree.set_files(vec![both.clone()]);
     key(&mut app, "<esc>");
@@ -952,7 +952,7 @@ fn escape_asks_once_about_an_abort_that_discards_changes() {
 #[test]
 fn offers_no_abort_of_a_rebase_that_still_runs() {
     let mut app = commits_panel(3);
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     let rebase = || Change::Rebase {
         op: RebaseOp::EditBranch,
         accepted: Vec::new(),
@@ -1268,7 +1268,7 @@ fn changes_only_the_todos_it_may() {
         app.notice.as_deref(),
         Some("When rebasing, this action only works on a selection of TODO commits.")
     );
-    app.operation = Some(Operation::CherryPick);
+    app.stop_in(Operation::CherryPick);
     key(&mut app, "k");
     assert_eq!(key(&mut app, "d"), []);
     assert_eq!(
@@ -1311,7 +1311,7 @@ fn continues_aborts_or_skips_what_is_under_way() {
         app.notice.as_deref(),
         Some("You are currently neither rebasing nor merging")
     );
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     key(&mut app, "m");
     assert!(
         matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "Rebase options")
@@ -1332,7 +1332,7 @@ fn continues_aborts_or_skips_what_is_under_way() {
         ))]
     );
     assert_eq!(shown_status(&app).as_deref(), Some("Rebasing"));
-    app.operation = Some(Operation::Merge);
+    app.stop_in(Operation::Merge);
     key(&mut app, "m");
     assert_eq!(
         menu_labels(&app),

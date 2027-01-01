@@ -329,7 +329,7 @@ impl App {
 
     /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
     pub(super) fn shows_commit_diff(&self) -> bool {
-        self.focused_pane == PaneId::Main
+        self.current_pane() == PaneId::Main
             && !self.is_reviewing()
             && (self.main.shown.as_ref())
                 .is_some_and(|shown| shown.diff.request.source.is_of_commits())
@@ -884,7 +884,7 @@ impl App {
             (
                 format!("Rebase '{current}' onto {upstream_name}"),
                 Some('r'),
-                match rules::rebase_onto_refusal(self.operation, None) {
+                match rules::rebase_onto_refusal(self.operation(), None) {
                     Some(refused) => Chosen::Refused(refused.into()),
                     None => {
                         with_upstream(&|name, reference| Chosen::RebaseOnto { name, reference })
