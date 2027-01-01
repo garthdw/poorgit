@@ -3,10 +3,11 @@
 use poorgit_config::FilterMode;
 use poorgit_search::Filter;
 
-use super::{App, Effect, Focus, Move, View};
+use super::{App, Effect, Move, View};
 use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::list::{List, ListState, rebuild_tree};
+use crate::panels::Focus;
 use crate::popup::Popup;
 use crate::popups::Searching;
 use crate::search::{Match, Search, Searched};

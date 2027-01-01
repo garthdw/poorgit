@@ -22,13 +22,14 @@ use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
-    Action, App, BRANCH_GONE, BranchCommits, CommitAction, CopyAction, DiffAction, Effect,
-    NO_BASE_BRANCH, Navigation, View,
+    Action, App, BRANCH_GONE, CommitAction, CopyAction, DiffAction, Effect, NO_BASE_BRANCH,
+    Navigation, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
+use crate::panels::BranchCommits;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};

@@ -18,10 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{
-    App, BranchesTab, CommitRow, CommitsTab, FilesTab, Focus, Mode, View, first_row_shown,
-    options_titles,
-};
+use crate::app::{App, CommitRow, Mode, View, first_row_shown, options_titles};
 use crate::branches;
 use crate::command_log::Entry;
 use crate::consumers::{self, ConsumersPopup, Item};
@@ -33,6 +30,7 @@ use crate::list::{List, ListState};
 use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
+use crate::panels::{BranchesTab, CommitsTab, FilesTab, Focus};
 use crate::pictures::Fit;
 use crate::popup::{
     Chosen, CommitMessage, Menu, MenuRow, Popup, TextBox, ThreadReader, Written, menu_list,

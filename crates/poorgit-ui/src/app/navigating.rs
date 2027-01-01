@@ -1,8 +1,9 @@
 //! Moving the focus, the selections and what the views show.
 
-use super::{App, Effect, Focus, cycle};
+use super::{App, Effect};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
+use crate::panels::{Focus, cycle};
 use crate::reviews;
 use crate::scrolling::Scroll;
 use crate::search::Match;

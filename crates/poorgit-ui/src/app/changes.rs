@@ -442,13 +442,14 @@ mod tests {
     use poorgit_core::{BranchFailure, Event, LeftWorktrees, SyncFailure};
     use poorgit_git::{Branch, DiscardLoss, NewUpstream, PushTarget, Reconcile, UpstreamStatus};
 
+    use crate::app::Message;
     use crate::app::tests::{
         NEWEST_STASH, alert_message, app_on_branch, app_with, app_with_branches,
         app_with_local_branches, app_with_stash, branch, confirm_title, deleting, key, key_at_once,
         labels_shown, push_effect, queue_changed, queued, shown_status, topic_on_fork, tracking,
         tracking_on,
     };
-    use crate::app::{Message, RemoteBranches};
+    use crate::panels::RemoteBranches;
 
     #[test]
     fn says_there_is_nothing_to_commit() {

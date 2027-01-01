@@ -21,7 +21,7 @@ use ratatui::layout::{Direction, Rect};
 use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
-    Action, App, CopyAction, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Focus, Move, NO_ENTITY,
+    Action, App, CopyAction, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY,
     Navigation, PullRequestAction, ReviewAction, SENDING_COMMENT, STILL_READING, TerminalUser,
     View,
 };
@@ -29,6 +29,7 @@ use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
 use crate::pane::{DiffPane, PaneId};
+use crate::panels::Focus;
 use crate::popup::{Chosen, MenuItem, Popup, Written};
 use crate::scrolling::Scroll;
 use crate::text::shorten;

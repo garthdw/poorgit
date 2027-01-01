@@ -17,9 +17,10 @@ use super::branching::new_branch_prompt;
 use super::committing::{split_message, without_merge_prompt};
 use super::panes::{ELSEWHERE, agent_item};
 use super::reviewing::merge_question;
-use super::{App, Comparison, DELETING, Effect, FilesTab, Focus, SENDING_COMMENT, TerminalUser};
+use super::{App, Comparison, DELETING, Effect, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::Panel;
+use crate::panels::{FilesTab, Focus};
 use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, TextBox, Written,
 };

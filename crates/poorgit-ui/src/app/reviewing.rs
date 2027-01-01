@@ -21,12 +21,13 @@ use poorgit_hosting::pull_request::{
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitsTab, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction,
-    LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation,
-    PullRequestAction, SAVING_VIEWED, SENDING, STILL_READING, View,
+    Action, App, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction, LOADING_MERGES,
+    LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation, PullRequestAction,
+    SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::pane::PaneId;
+use crate::panels::CommitsTab;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
 use crate::text_input::TextInput;
 use crate::{reviews, status, view};

@@ -10,13 +10,14 @@ use poorgit_git::{File, ignore_refusal};
 use super::committing::rebase_command;
 use super::{
     Action, App, BranchAction, CommitAction, CommitFileAction, CopyAction, DiffAction, FileAction,
-    Focus, GlobalAction, Mode, Move, NO_COMMENTS, Navigation, PullRequestAction, RebaseAction,
+    GlobalAction, Mode, Move, NO_COMMENTS, Navigation, PullRequestAction, RebaseAction,
     RemoteAction, ReviewAction, TagAction, View, abort_title,
 };
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
 use crate::pane::PaneId;
+use crate::panels::Focus;
 use crate::popup::{Chosen, Menu, MenuItem, Popup};
 use crate::reviews;
 use crate::search::Searched;
@@ -689,9 +690,10 @@ mod tests {
         empty_app, file, files_read, git_commit, hint_names, key, keybindings, log_render,
         merging_app, patch_status, rebasing_app, tracking, type_text,
     };
-    use crate::app::{BranchCommits, BranchesTab, Effect, Message};
+    use crate::app::{Effect, Message};
     use crate::commits::CommitList;
     use crate::list::List;
+    use crate::panels::{BranchCommits, BranchesTab};
 
     #[test]
     fn names_the_key_that_merges_a_pull_request_only_while_it_does() {

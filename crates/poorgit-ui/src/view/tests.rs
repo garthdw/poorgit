@@ -1,9 +1,10 @@
 use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
 use super::*;
 use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
-use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
+use crate::app::{Effect, Message, Mouse};
 use crate::keybindings::Key;
 use crate::list::{RangeStart, StashEntry};
+use crate::panels::{CommitFiles, RemoteBranches};
 use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
 use crate::reviews::Loaded;
 use poorgit_config::ScreenMode;

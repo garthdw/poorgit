@@ -20,9 +20,10 @@ use crate::app::tests::{
     rebasing, rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
     shown_status, stopped_at, type_text, without_heads,
 };
-use crate::app::{AMENDING, FilesTab, Message, Mouse};
+use crate::app::{AMENDING, Message, Mouse};
 use crate::keybindings::Key;
 use crate::pane::PaneId;
+use crate::panels::FilesTab;
 use crate::status::Item;
 use crate::task::{Going, OpenOn, Opening};
 

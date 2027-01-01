@@ -25,13 +25,14 @@ use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
 use ratatui::layout::Rect;
 
-use super::{App, BranchesTab, Effect, FilesTab, Focus, Message, Mouse, View};
+use super::{App, Effect, Message, Mouse, View};
 use crate::app::TerminalUser;
 use crate::command_log::Entry;
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
+use crate::panels::{BranchesTab, FilesTab, Focus};
 use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
 use crate::task::{EndIn, Going, OpenOn, Opening};
@@ -2561,17 +2562,18 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
 /// Shows 40 branches of a remote in the branches panel.
 fn open_remote(app: &mut App) {
     app.panels.set_branches_tab(BranchesTab::Remotes);
-    app.panels.set_remote_branches(Some(super::RemoteBranches {
-        remote: "origin".into(),
-        branches: (0..40)
-            .map(|index| poorgit_git::RemoteBranch {
-                name: format!("b{index}"),
-                hash: "c0".into(),
-                timestamp: 0,
-            })
-            .collect::<Vec<_>>()
-            .into(),
-    }));
+    app.panels
+        .set_remote_branches(Some(crate::panels::RemoteBranches {
+            remote: "origin".into(),
+            branches: (0..40)
+                .map(|index| poorgit_git::RemoteBranch {
+                    name: format!("b{index}"),
+                    hash: "c0".into(),
+                    timestamp: 0,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }));
     assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
 }
 

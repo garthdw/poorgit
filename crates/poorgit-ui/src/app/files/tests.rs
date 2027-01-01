@@ -14,7 +14,8 @@ use crate::app::tests::{
     listed_paths, menu_labels, merging_app, mouse, order_files, rebase_effect, refresh_during,
     render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
 };
-use crate::app::{Focus, Message, Mouse};
+use crate::app::{Message, Mouse};
+use crate::panels::Focus;
 
 #[test]
 fn diffs_staged_untracked_and_directory_changes() {

@@ -3,7 +3,8 @@
 use poorgit_core::{Command, DiffRange, Source};
 use poorgit_git::{Upstream, short_hash};
 
-use super::{App, CommitFiles, Effect, View};
+use super::{App, Effect, View};
+use crate::panels::CommitFiles;
 use crate::popup::{Chosen, Prompted};
 
 /// What the selected commit, branch or tag is compared with.
@@ -63,11 +64,6 @@ pub(super) fn between(from: Option<String>, to: String) -> Source {
 }
 
 impl CommitFiles {
-    /// What its commit is, or was last amended to.
-    pub fn newest_hash(&self) -> &String {
-        self.becomes.as_ref().unwrap_or(&self.hash)
-    }
-
     /// What the diffs of its files are of.
     pub(super) fn source(&self) -> Source {
         if self.compared {

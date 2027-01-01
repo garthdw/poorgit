@@ -17,21 +17,21 @@ mod searching;
 mod submodules;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use poorgit_config::{Background, FileTreeSortOrder};
 use poorgit_core::{
-    Capabilities, Change, Command, CommitLayout, CommitsOf, Event, GraphedCommits, OfDiff,
-    ReviewCommand, Snapshot, Source, Unfinished, WorkingTreeFiles,
+    Capabilities, Change, Command, CommitLayout, Event, OfDiff, ReviewCommand, Snapshot, Source,
+    Unfinished, WorkingTreeFiles,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
-use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
+use poorgit_filetree::{Layout, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
-use poorgit_git::{Commit as GitCommit, Operation, RecentRepository, Remote, RemoteBranch};
+use poorgit_git::{Operation, RecentRepository};
 use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
 use poorgit_renderer::Update;
@@ -52,16 +52,15 @@ pub use submodules::SubmoduleAction;
 use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
 use crate::command_log::CommandLog;
-use crate::commits::CommitList;
 use crate::diffs::Diffs;
 use crate::drafts::Drafts;
 use crate::icons::Icons;
 use crate::keybindings::Key;
 use crate::layout::{self, Fitted, Panel, SidePanels};
-use crate::list::{List, ListState, Listed};
+use crate::list::{List, ListState};
 use crate::markdown::Look;
 use crate::pane::PaneId;
-use crate::panels::Panels;
+use crate::panels::{BranchCommits, BranchesTab, CommitsTab, FilesTab, Focus, Panels};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::Prompted;
 use crate::popups::Popups;
@@ -77,15 +76,6 @@ use mouse::Drag;
 use patching::FilesFor;
 
 pub use poorgit_core::DiffRequest;
-
-/// What the keys are for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    /// The one in `Panels::focused`.
-    SidePanel,
-    Pane(PaneId),
-    CommandLog,
-}
 
 /// What a side panel shows: one of its tabs, or a subview opened from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -459,30 +449,6 @@ const FIXING_UP: &str = "Fixing up";
 
 const DROPPING: &str = "Dropping";
 
-/// The files panel's tabs, as lazygit's files window has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilesTab {
-    Files,
-    Worktrees,
-    Submodules,
-}
-
-/// The commits panel's tabs, as lazygit's commits window has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitsTab {
-    Commits,
-    Reflog,
-}
-
-/// The branches panel's tabs, as lazygit's branches window has them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchesTab {
-    Local,
-    Remotes,
-    Tags,
-    PullRequests,
-}
-
 /// A change to the custom patch: files of `commit` to put in whole, or take out if all of them
 /// are in, or lines of them to put in, or take out if the first of them is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -522,30 +488,6 @@ pub(crate) fn abort_title(operation: Operation) -> &'static str {
 }
 
 const NO_COMMENTS: &str = "There are no comments to read";
-
-/// The files a commit changes, shown in place of the commits.
-#[derive(Debug)]
-pub struct CommitFiles {
-    /// The panel it shows in, in place of the commits it was opened from.
-    pub panel: Panel,
-    /// Whether those were a pull request's, so that it shows only while they would.
-    pub of_review: bool,
-    pub hash: String,
-    pub parent: Option<String>,
-    /// Whether it was opened from the branch's commits, which a patch of it may be moved out
-    /// of, as lazygit's `CanRebase`.
-    pub can_rebase: bool,
-    /// The branch that was checked out.
-    pub branch: Option<String>,
-    /// What it was amended to, whose files are being read.
-    pub becomes: Option<String>,
-    pub files: FileTree,
-    /// Whether they are those between two commits compared, rather than the commit's own.
-    pub compared: bool,
-    /// As `CommitChanges` has them.
-    pub versions: BTreeMap<BString, String>,
-    pub list: ListState,
-}
 
 /// What takes the terminal over from poorgit for a while.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1624,88 +1566,6 @@ impl Copied {
     }
 }
 
-/// A remote's branches, as lazygit's remote branches view has them.
-#[derive(Debug)]
-pub struct RemoteBranches {
-    pub remote: String,
-    pub branches: Listed<RemoteBranch>,
-}
-
-impl RemoteBranches {
-    pub fn of(remote: &Remote) -> Self {
-        Self {
-            remote: remote.name.clone(),
-            branches: remote.branches.clone().into(),
-        }
-    }
-}
-
-/// A branch's or tag's commits, as lazygit's sub-commits view has them.
-#[derive(Debug)]
-pub struct BranchCommits {
-    pub of: CommitsOf,
-    pub commits: CommitList,
-    /// Where the local commits start, below the remote ones, if they are of two branches that
-    /// diverged.
-    pub local_from: Option<usize>,
-}
-
-impl BranchCommits {
-    /// Reads them again.
-    pub fn reload(&self) -> Command {
-        Command::LoadBranchCommits {
-            of: self.of.clone(),
-            limit: self.commits.limit,
-            reload: true,
-        }
-    }
-
-    /// Takes in those `read` again, at most `limit`, in a view `height` rows tall.
-    pub fn reloaded(
-        &mut self,
-        read: GraphedCommits,
-        limit: Option<usize>,
-        height: usize,
-        stack_branch_heads: HashSet<String>,
-    ) {
-        // Commits fetched come in above the local ones.
-        let moved = self.local_from.is_some() && self.follow_selected(&read.commits);
-        self.local_from = read.local_from;
-        self.commits.set(read, limit, height);
-        self.commits.stack_branch_heads = stack_branch_heads;
-        if moved {
-            let listed = &mut self.commits.listed;
-            listed.list.scroll_as_little(listed.items.len(), height);
-        }
-    }
-
-    /// Whether commits of both sides of a divergence are selected, which have no diff in common.
-    fn selects_both_sides(&self) -> bool {
-        let range = self.commits.listed.list.selected_range();
-        self.local_from
-            .is_some_and(|local_from| *range.start() < local_from && *range.end() >= local_from)
-    }
-
-    /// Moves the selection to where `commits`, about to be listed, have the selected ones, if that
-    /// is elsewhere.
-    fn follow_selected(&mut self, commits: &[GitCommit]) -> bool {
-        let Listed { items, list, .. } = &mut self.commits.listed;
-        let follow = |index: &mut usize| {
-            if let Some(selected) = items.get(*index)
-                && let Some(moved) = commits.iter().position(|it| it.hash == selected.hash)
-            {
-                *index = moved;
-            }
-        };
-        let before = list.selected;
-        follow(&mut list.selected);
-        if let Some(range) = &mut list.range {
-            follow(&mut range.index);
-        }
-        list.selected != before
-    }
-}
-
 /// A row of a list of commits that has others among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitRow {
@@ -1760,16 +1620,6 @@ fn tree_options(config: &Config) -> Options {
         sort_case_sensitive: gui.file_tree_sort_case_sensitive,
         ..Options::default()
     }
-}
-
-/// The tab after `current` in `tabs`, or the one before it unless `forward`, wrapping around.
-pub fn cycle<T: Copy + PartialEq>(tabs: &[T], current: T, forward: bool) -> T {
-    let index = tabs
-        .iter()
-        .position(|&tab| tab == current)
-        .unwrap_or_default();
-    let step = if forward { 1 } else { tabs.len() - 1 };
-    tabs[(index + step) % tabs.len()]
 }
 
 #[cfg(test)]

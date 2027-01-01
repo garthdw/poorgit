@@ -12,13 +12,14 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::{operation_after, operation_on};
-use crate::app::{App, CommitFiles, CommitRow, View, first_row_shown};
+use crate::app::{App, CommitRow, View, first_row_shown};
 use crate::branches;
 use crate::commits;
 use crate::emoji::emojize;
 use crate::icons::{self, FileKind};
 use crate::layout::{Panel, inner};
 use crate::list::{List, StashEntry};
+use crate::panels::CommitFiles;
 use crate::reviews;
 use crate::status;
 use crate::widgets::tree_row::TreeRow;

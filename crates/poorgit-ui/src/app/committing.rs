@@ -24,9 +24,9 @@ use super::mouse::Drag;
 use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
-    Action, App, BranchAction, BranchCommits, CONFLICTS, CommitRow, Copied, CopyAction, DiffAction,
-    Effect, FIND_FIXUP_BASE, Mode, PullRequestAction, TagAction, View, abort_title,
-    first_row_shown, options_titles,
+    Action, App, BranchAction, CONFLICTS, CommitRow, Copied, CopyAction, DiffAction, Effect,
+    FIND_FIXUP_BASE, Mode, PullRequestAction, TagAction, View, abort_title, first_row_shown,
+    options_titles,
 };
 use crate::autoscroll::Autoscroll;
 use crate::commits::{self, CommitList};
@@ -34,6 +34,7 @@ use crate::keybindings::{KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
 use crate::list::Listed;
+use crate::panels::BranchCommits;
 use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MessageAction, Popup, Prompted, Purpose, radio_label,
 };

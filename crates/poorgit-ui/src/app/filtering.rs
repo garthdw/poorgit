@@ -216,7 +216,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use poorgit_config::ScreenMode;
-    use poorgit_core::{COMMIT_LIMIT, Command, DiffRange, Event, Snapshot, Source};
+    use poorgit_core::{COMMIT_LIMIT, Command, CommitsOf, DiffRange, Event, Snapshot, Source};
     use pretty_assertions::assert_eq;
 
     use super::super::tests::{
@@ -224,7 +224,7 @@ mod tests {
         empty_snapshot, file, files_read, git_commit, key, labels_shown, pending_request,
         selected_commit, type_text,
     };
-    use super::super::{CommitsOf, Message, Mode};
+    use super::super::{Message, Mode};
     use super::*;
 
     fn load(filter: &LogFilter, limit: Option<usize>) -> Effect {

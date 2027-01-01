@@ -11,12 +11,13 @@ use poorgit_git::{CommitChanges, File, StashKind, short_hash};
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitFiles, CopyAction, DiffAction, Effect, FileAction, Navigation, PatchSource,
-    PatchToggle, RESETS_PATCH, STILL_READING, View,
+    Action, App, CopyAction, DiffAction, Effect, FileAction, Navigation, PatchSource, PatchToggle,
+    RESETS_PATCH, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::list::ListState;
 use crate::pane::PaneId;
+use crate::panels::CommitFiles;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Purpose};
 use crate::task::{PatchAction, Task};
 

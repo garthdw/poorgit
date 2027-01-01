@@ -22,8 +22,9 @@ use crate::app::tests::{
     reviews_loaded, selected, selected_review_path, sent, shown_status, text_box, text_rows,
     type_text, viewed_loaded,
 };
-use crate::app::{Action, DiffAction, FileAction, Focus, Message, PullRequestAction, ReviewAction};
+use crate::app::{Action, DiffAction, FileAction, Message, PullRequestAction, ReviewAction};
 use crate::layout;
+use crate::panels::Focus;
 use crate::search::Searched;
 
 #[test]
