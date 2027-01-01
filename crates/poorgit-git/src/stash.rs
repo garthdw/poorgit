@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gix::bstr::{BStr, ByteSlice};
@@ -40,11 +41,11 @@ impl Repo {
 impl RepoStash<'_> {
     /// Runs `change` with the changes to tracked files stashed as `message`, if there are any,
     /// and applies them again after, even if it fails.
-    pub fn with_auto_stash(
+    pub fn with_auto_stash<E: fmt::Display + From<anyhow::Error>>(
         &self,
         message: &str,
-        change: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+        change: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         if !self.repo.working_tree().has_changes_to_tracked_files()? {
             return change();
         }
@@ -54,8 +55,8 @@ impl RepoStash<'_> {
             return changed;
         };
         match changed {
-            Ok(()) => Err(kept),
-            Err(error) => bail!("{error:#}\n\n{kept}"),
+            Ok(()) => Err(kept.into()),
+            Err(error) => Err(anyhow!("{error:#}\n\n{kept}").into()),
         }
     }
 

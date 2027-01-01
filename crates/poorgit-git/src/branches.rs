@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
 use anyhow::{Context as _, Result};
 use gix::ObjectId;
@@ -261,7 +260,7 @@ impl RepoBranches<'_> {
 
     /// Checks out local branch `name`, or what else it names, unless that would lose more than is
     /// `accepted`, as the others here that check something out.
-    pub fn checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<(), CheckoutError> {
         let branch = format!("refs/heads/{name}");
         let to = if self.repo.resolves(&branch) {
             &branch
@@ -271,15 +270,15 @@ impl RepoBranches<'_> {
         self.run_checkout(&[name, "--"], to, accepted)
     }
 
-    /// Runs `git checkout` of `to`, with `args`, in English, to tell `WouldLose` and
-    /// `ChangesInTheWay` apart. The line lazygit's `IsSwitchBranchUncommittedChangesError` looks
-    /// for is advice, which `advice.commitBeforeMerge` turns off.
+    /// Runs `git checkout` of `to`, with `args`, in English, to tell why it failed. The
+    /// line lazygit's `IsSwitchBranchUncommittedChangesError` looks for is advice, which
+    /// `advice.commitBeforeMerge` turns off.
     pub(crate) fn run_checkout(
         &self,
         args: &[&str],
         to: &str,
         accepted: &[DiscardLoss],
-    ) -> Result<()> {
+    ) -> Result<(), CheckoutError> {
         let overwrites =
             !accepted.is_empty() && !loses_more(&self.repo.losses().checking_out(to)?, accepted);
         let ignored = if overwrites {
@@ -303,20 +302,20 @@ impl RepoBranches<'_> {
         {
             let losses = self.repo.losses().checking_out(to)?;
             if !losses.is_empty() {
-                return Err(WouldLose(losses).into());
+                return Err(CheckoutError::WouldLose(losses));
             }
         }
         if said
             .contains("Your local changes to the following files would be overwritten by checkout")
         {
-            return Err(ChangesInTheWay(said).into());
+            return Err(CheckoutError::ChangesInTheWay(said));
         }
-        Err(error)
+        Err(error.into())
     }
 
     /// Checks out what was checked out before, as lazygit's `CheckoutPreviousRef`: by its name
     /// if it was a local branch, so that `HEAD` is on it, else detached at it, as `-` does.
-    pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn checkout_previous(&self, accepted: &[DiscardLoss]) -> Result<(), CheckoutError> {
         let previous = self
             .repo
             .reading(["rev-parse", "--symbolic-full-name", "@{-1}"])
@@ -332,35 +331,49 @@ impl RepoBranches<'_> {
 
     /// Checks out remote-tracking branch `remote_branch`, such as `origin/main`, as a new local
     /// branch that tracks it.
-    pub fn checkout_remote(&self, remote_branch: &str, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn checkout_remote(
+        &self,
+        remote_branch: &str,
+        accepted: &[DiscardLoss],
+    ) -> Result<(), CheckoutError> {
         let reference = format!("refs/remotes/{remote_branch}");
         self.run_checkout(&["--track", &reference, "--"], &reference, accepted)
     }
 
     /// Creates branch `name` at `base`, or at `HEAD`, and checks it out, as lazygit's
     /// `NewBranch`.
-    pub fn create(&self, name: &str, base: Option<&str>, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn create(
+        &self,
+        name: &str,
+        base: Option<&str>,
+        accepted: &[DiscardLoss],
+    ) -> Result<(), CheckoutError> {
         match base {
             Some(base) => self.run_checkout(&["-b", name, base, "--"], base, accepted),
             // Writes no files, which git looks for what is in the way of where told not to
             // overwrite any.
-            None => self.repo.run_git(&["checkout", "-b", name, "--"]),
+            None => Ok(self.repo.run_git(&["checkout", "-b", name, "--"])?),
         }
     }
 
     /// Checks out local branch `name`, discarding every change to tracked files and what else is in
     /// its way, unless that is more than is `accepted`, as lazygit's force checkout.
-    pub fn force_checkout(&self, name: &str, accepted: &[DiscardLoss]) -> Result<()> {
+    pub fn force_checkout(
+        &self,
+        name: &str,
+        accepted: &[DiscardLoss],
+    ) -> Result<(), CheckoutError> {
         let plan = self.repo.reset().plan(&Reset::To {
             to: format!("refs/heads/{name}"),
             mode: ResetMode::Hard,
             head: None,
         })?;
         if loses_more(plan.losses(), accepted) {
-            return Err(WouldLose(plan.losses().to_vec()).into());
+            return Err(CheckoutError::WouldLose(plan.losses().to_vec()));
         }
-        self.repo
-            .run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])
+        Ok(self
+            .repo
+            .run_git(&["checkout", "--force", "--no-recurse-submodules", name, "--"])?)
     }
 
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
@@ -667,30 +680,19 @@ impl RepoBranches<'_> {
     }
 }
 
-/// git refused a checkout as it would overwrite changes to tracked files, which stashing them
-/// around it carries across.
-#[derive(Debug)]
-pub struct ChangesInTheWay(String);
-
-impl fmt::Display for ChangesInTheWay {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+/// Why a checkout failed.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckoutError {
+    /// It would overwrite changes to tracked files, as git said, which stashing them around it
+    /// carries across.
+    #[error("{0}")]
+    ChangesInTheWay(String),
+    /// It would lose these, which weren't accepted.
+    #[error("this would lose {0:?}")]
+    WouldLose(Vec<DiscardLoss>),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
 }
-
-impl std::error::Error for ChangesInTheWay {}
-
-/// git refused as it would lose these, which weren't accepted.
-#[derive(Debug)]
-pub struct WouldLose(pub Vec<DiscardLoss>);
-
-impl fmt::Display for WouldLose {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "this would lose {:?}", self.0)
-    }
-}
-
-impl std::error::Error for WouldLose {}
 
 #[cfg(test)]
 mod tests {

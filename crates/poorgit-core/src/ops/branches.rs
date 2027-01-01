@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use poorgit_config as config;
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    ChangesInTheWay, CommitChanges, DiscardLoss, LineCounts, LogFilter, MainComparison,
-    NewUpstream, Repo, WouldLose, loses_more, short_ref_name,
+    CheckoutError, CommitChanges, DiscardLoss, LineCounts, LogFilter, MainComparison, NewUpstream,
+    Repo, loses_more, short_ref_name,
 };
 
 use crate::{GraphedCommits, error_text, log_options, wording};
@@ -194,7 +194,7 @@ pub fn change_branches(repo: &Repo, op: &BranchOp) -> Result<(), BranchFailure> 
 }
 
 /// Checks out as `op` says, unless that would lose more than is `accepted`.
-fn checkout(repo: &Repo, op: &CheckoutOp, accepted: &[DiscardLoss]) -> anyhow::Result<()> {
+fn checkout(repo: &Repo, op: &CheckoutOp, accepted: &[DiscardLoss]) -> Result<(), CheckoutError> {
     match op {
         CheckoutOp::Checkout(name) => repo.branches().checkout(name, accepted),
         CheckoutOp::ForceCheckout(name) => repo.branches().force_checkout(name, accepted),
@@ -207,13 +207,11 @@ fn checkout(repo: &Repo, op: &CheckoutOp, accepted: &[DiscardLoss]) -> anyhow::R
 }
 
 /// Why a checkout that could lose what is `accepted` failed, telling what is in its way apart.
-fn branch_failure(error: anyhow::Error, accepted: Vec<DiscardLoss>) -> BranchFailure {
-    if error.is::<ChangesInTheWay>() {
-        return BranchFailure::ChangesInTheWay { accepted };
-    }
-    match error.downcast() {
-        Ok(WouldLose(losses)) => BranchFailure::Losing(losses),
-        Err(error) => error.into(),
+fn branch_failure(error: CheckoutError, accepted: Vec<DiscardLoss>) -> BranchFailure {
+    match error {
+        CheckoutError::ChangesInTheWay(_) => BranchFailure::ChangesInTheWay { accepted },
+        CheckoutError::WouldLose(losses) => BranchFailure::Losing(losses),
+        CheckoutError::Other(error) => error.into(),
     }
 }
 

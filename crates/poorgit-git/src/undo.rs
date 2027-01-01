@@ -507,7 +507,7 @@ mod tests {
     fn says_where_changes_are_that_it_could_not_put_back() -> Result<()> {
         let (dir, repo) = with_a_stash()?;
         std::fs::write(dir.path().join("file"), "mine\n")?;
-        let failed =
+        let failed: Result<()> =
             repo.stash()
                 .with_auto_stash("Auto-stashing changes for undoing to HEAD", || {
                     std::fs::write(dir.path().join("file"), "theirs\n")?;

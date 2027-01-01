@@ -2,12 +2,11 @@
 //! the user, as lazygit's `runAndDetectCredentialRequest` does.
 
 use std::collections::BTreeSet;
-use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use gix::ObjectId;
 use gix::bstr::{BString, ByteSlice as _};
 use poorgit_platform::pty::{self, CommandBuilder, ProcessGroup, Pty};
@@ -108,17 +107,15 @@ pub enum Reconcile {
     Rebase,
 }
 
-/// A pull that needs to be told how to `Reconcile`, as neither `pull.rebase` nor `pull.ff` says.
-#[derive(Debug)]
-pub struct Diverged;
-
-impl fmt::Display for Diverged {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the branch and its upstream have diverged")
-    }
+/// Why a pull failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PullError {
+    /// It needs to be told how to `Reconcile`, as neither `pull.rebase` nor `pull.ff` says.
+    #[error("the branch and its upstream have diverged")]
+    Diverged,
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
 }
-
-impl std::error::Error for Diverged {}
 
 /// Where a push goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +267,7 @@ impl RepoSync<'_> {
     /// where it stashed changes itself, as `merge.autoStash` or `rebase.autoStash` has it do, and
     /// some were only staged: git puts back only the files on disk, so the rest is kept in the
     /// stash.
-    pub fn pulled(&self, printed: Result<String>) -> Result<()> {
+    pub fn pulled(&self, printed: Result<String>) -> Result<(), PullError> {
         let (output, failed) = match printed {
             Ok(output) => (output, None),
             Err(error) => (format!("{error:#}"), Some(error)),
@@ -280,10 +277,10 @@ impl RepoSync<'_> {
             (Ok(()), Some(_))
                 if output.contains("Need to specify how to reconcile divergent branches") =>
             {
-                Err(Diverged.into())
+                Err(PullError::Diverged)
             }
-            (Ok(()), Some(error)) | (Err(error), None) => Err(error),
-            (Err(kept), Some(error)) => bail!("{error:#}\n\n{kept:#}"),
+            (Ok(()), Some(error)) | (Err(error), None) => Err(error.into()),
+            (Err(kept), Some(error)) => Err(anyhow!("{error:#}\n\n{kept:#}").into()),
         }
     }
 
