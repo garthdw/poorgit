@@ -70,7 +70,7 @@ use crate::pane::{DiffPane, PaneId};
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::{Popup, Prompted, TextBox};
 use crate::popups::Popups;
-use crate::reviews::{self, Reviews};
+use crate::reviews::Reviews;
 use crate::search::{Match, SearchPrompt, Searched};
 use crate::status::{self, Statuses};
 use crate::task::{Commit, EndIn, Leaving, MessageFor, OpenOn, Opening};
@@ -1570,38 +1570,6 @@ impl App {
         }
     }
 
-    fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
-        if self.main_focused() {
-            let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
-            self.reviews.show_tab(tab);
-            return vec![];
-        }
-        match self.focused {
-            Panel::Files => {
-                let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
-                self.files_tab = cycle(&tabs, self.files_tab, forward);
-            }
-            Panel::Commits => {
-                let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
-                self.commits_tab = cycle(&tabs, self.commits_tab, forward);
-            }
-            Panel::Branches => {
-                let mut tabs = vec![BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
-                if self.capabilities.reviews {
-                    tabs.push(BranchesTab::PullRequests);
-                }
-                self.branches_tab = cycle(&tabs, self.branches_tab, forward);
-            }
-            _ => return vec![],
-        }
-        let mut effects = self.show_selected_diff();
-        if self.is_reviewing() {
-            self.reviews.want_viewed();
-            effects.extend(self.load_reviews());
-        }
-        effects
-    }
-
     /// Reads everything again, what is on GitHub included.
     fn refresh_asked_for(&mut self) -> Vec<Effect> {
         self.filter_again_after_refresh();
@@ -1614,81 +1582,6 @@ impl App {
     fn refuse(&mut self, why: impl Into<String>) -> Vec<Effect> {
         self.notice = Some(why.into());
         vec![]
-    }
-
-    /// Scrolls the focused view a third of its width sideways, moving its first column with
-    /// `scroll`, unless it wraps its lines.
-    fn scroll_sideways(&mut self, scroll: impl FnOnce(usize, usize) -> usize) {
-        if self.focus == Focus::CommandLog {
-            return;
-        }
-        if !self.main_focused() {
-            if self.list(self.focused).is_some() {
-                let panel = layout::inner(self.areas().panel(self.focused));
-                self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
-            }
-            return;
-        }
-        // It wraps.
-        if self.review_page().is_some() {
-            return;
-        }
-        let id = self.current_pane();
-        let columns = self
-            .diff_area(id)
-            .map_or(0, |area| usize::from(area.width) / 3);
-        let diffs_files = self.diffs_files();
-        if let Some(merge) = self.conflicts.shown_mut().filter(|_| diffs_files) {
-            merge.left = scroll(merge.left, columns);
-            return;
-        }
-        let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
-        let pane = self.pane_mut(id);
-        if pane
-            .shown
-            .as_ref()
-            .is_some_and(|shown| !shown.diff.request.wraps(wrap_diffs))
-        {
-            pane.left = scroll(pane.left, columns);
-            pane.clamp_left();
-        }
-    }
-
-    fn focus_side_panel(&mut self, panel: Panel) -> Vec<Effect> {
-        self.focus_side_panel_at(panel, |_, _, _| {})
-    }
-
-    /// Focuses `panel`, changing the selection of its list, given its length and height, and
-    /// shows what it has selected where that differs from what is shown.
-    fn focus_side_panel_at(
-        &mut self,
-        panel: Panel,
-        change: impl FnOnce(&mut ListState, usize, usize),
-    ) -> Vec<Effect> {
-        let (left, diffed_files) = (self.view(self.focused), self.diffs_files());
-        let left_main = self.release_main();
-        self.leave_command_log();
-        self.focused = panel;
-        if panel != Panel::Status {
-            self.all_branches_log.leave();
-        }
-        let (len, height) = (self.list_len(panel), self.panel_height(panel));
-        let selected = self.list_mut(panel).is_some_and(|list| {
-            let before = list.selected_range();
-            change(list, len, height);
-            list.selected_range() != before
-        });
-        // The panels that show the files' changes show the same ones.
-        let shows_another = left != self.view(panel) && !(diffed_files && self.diffs_files());
-        let mut effects = if left_main || selected || shows_another {
-            self.show_selected_diff()
-        } else {
-            vec![]
-        };
-        if let Some(selected) = self.list(panel).map(|list| list.selected) {
-            effects.extend(self.load_all_commits(self.view(panel), selected));
-        }
-        effects
     }
 
     /// The diff pane with focus, if one has it.
@@ -1936,15 +1829,6 @@ impl App {
             .map_or(0, |extras| layout::inner(extras).height)
     }
 
-    /// Gives up the command log's focus, following its last row again, as lazygit's
-    /// `CommandLogController` does once it loses focus.
-    fn leave_command_log(&mut self) {
-        if self.focus == Focus::CommandLog {
-            self.focus = Focus::SidePanel;
-            self.command_log.follow();
-        }
-    }
-
     /// Adds one of lazygit's tips to the command log, picked by `seed`, if
     /// `gui.showRandomTip` is set.
     pub fn add_random_tip(&mut self, seed: u64) {
@@ -1962,37 +1846,6 @@ impl App {
                 self.width,
                 self.height,
             )
-    }
-
-    fn select_in_panel(&mut self, to: Move) -> Vec<Effect> {
-        let bottom = self.bottom_row();
-        let scroll_off = self.config.gui.scroll_off();
-        self.focus_side_panel_at(self.focused, |list, len, height| match to {
-            Move::ToggleRange => list.toggle_range(),
-            Move::ExtendUp => list.extend(false, len, height, scroll_off),
-            Move::ExtendDown => list.extend(true, len, height, scroll_off),
-            Move::PrevPage => list.page(false, len, height),
-            Move::NextPage => list.page(true, len, height),
-            Move::Top => list.select(0, len, height),
-            Move::Bottom => list.select(bottom, len, height),
-            _ => {}
-        })
-    }
-
-    fn step_in_panel(&mut self, down: bool) -> Vec<Effect> {
-        let scroll_off = self.config.gui.scroll_off();
-        self.focus_side_panel_at(self.focused, |list, len, height| {
-            list.step(down, len, height, scroll_off);
-        })
-    }
-
-    fn change_screen_mode(&mut self, forward: bool) -> Vec<Effect> {
-        self.screen_mode = if forward {
-            self.screen_mode.next()
-        } else {
-            self.screen_mode.previous()
-        };
-        self.show_selected_diff()
     }
 }
 
