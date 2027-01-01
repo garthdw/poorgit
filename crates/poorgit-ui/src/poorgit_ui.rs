@@ -17,6 +17,7 @@ mod list;
 mod markdown;
 mod merge_conflicts;
 mod pane;
+mod panels;
 mod pictures;
 mod popup;
 mod popups;

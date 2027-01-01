@@ -50,7 +50,7 @@ impl App {
     /// lazygit's `handleCopySelectedSideContextItemToClipboard`: the name, path or hash of what
     /// is selected in the focused panel.
     pub(super) fn copy_selected(&self) -> Vec<Effect> {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused);
         let text = match view {
             View::Files | View::CommitFiles | View::ReviewFiles => {
                 self.focused_node().map(|node| node.path().to_string())
@@ -59,7 +59,7 @@ impl App {
                 self.selected_ref().map(|(_, name)| name)
             }
             View::Submodules => {
-                (self.submodules.selected()).map(|submodule| submodule.name.clone())
+                (self.panels.submodules.selected()).map(|submodule| submodule.name.clone())
             }
             _ => self.selected_hash(view).map(|hash| {
                 let length = match self.config.git.truncate_copied_commit_hashes_to {
@@ -81,13 +81,13 @@ impl App {
 
     /// lazygit's `copyCommitAttribute`.
     pub(super) fn open_copy_commit_menu(&mut self) {
-        let hash = self.selected_hash(self.view(self.focused));
+        let hash = self.selected_hash(self.view(self.panels.focused));
         // Some todo items of a rebase have no commit.
         let Some(hash) = hash.filter(|hash| !hash.is_empty()).map(str::to_owned) else {
             return;
         };
         let read = |text: fn(String) -> TextToCopy| Chosen::ReadToCopy(text(hash.clone()));
-        let url = commit_page(&hash, &self.remotes.items, &self.config.services);
+        let url = commit_page(&hash, &self.panels.remotes.items, &self.config.services);
         let items = [
             (
                 "Commit hash (full)",
@@ -125,7 +125,7 @@ impl App {
 
     /// lazygit's `openCopyMenu` of the files, a commit's too.
     pub(super) fn open_copy_file_menu(&mut self) {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused);
         let Some((tree, list)) = self.tree(view) else {
             return;
         };
@@ -252,7 +252,9 @@ impl App {
                 hash: hash.to_owned(),
                 files,
             },
-            None => shown.diff.selection(files, self.files.tree.files())?,
+            None => shown
+                .diff
+                .selection(files, self.panels.files.tree.files())?,
         };
         Ok(Effect::Core(Command::ReadText(TextToCopy::DiffLines {
             above,
@@ -301,7 +303,7 @@ mod tests {
         );
 
         let mut app = commits_panel(2);
-        app.commits.listed.items[0].hash = "0123456789abcdef".into();
+        app.panels.commits.listed.items[0].hash = "0123456789abcdef".into();
         assert_eq!(
             key(&mut app, "<ctrl+o>"),
             copied("0123456789ab", "'0123456789ab'")

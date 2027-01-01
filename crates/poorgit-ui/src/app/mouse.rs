@@ -131,8 +131,8 @@ impl App {
                 .contains(position)
                 .then(|| (panel, usize::from(position.y - inner.y)))
         });
-        let moved = hovered != self.hovered;
-        self.hovered = hovered;
+        let moved = hovered != self.panels.hovered;
+        self.panels.hovered = hovered;
         moved
     }
 
@@ -310,11 +310,11 @@ mod tests {
     #[test]
     fn ignores_clicks_behind_a_popup() {
         let (mut app, _) = app_with(vec![file(b" M", "a"), file(b" M", "b")]);
-        let selected = app.files_list.selected;
+        let selected = app.panels.files_list.selected;
         app.alert("error".into());
         let (column, row) = files_row(&app, 2);
         assert_eq!(mouse(&mut app, Mouse::Click, column, row), []);
-        assert_eq!(app.files_list.selected, selected);
+        assert_eq!(app.panels.files_list.selected, selected);
     }
 
     #[test]
@@ -322,14 +322,14 @@ mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         let commits = app.areas().panel(Panel::Commits);
         mouse(&mut app, Mouse::Click, commits.x + 2, commits.y + 1);
-        assert_eq!(app.focused, Panel::Commits);
+        assert_eq!(app.panels.focused, Panel::Commits);
         let main = app.areas().main;
         mouse(&mut app, Mouse::Click, main.x + 2, main.y + 2);
         assert!(app.main_focused());
         let (column, row) = files_row(&app, 0);
         mouse(&mut app, Mouse::Click, column, row);
         assert!(!app.main_focused());
-        assert_eq!(app.focused, Panel::Files);
+        assert_eq!(app.panels.focused, Panel::Files);
     }
 
     /// A rendering whose second row has a cell linking to `link`, five cells in.
@@ -461,7 +461,7 @@ mod tests {
             mouse(&mut app, Mouse::ScrollDown, column, row);
         }
         assert_eq!(
-            (app.files_list.offset, app.files_list.selected),
+            (app.panels.files_list.offset, app.panels.files_list.selected),
             (20, 0),
             "the selection stays put"
         );
@@ -469,7 +469,7 @@ mod tests {
             empty_snapshot(files),
         )))));
         assert_eq!(
-            app.files_list.offset, 20,
+            app.panels.files_list.offset, 20,
             "a refresh leaves the view where the wheel put it"
         );
     }

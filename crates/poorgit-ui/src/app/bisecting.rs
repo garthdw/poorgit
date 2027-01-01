@@ -95,8 +95,8 @@ impl App {
         if self.is_unfinished(|change| matches!(change, Change::Bisect(_))) {
             return self.refuse("Wait for the last step of the bisect, which may move it on");
         }
-        let in_commits = self.view(self.focused) == View::Commits;
-        let list = self.list(self.focused);
+        let in_commits = self.view(self.panels.focused) == View::Commits;
+        let list = self.list(self.panels.focused);
         let selects_several = list.is_some_and(ListState::selects_several);
         let selected = self.selected_to_bisect();
         let bisect = self.repository.bisect();
@@ -145,14 +145,14 @@ impl App {
 
     /// The commit, branch or tag selected, by its hash or full ref name, and what to call it.
     fn selected_to_bisect(&self) -> Option<(String, String)> {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused);
         if let Some((reference, name)) = self.selected_ref() {
             let kind = if view == View::Tags { "tag" } else { "branch" };
             return Some((reference, format!("{kind} '{name}'")));
         }
         let hash = match view {
             // `HEAD`, detached.
-            View::LocalBranches => &self.branches.selected()?.hash,
+            View::LocalBranches => &self.panels.branches.selected()?.hash,
             view => self.selected_hash(view)?,
         };
         Some((hash.to_owned(), format!("commit {}", short_hash(hash))))
@@ -222,7 +222,7 @@ impl App {
         };
         let is_found = matches!(bisect.state, BisectState::Found(_));
         let mut effects = Vec::new();
-        if bisect.is_searching() && self.view(self.focused) != View::Commits {
+        if bisect.is_searching() && self.view(self.panels.focused) != View::Commits {
             effects = self.focus_commits(|_, _, _| {});
         }
         if is_found {
@@ -236,8 +236,12 @@ impl App {
         let look_at = self.repository.bisect_refreshed(bisect).map(str::to_owned);
         if let Some(place) = look_at.and_then(|hash| self.position_of(&hash)) {
             let height = self.panel_height(Panel::Commits);
-            let len = self.commits.listed.items.len();
-            self.commits.listed.list.select_only(place, len, height);
+            let len = self.panels.commits.listed.items.len();
+            self.panels
+                .commits
+                .listed
+                .list
+                .select_only(place, len, height);
         }
     }
 }
@@ -444,7 +448,7 @@ mod tests {
         let feature = mark("refs/heads/feature", "bad");
         assert_eq!(key(&mut app, "b"), sent(feature.clone()));
         done(&mut app, feature, Some(testing("c3")));
-        assert_eq!(app.focused, Panel::Commits);
+        assert_eq!(app.panels.focused, Panel::Commits);
         assert_eq!(selected_commit(&app), Some("c3"));
         key(&mut app, "3");
         assert_eq!(key(&mut app, "b"), []);

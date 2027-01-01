@@ -447,15 +447,15 @@ fn reads_further_into_a_pane_that_grows_with_focus() {
 #[test]
 fn cycles_the_screen_mode() {
     let mut app = empty_app();
-    assert_eq!(app.screen_mode, ScreenMode::Normal);
+    assert_eq!(app.panels.screen_mode, ScreenMode::Normal);
     key(&mut app, "+");
-    assert_eq!(app.screen_mode, ScreenMode::Half);
+    assert_eq!(app.panels.screen_mode, ScreenMode::Half);
     key(&mut app, "+");
-    assert_eq!(app.screen_mode, ScreenMode::Full);
+    assert_eq!(app.panels.screen_mode, ScreenMode::Full);
     key(&mut app, "+");
-    assert_eq!(app.screen_mode, ScreenMode::Normal);
+    assert_eq!(app.panels.screen_mode, ScreenMode::Normal);
     key(&mut app, "_");
-    assert_eq!(app.screen_mode, ScreenMode::Full);
+    assert_eq!(app.panels.screen_mode, ScreenMode::Full);
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn tab_switches_between_the_shown_panes() {
     assert_eq!(app.focused_pane(), Some(PaneId::Main));
     key(&mut app, "<tab>");
     assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
-    assert_eq!(app.focused, Panel::Files, "not the next side panel");
+    assert_eq!(app.panels.focused, Panel::Files, "not the next side panel");
     key(&mut app, "<tab>");
     assert_eq!(app.focused_pane(), Some(PaneId::Main));
     key(&mut app, "<esc>");
@@ -2464,7 +2464,7 @@ fn keeps_the_selected_line_where_it_is_as_the_context_changes() {
 #[test]
 fn shows_what_the_panel_that_takes_focus_has_selected() {
     let mut app = commits_panel(3);
-    app.branches.items = vec![branch("main", true)];
+    app.panels.branches.items = vec![branch("main", true)];
     let log = render_into(&key(&mut app, "3"), PaneId::Main).source;
     assert!(matches!(log, Source::Log { .. }), "{log:?}");
     let commit = render_into(&key(&mut app, "4"), PaneId::Main).source;
@@ -2934,9 +2934,9 @@ fn collapses_the_selected_directory() {
         app.selected_node().map(|node| node.path().to_string()),
         Some("dir".into())
     );
-    assert_eq!(app.files.tree.rows().len(), 4);
+    assert_eq!(app.panels.files.tree.rows().len(), 4);
     key(&mut app, "<enter>");
-    assert_eq!(app.files.tree.rows().len(), 3);
+    assert_eq!(app.panels.files.tree.rows().len(), 3);
 }
 
 /// The renderer the effects render with: `Some(index)`, or `None` for git's own diff.

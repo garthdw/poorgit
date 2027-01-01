@@ -234,7 +234,7 @@ fn leaves_a_pull_request_being_read_alone_unless_asked_to_load() {
 
     let mut app = app_reviewing(&[7, 6]);
     app.update(fetched());
-    app.focus = Focus::Pane(PaneId::Main);
+    app.panels.focus = Focus::Pane(PaneId::Main);
     load_reviews(&mut app, &[8, 6]);
     assert_eq!(numbers(&app), [7, 6], "its diff is being read");
 
@@ -256,7 +256,7 @@ fn leaves_the_pull_requests_alone_after_a_background_fetch_unless_their_list_is_
     assert_eq!(app.update(fetched()), [], "another tab is shown");
 
     let mut app = app_reviewing(&[7]);
-    app.focus = Focus::Pane(PaneId::Main);
+    app.panels.focus = Focus::Pane(PaneId::Main);
     assert_eq!(app.update(fetched()), [], "its diff is being read");
 
     let mut app = app_reviewing(&[7]);
@@ -2410,7 +2410,7 @@ fn commits_listed(app: &App) -> Vec<&str> {
 #[test]
 fn lists_a_pull_requests_commits_in_place_of_the_branchs_while_it_is_open() {
     let mut app = app_reviewing(&[7, 6]);
-    app.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits.listed = vec![git_commit("own", &[])].into();
     assert_eq!(commits_listed(&app), ["own"], "it is only selected");
     key(&mut app, "<enter>");
     assert_eq!(app.view(Panel::Commits), View::ReviewCommits);
@@ -2422,7 +2422,7 @@ fn lists_a_pull_requests_commits_in_place_of_the_branchs_while_it_is_open() {
 #[test]
 fn shows_the_commits_of_a_pull_request_and_their_files() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits.listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     assert_eq!(pending_request(&app).source, Source::Commit("head7".into()));
     key(&mut app, "j");
@@ -2437,7 +2437,12 @@ fn shows_the_commits_of_a_pull_request_and_their_files() {
         Ok(changes("first", vec![file(b"M ", "file1")])),
     );
     assert_eq!(app.view(Panel::Commits), View::CommitFiles);
-    assert!(app.commit_files.as_ref().is_some_and(|it| !it.can_rebase));
+    assert!(
+        app.panels
+            .commit_files
+            .as_ref()
+            .is_some_and(|it| !it.can_rebase)
+    );
 
     key(&mut app, "3");
     key(&mut app, "<esc>");
@@ -2451,10 +2456,10 @@ fn shows_the_commits_of_a_pull_request_and_their_files() {
 #[test]
 fn escape_in_a_pull_requests_commits_goes_back_to_the_branchs() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits.listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     key(&mut app, "<esc>");
-    assert_eq!(app.focused, Panel::Commits);
+    assert_eq!(app.panels.focused, Panel::Commits);
     assert_eq!(app.view(Panel::Commits), View::Commits);
     assert_eq!(app.view(Panel::Branches), View::PullRequests);
     assert_eq!(pending_request(&app).source, Source::Commit("own".into()));
@@ -2463,7 +2468,8 @@ fn escape_in_a_pull_requests_commits_goes_back_to_the_branchs() {
 #[test]
 fn does_not_rewrite_the_commits_of_a_pull_request() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.commits.listed = vec![git_commit("own", &["below"]), git_commit("below", &[])].into();
+    app.panels.commits.listed =
+        vec![git_commit("own", &["below"]), git_commit("below", &[])].into();
     key(&mut app, "4");
     for binding in ["s", "f", "r", "d", "e", "A", "<ctrl+j>"] {
         assert_eq!(key(&mut app, binding), [], "{binding}");
@@ -2507,7 +2513,7 @@ fn keeps_the_commit_selected_when_a_pull_request_has_new_ones() {
 #[test]
 fn shows_the_branchs_commits_once_the_pull_request_is_no_longer_open() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits.listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     let other = reviewable(&app, 6);
     reviews_loaded(&mut app, vec![other]);

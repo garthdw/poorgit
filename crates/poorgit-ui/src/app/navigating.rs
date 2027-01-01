@@ -111,7 +111,7 @@ pub enum Move {
 
 impl App {
     pub(super) fn navigate(&mut self, action: Navigation) -> Vec<Effect> {
-        if self.focus == Focus::CommandLog {
+        if self.panels.focus == Focus::CommandLog {
             let height = usize::from(self.command_log_height());
             if let Some(scroll) = action.scroll(height) {
                 self.command_log.scroll(scroll, height);
@@ -141,11 +141,11 @@ impl App {
             }
             Navigation::PrevBlock | Navigation::NextBlock => {
                 let forward = action == Navigation::NextBlock;
-                return self.focus_side_panel(cycle(&Panel::ALL, self.focused, forward));
+                return self.focus_side_panel(cycle(&Panel::ALL, self.panels.focused, forward));
             }
             // As lazygit, only from the panel itself: from the main view, it goes back to it.
             Navigation::JumpToBlock(panel)
-                if panel == self.focused
+                if panel == self.panels.focused
                     && !self.main_focused()
                     && self.config.gui.switch_tabs_with_panel_jump_keys
                     && self.view(panel).switches_tabs() =>
@@ -159,10 +159,10 @@ impl App {
             Navigation::Return | Navigation::CloseBranchCommits | Navigation::CloseFiles
                 if !self.main_focused()
                     && self
-                        .list(self.focused)
+                        .list(self.panels.focused)
                         .is_some_and(|list| list.range.is_some()) =>
             {
-                if let Some(list) = self.list_mut(self.focused) {
+                if let Some(list) = self.list_mut(self.panels.focused) {
                     list.range = None;
                 }
                 return self.show_selected_diff();
@@ -198,11 +198,11 @@ impl App {
             }
             Navigation::LeaveCommandLog => self.leave_command_log(),
             Navigation::CloseRemote => {
-                self.remote_branches = None;
+                self.panels.remote_branches = None;
                 return self.show_selected_diff();
             }
             Navigation::CloseBranchCommits => {
-                self.branch_commits = None;
+                self.panels.branch_commits = None;
                 return self.show_selected_diff();
             }
         }
@@ -220,10 +220,10 @@ impl App {
         panel: Panel,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
-        let (left, diffed_files) = (self.view(self.focused), self.diffs_files());
+        let (left, diffed_files) = (self.view(self.panels.focused), self.diffs_files());
         let left_main = self.release_main();
         self.leave_command_log();
-        self.focused = panel;
+        self.panels.focused = panel;
         if panel != Panel::Status {
             self.diffs.all_branches_log.leave();
         }
@@ -249,7 +249,7 @@ impl App {
     fn select_in_panel(&mut self, to: Move) -> Vec<Effect> {
         let bottom = self.bottom_row();
         let scroll_off = self.config.gui.scroll_off();
-        self.focus_side_panel_at(self.focused, |list, len, height| match to {
+        self.focus_side_panel_at(self.panels.focused, |list, len, height| match to {
             Move::ToggleRange => list.toggle_range(),
             Move::ExtendUp => list.extend(false, len, height, scroll_off),
             Move::ExtendDown => list.extend(true, len, height, scroll_off),
@@ -263,7 +263,7 @@ impl App {
 
     fn step_in_panel(&mut self, down: bool) -> Vec<Effect> {
         let scroll_off = self.config.gui.scroll_off();
-        self.focus_side_panel_at(self.focused, |list, len, height| {
+        self.focus_side_panel_at(self.panels.focused, |list, len, height| {
             list.step(down, len, height, scroll_off);
         })
     }
@@ -274,21 +274,21 @@ impl App {
             self.reviews.show_tab(tab);
             return vec![];
         }
-        match self.focused {
+        match self.panels.focused {
             Panel::Files => {
                 let tabs = [FilesTab::Files, FilesTab::Worktrees, FilesTab::Submodules];
-                self.files_tab = cycle(&tabs, self.files_tab, forward);
+                self.panels.files_tab = cycle(&tabs, self.panels.files_tab, forward);
             }
             Panel::Commits => {
                 let tabs = [CommitsTab::Commits, CommitsTab::Reflog];
-                self.commits_tab = cycle(&tabs, self.commits_tab, forward);
+                self.panels.commits_tab = cycle(&tabs, self.panels.commits_tab, forward);
             }
             Panel::Branches => {
                 let mut tabs = vec![BranchesTab::Local, BranchesTab::Remotes, BranchesTab::Tags];
                 if self.capabilities.reviews {
                     tabs.push(BranchesTab::PullRequests);
                 }
-                self.branches_tab = cycle(&tabs, self.branches_tab, forward);
+                self.panels.branches_tab = cycle(&tabs, self.panels.branches_tab, forward);
             }
             _ => return vec![],
         }
@@ -303,13 +303,13 @@ impl App {
     /// Scrolls the focused view a third of its width sideways, moving its first column with
     /// `scroll`, unless it wraps its lines.
     fn scroll_sideways(&mut self, scroll: impl FnOnce(usize, usize) -> usize) {
-        if self.focus == Focus::CommandLog {
+        if self.panels.focus == Focus::CommandLog {
             return;
         }
         if !self.main_focused() {
-            if self.list(self.focused).is_some() {
-                let panel = layout::inner(self.areas().panel(self.focused));
-                self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
+            if self.list(self.panels.focused).is_some() {
+                let panel = layout::inner(self.areas().panel(self.panels.focused));
+                self.panels.side_left = scroll(self.panels.side_left, usize::from(panel.width) / 3);
             }
             return;
         }
@@ -333,10 +333,10 @@ impl App {
     }
 
     fn change_screen_mode(&mut self, forward: bool) -> Vec<Effect> {
-        self.screen_mode = if forward {
-            self.screen_mode.next()
+        self.panels.screen_mode = if forward {
+            self.panels.screen_mode.next()
         } else {
-            self.screen_mode.previous()
+            self.panels.screen_mode.previous()
         };
         self.show_selected_diff()
     }
@@ -344,8 +344,8 @@ impl App {
     /// Gives up the command log's focus, following its last row again, as lazygit's
     /// `CommandLogController` does once it loses focus.
     pub(super) fn leave_command_log(&mut self) {
-        if self.focus == Focus::CommandLog {
-            self.focus = Focus::SidePanel;
+        if self.panels.focus == Focus::CommandLog {
+            self.panels.focus = Focus::SidePanel;
             self.command_log.follow();
         }
     }

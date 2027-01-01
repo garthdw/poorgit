@@ -52,7 +52,7 @@ fn says_the_files_shown_are_only_the_conflicted_ones() -> Result<(), Box<dyn std
 #[test]
 fn highlights_each_row_of_a_range() -> Result<(), Box<dyn std::error::Error>> {
     let (mut app, _) = app_with_files(3, *b" M", 120, 40);
-    app.files_list.range = Some(RangeStart {
+    app.panels.files_list.range = Some(RangeStart {
         index: 1,
         sticky: true,
     });
@@ -204,7 +204,7 @@ fn says_in_the_footer_what_escape_resets() {
 fn names_the_keys_for_what_is_under_way_first() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b" M", 200, 40);
     let palette = app.theme.palette;
-    app.commits.listed.items = history(&[("a", &[])]).commits;
+    app.panels.commits.listed.items = history(&[("a", &[])]).commits;
     app.stop_in(poorgit_git::Operation::CherryPick);
     app.patch = Some(poorgit_diff::CustomPatch::new("a".into(), true));
     let patch = ("View custom patch options: <ctrl+p>", palette.yellow);
@@ -300,8 +300,8 @@ fn reviewable() -> Result<Reviewable, Box<dyn std::error::Error>> {
 
 fn app_reviewing() -> Result<App, Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b" M", 120, 40);
-    app.focused = Panel::Branches;
-    app.branches_tab = BranchesTab::PullRequests;
+    app.panels.focused = Panel::Branches;
+    app.panels.branches_tab = BranchesTab::PullRequests;
     app.reviews.loaded(
         Some(Loaded {
             remote: "origin".into(),
@@ -315,7 +315,7 @@ fn app_reviewing() -> Result<App, Box<dyn std::error::Error>> {
 #[test]
 fn lists_the_open_pull_requests_once_they_are_loaded() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b" M", 120, 40);
-    app.branches_tab = BranchesTab::PullRequests;
+    app.panels.branches_tab = BranchesTab::PullRequests;
     app.reviews.start_loading();
     let panel = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
         let area = inner(app.areas().panel(Panel::Branches));
@@ -530,7 +530,7 @@ fn shows_a_row_too_wide_for_its_panel_in_full_under_the_pointer()
     assert!(app.hover(Position::new(panel.x, panel.y + 1)));
     assert_eq!(screen(&app), before, "it fits its panel");
     assert!(app.hover(Position::new(panel.right() + 5, panel.y)));
-    assert_eq!(app.hovered, None);
+    assert_eq!(app.panels.hovered, None);
     Ok(())
 }
 
@@ -1243,7 +1243,7 @@ fn counts_a_lists_rows_on_its_bottom_border() -> Result<(), Box<dyn std::error::
 fn draws_nothing_of_the_windows_a_screen_mode_hides() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b"MM", 120, 40);
     for mode in [ScreenMode::Half, ScreenMode::Full] {
-        app.screen_mode = mode;
+        app.panels.screen_mode = mode;
         let rows = screen(&app);
         let files = app.areas().panel(Panel::Files);
         let border = bottom_border(&rows, files);
@@ -1516,15 +1516,15 @@ fn expands_the_focused_side_panel_once_set() -> Result<(), Box<dyn std::error::E
     app.config.gui.expand_focused_side_panel = true;
     let heights = |app: &App| Panel::ALL.map(|panel| app.areas().panel(panel).height);
     assert_eq!(heights(&app), [3, 14, 7, 7, 3]);
-    app.focused = Panel::Stash;
+    app.panels.focused = Panel::Stash;
     assert_eq!(heights(&app), [3, 7, 6, 6, 12]);
-    app.focused = Panel::Status;
+    app.panels.focused = Panel::Status;
     assert_eq!(
         heights(&app),
         [3, 10, 9, 9, 3],
         "the status panel never grows"
     );
-    app.focused = Panel::Files;
+    app.panels.focused = Panel::Files;
     app.config.gui.expanded_side_panel_weight = 3;
     assert_eq!(heights(&app), [3, 16, 6, 6, 3]);
     Ok(())
@@ -1918,11 +1918,11 @@ fn shows_nerd_font_icons_once_a_version_is_set() {
     })
     .collect();
     assert_eq!(panels(&app), with_icons, "before the names");
-    app.branches_tab = BranchesTab::Tags;
+    app.panels.branches_tab = BranchesTab::Tags;
     assert_eq!(text(branch_lines(&app, 5)), ["\u{f02b} v1 first"]);
-    app.branches_tab = BranchesTab::Remotes;
+    app.panels.branches_tab = BranchesTab::Remotes;
     assert_eq!(text(branch_lines(&app, 5)), ["\u{e709} origin 1 branches"]);
-    app.remote_branches = app.remotes.selected().map(RemoteBranches::of);
+    app.panels.remote_branches = app.panels.remotes.selected().map(RemoteBranches::of);
     assert!(
         text(branch_lines(&app, 5))[0].ends_with(" \u{f062c} main"),
         "{:?}",
@@ -1965,7 +1965,7 @@ fn draws_the_graph_of_the_commits_last_read() {
         })))));
     };
     let drawn = |app: &mut App, offset| -> Vec<String> {
-        app.commits.listed.list.offset = offset;
+        app.panels.commits.listed.list.offset = offset;
         commit_lines(app, Panel::Commits, 3)
             .iter()
             .map(|line| line.to_string().trim_end().to_owned())
@@ -2089,7 +2089,7 @@ fn draws_the_sides_of_a_divergence_under_headings() -> Result<(), Box<dyn std::e
 fn marks_the_branches_of_the_stack_in_a_branchs_commits() -> Result<(), Box<dyn std::error::Error>>
 {
     let (mut app, _) = app_with_files(0, *b" M", 120, 40);
-    app.branches.items = [("topic", "c"), ("below", "b")]
+    app.panels.branches.items = [("topic", "c"), ("below", "b")]
         .map(|(name, hash)| poorgit_git::Branch {
             name: name.into(),
             hash: hash.into(),
@@ -2411,8 +2411,8 @@ fn shows_the_command_log_under_the_diff_panes() -> Result<(), Box<dyn std::error
 #[test]
 fn titles_a_reflog_entrys_files_as_commit_files() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b" M", 120, 40);
-    app.commits_tab = CommitsTab::Reflog;
-    app.commit_files = Some(CommitFiles {
+    app.panels.commits_tab = CommitsTab::Reflog;
+    app.panels.commit_files = Some(CommitFiles {
         of_review: false,
         panel: Panel::Commits,
         hash: "r0".into(),
@@ -2432,7 +2432,7 @@ fn titles_a_reflog_entrys_files_as_commit_files() -> Result<(), Box<dyn std::err
         "{}",
         rows[commits]
     );
-    let files = &mut app.commit_files.as_mut().ok_or("no files")?.files;
+    let files = &mut app.panels.commit_files.as_mut().ok_or("no files")?.files;
     files.set_layout(poorgit_filetree::Layout::Ordered);
     files.set_order(vec!["a".into()]);
     let rows = screen(&app);
@@ -2447,10 +2447,10 @@ fn titles_a_reflog_entrys_files_as_commit_files() -> Result<(), Box<dyn std::err
 #[test]
 fn titles_the_files_tab_by_their_order() {
     let mut app = app_with_file(*b" M", 120, 40);
-    app.files.lay_out(poorgit_filetree::Layout::Ordered);
+    app.panels.files.lay_out(poorgit_filetree::Layout::Ordered);
     let title = |app: &App| screen(app)[usize::from(app.areas().panel(Panel::Files).y)].clone();
     assert!(title(&app).starts_with("╭─[2]─Files - "), "{}", title(&app));
-    app.files.tree.set_order(vec!["a".into()]);
+    app.panels.files.tree.set_order(vec!["a".into()]);
     assert!(
         title(&app).starts_with("╭─[2]─Files by dependency"),
         "{}",
@@ -2512,7 +2512,7 @@ fn scrolls_a_panels_tabs_to_the_one_shown() -> Result<(), Box<dyn std::error::Er
         (20, Tags, "╶─[3]─…ranches - Remotes - Tags─0 of 0─╴"),
     ] {
         let mut app = app_with_file(*b" M", 120, height);
-        app.branches_tab = tab;
+        app.panels.branches_tab = tab;
         let area = app.areas().panel(Panel::Branches);
         let row = &screen(&app)[usize::from(area.y)];
         let title: String = row.chars().take(area.width.into()).collect();
@@ -2570,12 +2570,15 @@ fn names_the_stash_keys_while_there_are_entries() -> Result<(), Box<dyn std::err
     let text = footer(&app)?;
     assert!(text.starts_with("Keybindings: ? "), "{text}");
 
-    app.stash.items.push(StashEntry(poorgit_git::ReflogEntry {
-        hash: "hash".into(),
-        timestamp: 0,
-        message: "On main: entry".into(),
-        amends: None,
-    }));
+    app.panels
+        .stash
+        .items
+        .push(StashEntry(poorgit_git::ReflogEntry {
+            hash: "hash".into(),
+            timestamp: 0,
+            message: "On main: entry".into(),
+            amends: None,
+        }));
     let text = footer(&app)?;
     assert!(
         text.starts_with("Apply: <space> | Pop: g | Drop: d | Keybindings: ? "),
@@ -2707,7 +2710,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
             });
         }
     }
-    app.focus = Focus::Pane(PaneId::Main);
+    app.panels.focus = Focus::Pane(PaneId::Main);
     app.diffs.main_mut().set_offset(10);
     let line = poorgit_diff::selection::Selection::line;
     let scenarios = [

@@ -31,6 +31,7 @@ pub fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> 
         View::Files => file_lines(app, height),
         View::Worktrees => worktree_lines(app, height),
         View::Submodules => app
+            .panels
             .submodules
             .visible(height)
             .map(|submodule| Line::styled(submodule.name.clone(), app.theme.default_text))
@@ -42,6 +43,7 @@ pub fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> 
             commit_lines(app, panel, height)
         }
         View::CommitFiles => app
+            .panels
             .commit_files
             .as_ref()
             .map(|commit_files| commit_file_lines(app, commit_files, area))
@@ -65,7 +67,8 @@ pub fn panel_lines<'a>(app: &'a App, panel: Panel, area: Rect) -> Vec<Line<'a>> 
 /// one's name and branch, or the commit a detached one is at.
 pub fn worktree_lines(app: &App, height: usize) -> Vec<Line<'static>> {
     let palette = app.theme.palette;
-    app.worktrees
+    app.panels
+        .worktrees
         .visible(height)
         .map(|worktree| {
             let mut spans = vec![
@@ -102,7 +105,8 @@ pub fn worktree_lines(app: &App, height: usize) -> Vec<Line<'static>> {
 
 /// `HEAD`'s reflog: each entry's commit in blue, and why `HEAD` moved there.
 fn reflog_lines(app: &App, height: usize) -> Vec<Line<'static>> {
-    app.reflog
+    app.panels
+        .reflog
         .visible(height)
         .map(|entry| {
             Line::from(vec![
@@ -130,7 +134,8 @@ fn reflog_lines(app: &App, height: usize) -> Vec<Line<'static>> {
 
 /// The stash's entries: how long ago each was made, and its message.
 pub fn stash_lines(app: &App, height: usize) -> Vec<Line<'static>> {
-    app.stash
+    app.panels
+        .stash
         .visible(height)
         .map(|StashEntry(entry)| {
             let mut spans = vec![
@@ -290,6 +295,7 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
             .map(|review| review_line(app, review))
             .collect(),
         View::Tags => app
+            .panels
             .tags
             .visible(height)
             .map(|tag| {
@@ -311,7 +317,8 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
         View::LocalBranches => {
             let width = usize::from(inner(app.areas().panel(Panel::Branches)).width);
             let main_branches = &app.config.git.main_branches;
-            app.branches
+            app.panels
+                .branches
                 .visible(height)
                 .map(|branch| {
                     let pull_request = if app.repository.pull_requests().any() {
@@ -325,7 +332,7 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                     };
                     branches::branch_line(
                         branch,
-                        &app.worktrees.items,
+                        &app.panels.worktrees.items,
                         pull_request,
                         width,
                         operation_on(app, &status::Item::Branch(branch.name.clone())),
@@ -335,6 +342,7 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
                 .collect()
         }
         View::Remotes => app
+            .panels
             .remotes
             .visible(height)
             .map(|remote| {
@@ -354,6 +362,7 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
             })
             .collect(),
         View::RemoteBranches => app
+            .panels
             .remote_branches
             .iter()
             .flat_map(|open| {
@@ -439,7 +448,7 @@ pub fn commit_lines(app: &App, panel: Panel, height: usize) -> Vec<Line<'static>
     let commits = &listed.items[..(offset + count).min(listed.items.len())];
     let selected = listed
         .selected()
-        .filter(|_| app.focused == panel)
+        .filter(|_| app.panels.focused == panel)
         .map(|commit| commit.hash.as_str());
     let mut lines = commits::lines(
         commits,
@@ -558,11 +567,12 @@ fn change_status(app: &App, file: &File) -> Span<'static> {
 }
 
 pub fn file_lines(app: &App, height: usize) -> Vec<Line<'static>> {
-    app.files
+    app.panels
+        .files
         .tree
         .rows()
         .iter()
-        .skip(app.files_list.offset)
+        .skip(app.panels.files_list.offset)
         .take(height)
         .map(|row| file_line(app, row))
         .collect()
@@ -597,12 +607,13 @@ fn file_line(app: &App, row: &Row) -> Line<'static> {
         ]
     });
     let submodule = app
+        .panels
         .submodules
         .items
         .iter()
         .any(|submodule| *submodule.path.as_os_str().as_encoded_bytes() == row.node.path()[..]);
     TreeRow {
-        tree: &app.files.tree,
+        tree: &app.panels.files.tree,
         row,
         status: status.into_iter().flatten().collect(),
         icon: file_icon(app, row, submodule, name_style),

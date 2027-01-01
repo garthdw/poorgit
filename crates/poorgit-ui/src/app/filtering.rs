@@ -51,7 +51,7 @@ impl App {
     /// lazygit's `FilteringMenuAction`.
     pub(super) fn open_filter_menu(&mut self) {
         let mut offered = Vec::new();
-        match self.view(self.focused) {
+        match self.view(self.panels.focused) {
             View::Files | View::CommitFiles => offered.extend(
                 (self.focused_node().map(|node| node.path().to_owned()))
                     .filter(|path| !path.is_empty() && path != ".")
@@ -87,7 +87,7 @@ impl App {
                 prompt("Enter author:", Prompted::FilterByAuthor),
             ),
         ]);
-        if self.filtering.is_some() {
+        if self.panels.filtering.is_some() {
             items.push(("Stop filtering".into(), None, Chosen::FilterLog(None)));
         }
         self.open_menu("Filtering", items);
@@ -102,23 +102,23 @@ impl App {
     }
 
     fn start_filtering(&mut self, filter: LogFilter) -> Vec<Effect> {
-        let shown = std::mem::take(&mut self.commits);
+        let shown = std::mem::take(&mut self.panels.commits);
         let all = match self.take_filtering() {
             Some(before) => before.all,
             None => shown,
         };
-        self.commits.limit = Some(COMMIT_LIMIT);
+        self.panels.commits.limit = Some(COMMIT_LIMIT);
         self.statuses.start(APPLYING_FILTER);
-        let mut effects = vec![load(&filter, self.commits.limit)];
-        self.filtering = Some(Filtering {
+        let mut effects = vec![load(&filter, self.panels.commits.limit)];
+        self.panels.filtering = Some(Filtering {
             filter,
             all,
             applied: false,
             reading: true,
             stale: false,
         });
-        if self.screen_mode == ScreenMode::Normal {
-            self.screen_mode = ScreenMode::Half;
+        if self.panels.screen_mode == ScreenMode::Normal {
+            self.panels.screen_mode = ScreenMode::Half;
         }
         effects.extend(self.filter_branch_commits());
         self.focus_commits(|_, _, _| {});
@@ -132,18 +132,22 @@ impl App {
         let Some(before) = self.take_filtering() else {
             return vec![];
         };
-        self.commits = before.all;
-        if self.screen_mode == ScreenMode::Half {
-            self.screen_mode = ScreenMode::Normal;
+        self.panels.commits = before.all;
+        if self.panels.screen_mode == ScreenMode::Half {
+            self.panels.screen_mode = ScreenMode::Normal;
         }
         let height = self.panel_height(Panel::Commits);
-        let list = &mut self.commits.listed.list;
+        let list = &mut self.panels.commits.listed.list;
         list.range = None;
-        let len = self.commits.listed.items.len();
+        let len = self.panels.commits.listed.items.len();
         if let Some(place) = selected.and_then(|hash| self.position_of(&hash)) {
-            self.commits.listed.list.select(place, len, height);
+            self.panels.commits.listed.list.select(place, len, height);
         } else {
-            self.commits.listed.list.scroll_as_little(len, height);
+            self.panels
+                .commits
+                .listed
+                .list
+                .scroll_as_little(len, height);
         }
         let mut effects = self.show_selected_diff();
         effects.extend(self.filter_branch_commits());
@@ -151,7 +155,7 @@ impl App {
     }
 
     fn take_filtering(&mut self) -> Option<Filtering> {
-        let filtering = self.filtering.take()?;
+        let filtering = self.panels.filtering.take()?;
         if !filtering.applied {
             self.statuses.stop(APPLYING_FILTER);
         }
@@ -159,29 +163,32 @@ impl App {
     }
 
     pub(super) fn log_filter(&self) -> Option<&LogFilter> {
-        self.filtering.as_ref().map(|filtering| &filtering.filter)
+        self.panels
+            .filtering
+            .as_ref()
+            .map(|filtering| &filtering.filter)
     }
 
     /// Reads the commits shown of a branch again, as the filter has them.
     fn filter_branch_commits(&mut self) -> Option<Effect> {
         let filter = self.log_filter().cloned();
-        let shown = self.branch_commits.as_mut()?;
+        let shown = self.panels.branch_commits.as_mut()?;
         shown.of.filter = filter;
         Some(BranchCommits::reload(shown))
     }
 
     /// The commits as a refresh reads them, whether or not the panel lists only some.
     pub(super) fn all_commits(&self) -> &CommitList {
-        match &self.filtering {
+        match &self.panels.filtering {
             Some(filtering) => &filtering.all,
-            None => &self.commits,
+            None => &self.panels.commits,
         }
     }
 
     pub(super) fn all_commits_mut(&mut self) -> &mut CommitList {
-        match &mut self.filtering {
+        match &mut self.panels.filtering {
             Some(filtering) => &mut filtering.all,
-            None => &mut self.commits,
+            None => &mut self.panels.commits,
         }
     }
 
@@ -194,12 +201,13 @@ impl App {
     /// Whether to read the commits that a refresh doesn't give again. Filtering them can be a walk
     /// through the whole history, so that is only for a log that may have changed.
     pub(super) fn must_read_commits_again(&self, log_may_have_changed: bool) -> bool {
-        (self.filtering.as_ref()).is_none_or(|filtering| log_may_have_changed || filtering.stale)
+        (self.panels.filtering.as_ref())
+            .is_none_or(|filtering| log_may_have_changed || filtering.stale)
     }
 
     /// Has the next refresh read what the filter leaves again, whether or not the log changed.
     pub(super) fn filter_again_after_refresh(&mut self) {
-        if let Some(filtering) = &mut self.filtering {
+        if let Some(filtering) = &mut self.panels.filtering {
             filtering.stale = true;
         }
     }
@@ -207,8 +215,8 @@ impl App {
     /// Reads what the filter leaves again. Only once at a time, as it can take longer than it does
     /// for the next refresh to come.
     pub(super) fn refresh_filtered(&mut self) -> Option<Effect> {
-        let limit = self.commits.limit;
-        let filtering = self.filtering.as_mut()?;
+        let limit = self.panels.commits.limit;
+        let filtering = self.panels.filtering.as_mut()?;
         if std::mem::replace(&mut filtering.reading, true) {
             filtering.stale = true;
             return None;
@@ -219,7 +227,7 @@ impl App {
 
     /// Reads all that the filter leaves.
     pub(super) fn load_all_filtered(&mut self) -> Option<Effect> {
-        let filtering = self.filtering.as_mut()?;
+        let filtering = self.panels.filtering.as_mut()?;
         filtering.reading = true;
         Some(load(&filtering.filter, None))
     }
@@ -231,7 +239,8 @@ impl App {
         result: Result<GraphedCommits, String>,
     ) -> Vec<Effect> {
         let height = self.panel_height(Panel::Commits);
-        let Some(filtering) = (self.filtering.as_mut()).filter(|it| it.filter == *filter) else {
+        let Some(filtering) = (self.panels.filtering.as_mut()).filter(|it| it.filter == *filter)
+        else {
             return vec![];
         };
         filtering.reading = false;
@@ -241,10 +250,10 @@ impl App {
         let branch_heads = filtering.all.stack_branch_heads.clone();
         let stale = std::mem::take(&mut filtering.stale);
         match result {
-            Ok(_) if self.commits.has_more_than(limit) => {}
+            Ok(_) if self.panels.commits.has_more_than(limit) => {}
             Ok(read) => {
-                self.commits.set(read, limit, height);
-                self.commits.stack_branch_heads = branch_heads;
+                self.panels.commits.set(read, limit, height);
+                self.panels.commits.stack_branch_heads = branch_heads;
             }
             Err(error) => {
                 self.notice = Some(error);
@@ -291,7 +300,7 @@ impl App {
     /// Offers to stop filtering before `action`, if it is about other commits than those
     /// selected, which the filter may hide, as lazygit's `OutsideFilterMode`.
     pub(super) fn needs_every_commit(&mut self, action: Action) -> bool {
-        if self.filtering.is_none() {
+        if self.panels.filtering.is_none() {
             return false;
         }
         let why = match action {
@@ -300,7 +309,7 @@ impl App {
                 | RebaseAction::Fixup
                 | RebaseAction::MoveDown
                 | RebaseAction::MoveUp,
-            ) if self.view(self.focused) == View::Commits => {
+            ) if self.view(self.panels.focused) == View::Commits => {
                 "This is about the commit next to the selected one"
             }
             Action::Commit(CommitAction::BisectOptions) => "A bisect goes from commit to commit",
@@ -345,7 +354,7 @@ mod tests {
     }
 
     fn listed(app: &App) -> Vec<&str> {
-        let commits = app.commits.listed.items.iter();
+        let commits = app.panels.commits.listed.items.iter();
         commits.map(|commit| commit.hash.as_str()).collect()
     }
 
@@ -371,7 +380,10 @@ mod tests {
     fn lists_only_the_commits_of_a_file_until_escape() {
         let (mut app, _) = app_with(vec![file(b" M", "dir/changed")]);
         refreshed(&mut app, &["c0", "c1", "c2", "c3"]);
-        app.files.tree.set_files(vec![file(b" M", "changed")]);
+        app.panels
+            .files
+            .tree
+            .set_files(vec![file(b" M", "changed")]);
         key(&mut app, "<ctrl+s>");
         assert_eq!(
             labels_shown(&app),
@@ -383,8 +395,8 @@ mod tests {
         );
         let filter = by_path("changed");
         assert!(key(&mut app, "<enter>").contains(&load(&filter, Some(COMMIT_LIMIT))));
-        assert_eq!(app.focused, Panel::Commits);
-        assert_eq!(app.screen_mode, ScreenMode::Half);
+        assert_eq!(app.panels.focused, Panel::Commits);
+        assert_eq!(app.panels.screen_mode, ScreenMode::Half);
         assert_eq!(app.mode(), Some(Mode::Filtering));
 
         filtered(&mut app, &by_path("another"), &["c0"]);
@@ -398,7 +410,7 @@ mod tests {
 
         key(&mut app, "<esc>");
         assert_eq!(app.mode(), None);
-        assert_eq!(app.screen_mode, ScreenMode::Normal);
+        assert_eq!(app.panels.screen_mode, ScreenMode::Normal);
         assert_eq!(listed(&app), ["c0", "c1", "c2", "c3"]);
         assert_eq!(selected_commit(&app), Some("c3"));
         assert!(pending_request(&app).paths.is_empty());
@@ -514,8 +526,8 @@ mod tests {
     #[test]
     fn shows_a_renamed_file_under_the_names_it_had() {
         let mut app = filtered_app(3, "new", &["c0", "c1", "c2"]);
-        app.commits.listed.items[1].renamed_paths = vec!["old".into(), "new".into()];
-        app.commits.listed.items[2].renamed_paths = vec!["old".into()];
+        app.panels.commits.listed.items[1].renamed_paths = vec!["old".into(), "new".into()];
+        app.panels.commits.listed.items[2].renamed_paths = vec!["old".into()];
         let paths = |app: &App| pending_request(app).paths.to_vec();
         key(&mut app, "j");
         assert_eq!(paths(&app), ["old", "new"]);
@@ -589,7 +601,12 @@ mod tests {
                 result: Ok(vec![git_commit("c1", &[])].into()),
             }))
         };
-        let shown = |app: &App| app.branch_commits.as_ref().map(|shown| shown.of.clone());
+        let shown = |app: &App| {
+            app.panels
+                .branch_commits
+                .as_ref()
+                .map(|shown| shown.of.clone())
+        };
         app.filter_log(Some(by_path("file")));
         key(&mut app, "3");
         key(&mut app, "<enter>");

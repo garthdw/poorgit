@@ -138,12 +138,13 @@ impl App {
 
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
-        self.view(self.focused).is_of_reviews()
+        self.view(self.panels.focused).is_of_reviews()
     }
 
     /// Whether the commits panel lists the commits of a pull request, as its files are open.
     pub(super) fn lists_review_commits(&self) -> bool {
-        self.commits_tab == CommitsTab::Commits && self.view(Panel::Branches) == View::ReviewFiles
+        self.panels.commits_tab == CommitsTab::Commits
+            && self.view(Panel::Branches) == View::ReviewFiles
     }
 
     fn list_review_commits(&mut self) {
@@ -160,7 +161,7 @@ impl App {
         if self.is_reviewing() {
             return self.show_selected_diff();
         }
-        if self.focused == Panel::Commits && self.lists_review_commits() {
+        if self.panels.focused == Panel::Commits && self.lists_review_commits() {
             let mut effects = self.show_selected_diff();
             effects.extend(self.load_review_files());
             return effects;
@@ -170,8 +171,9 @@ impl App {
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
-        (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())
-            .then_some(self.reviews.tab())
+        (self.view(self.panels.focused) == View::PullRequests
+            && self.reviews.list.selected().is_some())
+        .then_some(self.reviews.tab())
     }
 
     /// The tab shown in place of a diff, if one is.
@@ -331,7 +333,7 @@ impl App {
     /// Marks the selected files of the pull request as viewed, and shows the next one to view, or
     /// marks them as not. That shows at once, and is taken back if it can't be sent.
     pub(super) fn toggle_viewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused);
         self.toggle_viewed_of(
             |files| {
                 let nodes = files.tree.nodes(files.list.selected_range());
@@ -343,7 +345,7 @@ impl App {
 
     /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
     pub(super) fn toggle_file_viewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused);
         let Some(shown) = self.diffs.main().shown() else {
             return vec![];
         };
@@ -402,7 +404,7 @@ impl App {
     }
 
     pub(super) fn select_next_unviewed(&mut self) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
+        let height = self.panel_height(self.panels.focused);
         let Some((files, review)) = self.reviews.files_in_review() else {
             return vec![];
         };
@@ -461,7 +463,7 @@ impl App {
         }
         if self.is_reviewing() {
             effects.extend(self.show_selected_diff());
-        } else if self.focused == Panel::Commits && self.lists_review_commits() {
+        } else if self.panels.focused == Panel::Commits && self.lists_review_commits() {
             effects.extend(self.fetch_for_review());
         } else {
             effects.extend(self.show_commits_after_review(had_review_commits));
@@ -472,7 +474,10 @@ impl App {
     /// With focus in the commits panel, shows what it has selected if it listed the commits of a
     /// pull request that has been closed since.
     fn show_commits_after_review(&mut self, had_review_commits: bool) -> Vec<Effect> {
-        if had_review_commits && !self.lists_review_commits() && self.focused == Panel::Commits {
+        if had_review_commits
+            && !self.lists_review_commits()
+            && self.panels.focused == Panel::Commits
+        {
             return self.show_selected_diff();
         }
         vec![]
@@ -1194,7 +1199,7 @@ impl App {
         view_keys.push((
             &keys.branches.select_base_repository,
             Action::PullRequest(PullRequestAction::SelectBaseRepository),
-            (self.remotes.items.len() > 1).then_some("Base repository"),
+            (self.panels.remotes.items.len() > 1).then_some("Base repository"),
         ));
         view_keys
     }

@@ -153,7 +153,9 @@ impl App {
         }
         match action {
             FileAction::ToggleStaged => return self.toggle_staged(&self.selected_nodes()),
-            FileAction::ToggleStagedAll => return self.toggle_staged(&[self.files.tree.root()]),
+            FileAction::ToggleStagedAll => {
+                return self.toggle_staged(&[self.panels.files.tree.root()]);
+            }
             // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
             // stage its lines, and a commit's file its diff to build a patch from. A pull
             // request's opens its diff to comment on.
@@ -188,7 +190,7 @@ impl App {
             StashAction::Save(kind)
                 if !self
                     .nested()
-                    .has_changes_to_stash(kind, self.files.tree.files()) =>
+                    .has_changes_to_stash(kind, self.panels.files.tree.files()) =>
             {
                 return self.refuse(match kind {
                     StashKind::Staged => "You have no tracked/staged files to stash",
@@ -246,15 +248,15 @@ impl App {
                         .map(|file| &file.path)
                         .eq(files.iter().map(|file| &file.path))
                     {
-                        self.files_list.collapse_to_top();
+                        self.panels.files_list.collapse_to_top();
                     }
                 }
                 // As lazygit's `ResetToRef`.
                 if let DiscardOp::Reset(Reset::To { to, .. }) = &op
                     && to != "HEAD"
                 {
-                    self.commits.listed.list = ListState::default();
-                    self.reflog.list = ListState::default();
+                    self.panels.commits.listed.list = ListState::default();
+                    self.panels.reflog.list = ListState::default();
                 }
             }
             Err(LossFailure::Losing(losses)) => {
@@ -290,7 +292,7 @@ impl App {
                     return self.focus_side_panel(Panel::Files);
                 }
                 // The entry renamed is stored again as the newest.
-                StashOp::Rename { .. } => self.stash.list = ListState::default(),
+                StashOp::Rename { .. } => self.panels.stash.list = ListState::default(),
                 _ => {}
             },
             Err(LossFailure::Failed(error)) => {
@@ -301,9 +303,10 @@ impl App {
     }
 
     pub(super) fn act_on_stash_entry(&mut self, action: StashAction) -> Vec<Effect> {
-        let (Some(index), Some(StashEntry(entry))) =
-            (self.stash.selected_index(), self.stash.selected())
-        else {
+        let (Some(index), Some(StashEntry(entry))) = (
+            self.panels.stash.selected_index(),
+            self.panels.stash.selected(),
+        ) else {
             return vec![];
         };
         let hash = entry.hash.clone();
@@ -446,9 +449,9 @@ impl App {
     /// choose from, or if one deleted or moved it, lazygit's keeping or deleting it, the likelier
     /// first.
     pub(super) fn open_unmarked_menu(&mut self) -> bool {
-        let selects_one = self.view(self.focused) == View::Files
+        let selects_one = self.view(self.panels.focused) == View::Files
             && !self.main_focused()
-            && !self.files_list.selects_several();
+            && !self.panels.files_list.selects_several();
         let Some(file) = self.selected_conflict().filter(|_| selects_one) else {
             return false;
         };
@@ -502,7 +505,7 @@ impl App {
         // Only a later refresh can tell whether it is new.
         if self.repository.head().is_none()
             || newest.message != "autostash"
-            || self.stash.items.iter().any(is_known)
+            || self.panels.stash.items.iter().any(is_known)
         {
             return;
         }
@@ -538,7 +541,8 @@ impl App {
 
     /// Whether the last refresh found conflicted files.
     pub(super) fn has_conflicts(&self) -> bool {
-        self.files
+        self.panels
+            .files
             .tree
             .files()
             .iter()
@@ -547,7 +551,7 @@ impl App {
 
     /// Those of the focused panel's selected rows that are files.
     pub(super) fn selected_files(&self) -> Vec<&File> {
-        let Some((tree, list)) = self.tree(self.view(self.focused)) else {
+        let Some((tree, list)) = self.tree(self.view(self.panels.focused)) else {
             return Vec::new();
         };
         let selected = list.selected_range();
@@ -562,9 +566,10 @@ impl App {
     /// The diff the focused panel's files are of, unless they are the working tree's own.
     fn diff_of_files(&self) -> Option<OfDiff> {
         let commit_files = self
+            .panels
             .commit_files
             .as_ref()
-            .filter(|_| self.view(self.focused) == View::CommitFiles)?;
+            .filter(|_| self.view(self.panels.focused) == View::CommitFiles)?;
         Some(self.of_diff(FileVersion::Commit(commit_files.hash.clone())))
     }
 
@@ -581,14 +586,16 @@ impl App {
     /// as the branch has them, as lazygit's `otherWorktreeOfDiff`.
     pub(super) fn other_worktree_of_diff(&self) -> Option<&Worktree> {
         let branch_commits = self
+            .panels
             .branch_commits
             .as_ref()
-            .filter(|_| self.focused == Panel::Branches)?;
-        self.branches
+            .filter(|_| self.panels.focused == Panel::Branches)?;
+        self.panels
+            .branches
             .items
             .iter()
             .find(|branch| branch_commits.of.reference == format!("refs/heads/{}", branch.name))?
-            .other_worktree(&self.worktrees.items)
+            .other_worktree(&self.panels.worktrees.items)
             .filter(|worktree| !worktree.missing)
     }
 
@@ -653,7 +660,7 @@ impl App {
             mode,
             head: self.head_commit(),
         };
-        let everything = if self.submodules.items.is_empty() {
+        let everything = if self.panels.submodules.items.is_empty() {
             "Nuke working tree"
         } else {
             "Nuke working tree (and reset submodules)"
@@ -682,8 +689,8 @@ impl App {
 
     pub(super) fn nested(&self) -> Nested<'_> {
         Nested {
-            submodules: &self.submodules.items,
-            worktrees: &self.worktrees.items,
+            submodules: &self.panels.submodules.items,
+            worktrees: &self.panels.worktrees.items,
         }
     }
 
@@ -711,7 +718,7 @@ impl App {
     /// Whether the main pane shows the files panel's selected changes, rather than what the
     /// commits panel has selected.
     pub(super) fn diffs_files(&self) -> bool {
-        match self.view(self.focused) {
+        match self.view(self.panels.focused) {
             View::Files => true,
             View::Status => !self.shows_all_branches_log(),
             _ => false,
@@ -726,7 +733,7 @@ impl App {
 
     /// What `ToggleTreeView` lays the focused panel's files out as.
     pub(super) fn next_layout(&self) -> Option<Layout> {
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused);
         let (tree, _) = self.tree(view)?;
         let can_order = self.config.git.file_orderer().is_some();
         Some(match tree.layout() {
@@ -739,7 +746,7 @@ impl App {
         let Some(layout) = self.next_layout() else {
             return vec![];
         };
-        let view = self.view(self.focused);
+        let view = self.view(self.panels.focused);
         if view == View::Files {
             return self.lay_out_files(layout);
         }
@@ -751,10 +758,12 @@ impl App {
 
     fn lay_out_files(&mut self, layout: Layout) -> Vec<Effect> {
         let height = self.panel_height(Panel::Files);
-        let ordering =
-            rebuild_tree_in_view(&mut self.files, &mut self.files_list, height, |files| {
-                files.lay_out(layout)
-            });
+        let ordering = rebuild_tree_in_view(
+            &mut self.panels.files,
+            &mut self.panels.files_list,
+            height,
+            |files| files.lay_out(layout),
+        );
         let shown = self.show_selected_diff();
         let ordering = ordering.map(Effect::Core);
         shown.into_iter().chain(ordering).collect()
@@ -766,14 +775,16 @@ impl App {
         &mut self,
         paths: Result<Vec<String>, String>,
     ) -> Vec<Effect> {
-        let (changed, again) = rebuild_tree(&mut self.files, &mut self.files_list, |files| {
-            files.ordered(paths)
-        });
+        let (changed, again) = rebuild_tree(
+            &mut self.panels.files,
+            &mut self.panels.files_list,
+            |files| files.ordered(paths),
+        );
         match changed {
             Ok(true) => {
                 let height = self.panel_height(Panel::Files);
-                let rows = self.files.tree.row_count();
-                self.files_list.scroll_to_selection(rows, height);
+                let rows = self.panels.files.tree.row_count();
+                self.panels.files_list.scroll_to_selection(rows, height);
             }
             Ok(false) => {}
             Err(error) => self.notice = Some(error),
@@ -785,7 +796,7 @@ impl App {
     pub(super) fn range_of(&self, view: View) -> Option<DiffRange> {
         match view {
             View::CommitFiles => {
-                let shown = self.commit_files.as_ref()?;
+                let shown = self.panels.commit_files.as_ref()?;
                 Some((shown.parent.clone(), shown.hash.clone()))
             }
             View::ReviewFiles => self.reviews.review()?.range(),
@@ -815,7 +826,7 @@ impl App {
 
     /// Keeps the selected path selected, or the first row until the user has moved from it.
     fn put_in_order(&mut self, view: View, paths: Vec<BString>) {
-        let panel = match &self.commit_files {
+        let panel = match &self.panels.commit_files {
             Some(commit_files) if view == View::CommitFiles => commit_files.panel,
             _ => Panel::Branches,
         };
@@ -851,7 +862,7 @@ impl App {
                 self.put_in_order(view, paths.clone());
             }
         }
-        if self.range_of(self.view(self.focused)).is_some() {
+        if self.range_of(self.view(self.panels.focused)).is_some() {
             self.show_selected_diff()
         } else {
             vec![]
@@ -861,8 +872,8 @@ impl App {
     /// Changes the focused panel's tree with `change`, keeping the selected path where it is still
     /// shown, and in view.
     pub(super) fn change_tree(&mut self, change: impl FnOnce(&mut FileTree)) -> Vec<Effect> {
-        let height = self.panel_height(self.focused);
-        let Some((tree, list)) = self.tree_mut(self.view(self.focused)) else {
+        let height = self.panel_height(self.panels.focused);
+        let Some((tree, list)) = self.tree_mut(self.view(self.panels.focused)) else {
             return vec![];
         };
         rebuild_tree_in_view(tree, list, height, change);
@@ -872,8 +883,9 @@ impl App {
     /// The tree of files `view` shows, and its selection.
     pub(super) fn tree(&self, view: View) -> Option<(&FileTree, &ListState)> {
         match view {
-            View::Files => Some((&self.files.tree, &self.files_list)),
+            View::Files => Some((&self.panels.files.tree, &self.panels.files_list)),
             View::CommitFiles => self
+                .panels
                 .commit_files
                 .as_ref()
                 .map(|commit_files| (&commit_files.files, &commit_files.list)),
@@ -884,8 +896,9 @@ impl App {
 
     pub(super) fn tree_mut(&mut self, view: View) -> Option<(&mut FileTree, &mut ListState)> {
         match view {
-            View::Files => Some((&mut self.files.tree, &mut self.files_list)),
+            View::Files => Some((&mut self.panels.files.tree, &mut self.panels.files_list)),
             View::CommitFiles => self
+                .panels
                 .commit_files
                 .as_mut()
                 .map(|commit_files| (&mut commit_files.files, &mut commit_files.list)),
@@ -899,21 +912,25 @@ impl App {
 
     /// The file or directory selected in the focused panel, if it shows a tree of files.
     pub(super) fn focused_node(&self) -> Option<&Node> {
-        let (tree, list) = self.tree(self.view(self.focused))?;
+        let (tree, list) = self.tree(self.view(self.panels.focused))?;
         Some(tree.rows().get(list.selected)?.node)
     }
 
     pub fn selected_node(&self) -> Option<&Node> {
-        self.files
+        self.panels
+            .files
             .tree
             .rows()
-            .get(self.files_list.selected)
+            .get(self.panels.files_list.selected)
             .map(|row| row.node)
     }
 
     /// The selected files and directories, less those inside a directory also selected.
     pub(super) fn selected_nodes(&self) -> Vec<&Node> {
-        self.files.tree.nodes(self.files_list.selected_range())
+        self.panels
+            .files
+            .tree
+            .nodes(self.panels.files_list.selected_range())
     }
 
     /// As lazygit, escape in a submodule goes back to the repository it was entered from.
@@ -929,7 +946,7 @@ impl App {
     }
 
     pub(super) fn edit_files(&mut self) -> Vec<Effect> {
-        if self.list_len(self.focused) == 0 {
+        if self.list_len(self.panels.focused) == 0 {
             return vec![];
         }
         let paths = self
@@ -955,15 +972,15 @@ impl App {
     }
 
     pub(super) fn toggle_directory(&mut self) {
-        let height = self.panel_height(self.focused);
-        if let Some((tree, list)) = self.tree_mut(self.view(self.focused)) {
+        let height = self.panel_height(self.panels.focused);
+        if let Some((tree, list)) = self.tree_mut(self.view(self.panels.focused)) {
             tree.toggle_collapsed(list.selected);
             list.scroll_to_selection(tree.row_count(), height);
         }
     }
 
     pub(super) fn switch_worktree(&mut self) -> Vec<Effect> {
-        let Some(worktree) = self.worktrees.selected() else {
+        let Some(worktree) = self.panels.worktrees.selected() else {
             return vec![];
         };
         if worktree.current {
@@ -977,7 +994,7 @@ impl App {
     }
 
     pub(super) fn remove_worktree(&mut self) -> Vec<Effect> {
-        let Some(worktree) = self.worktrees.selected() else {
+        let Some(worktree) = self.panels.worktrees.selected() else {
             return vec![];
         };
         if worktree.main {
@@ -991,7 +1008,7 @@ impl App {
     }
 
     pub(super) fn enter_submodule(&mut self) -> Vec<Effect> {
-        let Some(submodule) = self.submodules.selected() else {
+        let Some(submodule) = self.panels.submodules.selected() else {
             return vec![];
         };
         if !submodule.checked_out {
@@ -1041,7 +1058,7 @@ impl App {
     }
 
     pub(super) fn ignore(&mut self, path: BString, ignore_in: IgnoreIn) -> Vec<Effect> {
-        if !self.files.tree.is_tracked(path.as_ref()) {
+        if !self.panels.files.tree.is_tracked(path.as_ref()) {
             return self.send_change(Change::Ignore {
                 path,
                 untrack: false,
@@ -1049,7 +1066,7 @@ impl App {
             });
         }
         let is_directory =
-            (self.files.tree.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
+            (self.panels.files.tree.node_at(path.as_ref())).is_some_and(|node| !node.is_file());
         let what = if is_directory {
             "a directory with tracked files"
         } else {
@@ -1068,7 +1085,7 @@ impl App {
     }
 
     pub(super) fn open_status_filter_options(&mut self) {
-        let current = self.files.tree.status_filter();
+        let current = self.panels.files.tree.status_filter();
         let items = [
             ("Show only staged files", 's', Some(StatusFilter::Staged)),
             (
