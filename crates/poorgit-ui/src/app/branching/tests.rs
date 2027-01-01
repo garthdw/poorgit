@@ -2353,11 +2353,7 @@ fn creates_tags_of_head_or_a_commit_annotated_with_a_message() {
             message: String::new()
         })))]
     );
-    assert_eq!(
-        app.preserved_message,
-        (String::new(), String::new()),
-        "not a commit's"
-    );
+    assert_eq!(app.popups.kept_message(), None, "not a commit's");
 }
 
 #[test]

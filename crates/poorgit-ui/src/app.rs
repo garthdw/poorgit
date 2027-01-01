@@ -68,10 +68,10 @@ use crate::markdown::Look;
 use crate::merge_conflicts::Conflicts;
 use crate::pane::{DiffPane, PaneId};
 use crate::pictures::{Fit, Fitting, Pictures};
-use crate::popup::{Popup, Prompted, TextBox};
+use crate::popup::{Prompted, TextBox};
 use crate::popups::Popups;
 use crate::reviews::Reviews;
-use crate::search::{Match, SearchPrompt, Searched};
+use crate::search::Match;
 use crate::status::{self, Statuses};
 use crate::task::{Commit, EndIn, Leaving, MessageFor, OpenOn, Opening};
 use crate::theme::Theme;
@@ -731,10 +731,6 @@ pub struct App {
     branch_commits_wanted: Option<CommitsOf>,
     pushes_to_current: bool,
     updates_refs: bool,
-    /// Whether a popup opened by `open` since the last message.
-    popup_arrived: bool,
-    /// Whether the last key pressed started what answers with a popup, which is then expected.
-    asked_for_popup: bool,
     /// Whether the key being held marks files as viewed, or as not, once it has marked any.
     held_mark: Option<bool>,
     pub copied: Copied,
@@ -813,23 +809,11 @@ pub struct App {
     /// The changes sent that aren't done.
     unfinished: Unfinished,
     pub popups: Popups,
-    /// The prompt for what to filter or search for, which takes the keys before `popup`, whose
-    /// menu it may filter.
-    pub prompt: Option<SearchPrompt>,
     /// The match to go to once all the commits `View` lists are read, unless the user goes on to
     /// something else.
     awaited_match: Option<(View, Match)>,
-    /// What each was filtered or searched for before, the latest last.
-    search_history: HashMap<Searched, Vec<String>>,
-    /// The commands run from the shell prompt, the latest first.
-    pub shell_commands: Vec<String>,
     /// The commit to start once everything has been staged for it.
     commit_once_staged: Option<Commit>,
-    /// What worked out the menu in use.
-    planned: Option<Effect>,
-    /// The summary and description of a commit message popup closed without committing, to
-    /// open with next time.
-    preserved_message: (String, String),
     pub quit: Option<EndIn>,
     pub width: u16,
     pub height: u16,
@@ -872,7 +856,7 @@ impl App {
             graph_symbols: self.graph_symbols,
             commit_layout: self.commit_layout,
             command_log: self.command_log.in_another_repository(),
-            shell_commands: self.shell_commands,
+            popups: self.popups.in_another_repository(),
             ..Self::new(repo_name, self.config, self.background)
         }
     }
@@ -910,8 +894,6 @@ impl App {
             branch_commits_wanted: None,
             pushes_to_current: false,
             updates_refs: false,
-            popup_arrived: false,
-            asked_for_popup: false,
             held_mark: None,
             copied: Copied::default(),
             pull_requests: PullRequests::default(),
@@ -957,13 +939,8 @@ impl App {
             statuses: Statuses::default(),
             unfinished: Unfinished::default(),
             popups: Popups::default(),
-            prompt: None,
             awaited_match: None,
-            search_history: HashMap::new(),
-            shell_commands: Vec::new(),
             commit_once_staged: None,
-            planned: None,
-            preserved_message: (String::new(), String::new()),
             quit: None,
             width: 0,
             height: 0,
@@ -1022,14 +999,11 @@ impl App {
         let mut effects = self.handle(message);
         self.keep_selections_in_view(panel_heights);
         if typed {
-            self.asked_for_popup = effects.iter().any(Effect::answers_with_popup);
+            self.popups
+                .expect(effects.iter().any(Effect::answers_with_popup));
         }
-        // A menu that closes on its own takes the prompt filtering it along.
-        self.prompt.take_if(|prompt| {
-            prompt.searched == Searched::Menu
-                && !matches!(self.popups.shown(), Some(Popup::Menu(_)))
-        });
-        let unexpected = std::mem::take(&mut self.popup_arrived) && !typed && !self.is_expected();
+        self.popups.end_menu_filter();
+        let unexpected = self.popups.take_unexpected() && !typed;
         let free = self.popups.shown().is_none();
         effects.extend(self.open_waiting());
         if effects.iter().any(|effect| {
@@ -1042,10 +1016,7 @@ impl App {
         if unexpected || (free && self.popups.shown().is_some()) {
             effects.push(Effect::GiveTimeToRead(self.popups.give_time_to_read()));
         }
-        if self.popups.shown().is_none() {
-            self.popups.read_all();
-            self.planned = None;
-        }
+        self.popups.settle();
         // Out of the normal screen mode, the windows move as focus does, and a diff is laid out
         // to its pane's width: one on screen renders again once that has changed.
         let shown = PaneId::ALL
@@ -1338,7 +1309,7 @@ impl App {
     fn key(&mut self, key: &Key) -> Vec<Effect> {
         self.notice = None;
         self.awaited_match = None;
-        if self.prompt.is_some() {
+        if self.popups.prompt().is_some() {
             return self.prompt_key(key);
         }
         if self.popups.shown().is_some() {

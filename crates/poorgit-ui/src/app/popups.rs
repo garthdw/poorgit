@@ -1,6 +1,5 @@
 //! Popups: opening them, their keys, and what they go on to do.
 
-use poorgit_config::add_shell_command;
 use poorgit_core::choices::{self, WorktreeBranch};
 use poorgit_core::{
     AgentCommand, AmendContent, BisectOp, BranchOp, Change, Checkout, CheckoutOp, Command,
@@ -26,7 +25,6 @@ use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written, menu_list,
 };
 use crate::popups::Waiting;
-use crate::search::SearchPrompt;
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
@@ -52,28 +50,13 @@ impl App {
     }
 
     pub(super) fn paste(&mut self, text: &str) -> Vec<Effect> {
-        let line = text.trim_matches(['\r', '\n']);
-        let line = line.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
         let mut effects = Vec::new();
-        if matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
-            && self.prompt.is_none()
-        {
+        if self.popups.typing_filters() {
             effects = self.start_search();
         }
-        if let Some(prompt) = &mut self.prompt {
-            prompt.input.insert(&line);
-            effects.extend(self.filter_as_typed());
-            return effects;
-        }
-        match self.popups.shown_mut() {
-            Some(Popup::CommitMessage(popup)) => popup.paste(text),
-            Some(Popup::TextBox(text_box)) => text_box.input.insert(text),
-            Some(Popup::Prompt { input, .. } | Popup::Credential { input, .. }) => {
-                input.insert(&line);
-            }
-            _ => {}
-        }
-        vec![]
+        self.popups.paste(text);
+        effects.extend(self.filter_as_typed());
+        effects
     }
 
     /// Leaves the repository, asking first if that would drop changes that wait.
@@ -157,7 +140,7 @@ impl App {
                 self.send_change(Change::Bisect(start))
             }
             Prompted::ShellCommand => {
-                add_shell_command(&mut self.shell_commands, text);
+                self.popups.ran_shell_command(text);
                 self.command_log.action("Shell command");
                 self.command_log.log(Logged::Command(text.to_owned()));
                 vec![Effect::GiveTerminal(TerminalUser::Shell(text.to_owned()))]
@@ -343,25 +326,13 @@ impl App {
 
     /// Opens `popup`, once the one in use, if any, is closed.
     pub(super) fn open(&mut self, popup: Popup) {
-        if self.in_use() {
-            self.popups.wait(Waiting::Popup(Box::new(popup)));
-        } else {
-            let question = self.popups.take_unasked();
-            self.show(popup, question);
-            self.popup_arrived = self.popups.shown().is_some();
-        }
-    }
-
-    /// Whether a popup or the search prompt is open, which others wait for.
-    pub(super) fn in_use(&self) -> bool {
-        self.popups.shown().is_some() || self.prompt.is_some()
-    }
-
-    /// Shows `popup` to ask `question`, unless it is too late for it.
-    fn show(&mut self, popup: Popup, question: Option<u64>) {
-        match self.too_late_for(&popup) {
-            Some(why) => self.notice = Some(why.into()),
-            None => self.popups.show_asking(popup, question),
+        let too_late = self.too_late_for(&popup);
+        match too_late.filter(|_| !self.popups.in_use()) {
+            Some(why) => {
+                self.popups.turn_away();
+                self.notice = Some(why.into());
+            }
+            None => self.popups.open(popup),
         }
     }
 
@@ -372,7 +343,7 @@ impl App {
         worked_out: Result<T, String>,
         open: impl FnOnce(&mut Self, T),
     ) {
-        if !self.may_open_planned(Effect::Core(plan)) {
+        if !self.popups.may_open_planned(Effect::Core(plan)) {
             return;
         }
         match worked_out {
@@ -381,27 +352,17 @@ impl App {
         }
     }
 
-    /// Whether the menu that `plan` worked out can open now. Otherwise it is worked out again once
-    /// the popup in use is closed, if that isn't the same menu.
-    fn may_open_planned(&mut self, plan: Effect) -> bool {
-        if !self.in_use() {
-            self.planned = Some(plan);
-            return true;
-        }
-        if self.planned.as_ref() != Some(&plan) {
-            self.popups.wait(Waiting::Plan(Box::new(plan)));
-        }
-        false
-    }
-
     /// Opens what waits for the popup in use to close, the first first.
     pub(super) fn open_waiting(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
-        while !self.in_use()
+        while !self.popups.in_use()
             && let Some((waiting, question)) = self.popups.next_waiting()
         {
             match waiting {
-                Waiting::Popup(popup) => self.show(*popup, question),
+                Waiting::Popup(popup) => match self.too_late_for(&popup) {
+                    Some(why) => self.notice = Some(why.into()),
+                    None => self.popups.show_asking(*popup, question),
+                },
                 Waiting::Losing { popup, head } if head == self.head => {
                     self.popups.show_asking(*popup, question);
                 }
@@ -470,22 +431,6 @@ impl App {
         }));
     }
 
-    /// Whether the popup that just opened answers the last key pressed.
-    pub(super) fn is_expected(&self) -> bool {
-        self.asked_for_popup
-            && matches!(
-                self.popups.shown(),
-                Some(
-                    Popup::Menu(_)
-                        | Popup::CommitMessage(_)
-                        | Popup::TextBox(_)
-                        | Popup::Threads(_)
-                        | Popup::Consumers(_)
-                        | Popup::Credential { .. }
-                )
-            )
-    }
-
     /// Says what went wrong.
     pub(super) fn alert(&mut self, message: String) {
         self.open(Popup::Alert {
@@ -510,7 +455,7 @@ impl App {
     /// Asks before `then` loses what it does.
     pub(super) fn confirm_losing(&mut self, then: Confirmed) {
         let popup = losing_popup(then);
-        if self.in_use() {
+        if self.popups.in_use() {
             let head = self.head.clone();
             let popup = Box::new(popup);
             self.popups.wait(Waiting::Losing { popup, head });
@@ -523,9 +468,10 @@ impl App {
         if !self.popups.is_read() {
             return vec![];
         }
-        if matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
+        let keys = &self.config.keybinding.universal;
+        if self.popups.typing_filters()
             && key.types_text()
-            && !self.drives_filtered_menu(key)
+            && !self.popups.drives_filtered_menu(key, keys)
         {
             let mut effects = self.start_search();
             effects.extend(self.prompt_key(key));
@@ -600,17 +546,10 @@ impl App {
                 self.popups.close();
                 vec![Effect::Core(Command::AnswerCredential(answer))]
             }
-            Some(Popup::Prompt {
-                input,
-                recalled,
-                then,
-                ..
-            }) => {
+            Some(Popup::Prompt { input, then, .. }) => {
                 let older = keys.prev_item.contains(key);
                 if (older || keys.next_item.contains(key)) && !key.types_text() {
-                    if *then == Prompted::ShellCommand {
-                        recalled.step(older, self.shell_commands.iter(), input);
-                    }
+                    self.popups.recall_shell_command(older);
                     return vec![];
                 }
                 match text_field::key(input, key, &keys.confirm, &keys.return_) {
@@ -949,36 +888,6 @@ impl App {
         }
     }
 
-    /// The prompt of the filter row under the open menu, if it filters as it is typed and the
-    /// filtering has started.
-    pub fn menu_filter(&self) -> Option<&SearchPrompt> {
-        self.prompt.as_ref().filter(
-            |_| matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed),
-        )
-    }
-
-    /// Whether `key` moves through or picks from a menu that filters as it is typed, rather than
-    /// being typed into its filter. As in the fork, the menu's own keys drive it until the
-    /// filtering starts, and then only those that type nothing.
-    pub(super) fn drives_filtered_menu(&self, key: &Key) -> bool {
-        let keys = &self.config.keybinding.universal;
-        matches!(self.popups.shown(), Some(Popup::Menu(menu)) if menu.filters_as_typed)
-            && (self.prompt.is_none() || !key.types_text())
-            && [
-                &keys.confirm,
-                &keys.prev_item,
-                &keys.next_item,
-                &keys.prev_page,
-                &keys.next_page,
-                &keys.goto_top,
-                &keys.goto_bottom,
-                &keys.scroll_left,
-                &keys.scroll_right,
-            ]
-            .iter()
-            .any(|binding| binding.contains(key))
-    }
-
     /// A key while a box to type text in is open: typing, sending it, or closing it with the text
     /// kept for next time. A reply then goes back to the comments it is to, and a merge to the
     /// question that shows the message suggested.
@@ -1097,8 +1006,9 @@ impl App {
             || (!popup.in_description && keys.confirm.contains(key));
         if keys.return_.contains(key) {
             let is_commit = matches!(popup.purpose, Purpose::Commit { .. });
-            if is_commit && popup.message() != popup.initial {
-                self.preserved_message = popup.message();
+            let message = popup.message();
+            if is_commit && message != popup.initial {
+                self.popups.keep_message(message);
             }
             self.popups.close();
         } else if keys.toggle_panel.contains(key) {
@@ -1157,7 +1067,8 @@ impl App {
                 Purpose::Commit { .. } | Purpose::Tag { .. } => {
                     self.popups.close();
                     // Kept until the commit succeeds, so that a failing hook doesn't lose it.
-                    self.preserved_message = (summary.clone(), description.clone());
+                    self.popups
+                        .keep_message((summary.clone(), description.clone()));
                     return self.send_change(Change::Commit(CommitOp::Commit {
                         summary,
                         description,
@@ -1192,7 +1103,7 @@ impl App {
             credential,
             input: TextInput::new("", false),
         };
-        if !self.in_use() {
+        if !self.popups.in_use() {
             self.open(popup);
             return vec![];
         }

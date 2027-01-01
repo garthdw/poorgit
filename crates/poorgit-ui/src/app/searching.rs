@@ -8,7 +8,8 @@ use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::list::{FilterOn, List, ListState, rebuild_tree};
 use crate::popup::Popup;
-use crate::search::{Answer, Match, Search, SearchPrompt, Searched};
+use crate::popups::Searching;
+use crate::search::{Match, Search, Searched};
 
 impl App {
     /// What `/` filters or searches.
@@ -64,7 +65,7 @@ impl App {
         };
         // With the mouse ignored, it wouldn't see the button let go.
         self.drag = None;
-        self.prompt = Some(SearchPrompt::new(searched));
+        self.popups.start_search(searched);
         match searched {
             Searched::View(view) if !searched.is_filtered() => {
                 let len = self.list_len(self.focused);
@@ -79,45 +80,30 @@ impl App {
     }
 
     pub(super) fn prompt_key(&mut self, key: &Key) -> Vec<Effect> {
-        if self.drives_filtered_menu(key) {
+        let keys = &self.config.keybinding.universal;
+        if self.popups.drives_filtered_menu(key, keys) {
             return self.menu_key(key);
         }
-        let Some(prompt) = &mut self.prompt else {
-            return vec![];
-        };
-        let searched = prompt.searched;
-        let history = self.search_history.entry(searched).or_default();
-        let before = prompt.input.text().to_owned();
-        let answer = prompt.key(key, &self.config.keybinding.universal, history);
-        let text = prompt.input.text().to_owned();
-        match answer {
-            Answer::Typed if text == before => vec![],
-            Answer::Typed => self.filter_as_typed(),
-            Answer::Confirm if !text.is_empty() => {
-                history.push(text.clone());
-                self.prompt = None;
-                if searched.is_filtered() {
-                    vec![]
-                } else {
-                    self.set_search(searched, Some(&text));
-                    self.go_to_match(searched, Match::Nearest)
-                }
+        match self.popups.prompt_key(key, keys) {
+            Searching::Typed => self.filter_as_typed(),
+            Searching::Confirmed { searched, text } if !searched.is_filtered() => {
+                self.set_search(searched, Some(&text));
+                self.go_to_match(searched, Match::Nearest)
             }
-            Answer::Confirm | Answer::Cancel => {
-                self.prompt = None;
-                if searched.is_filtered() {
-                    self.set_filter(searched, "", false)
-                } else {
-                    self.set_search(searched, None);
-                    vec![]
-                }
+            Searching::Ended(searched) if searched.is_filtered() => {
+                self.set_filter(searched, "", false)
             }
+            Searching::Ended(searched) => {
+                self.set_search(searched, None);
+                vec![]
+            }
+            Searching::Confirmed { .. } | Searching::Unchanged => vec![],
         }
     }
 
     /// Filters the list by what is in the prompt, from its first match.
     pub(super) fn filter_as_typed(&mut self) -> Vec<Effect> {
-        let Some(prompt) = self.prompt.as_ref().filter(|it| it.searched.is_filtered()) else {
+        let Some(prompt) = self.popups.prompt().filter(|it| it.searched.is_filtered()) else {
             return vec![];
         };
         let (searched, text) = (prompt.searched, prompt.input.text().to_owned());
@@ -245,7 +231,7 @@ impl App {
     pub(super) fn go_to_awaited_match(&mut self, view: View) -> Vec<Effect> {
         match self.awaited_match.take_if(|(awaited, _)| *awaited == view) {
             // What is open may be about the selected commit.
-            Some((_, to)) if !self.in_use() => self.go_to_match(Searched::View(view), to),
+            Some((_, to)) if !self.popups.in_use() => self.go_to_match(Searched::View(view), to),
             _ => vec![],
         }
     }
@@ -485,7 +471,7 @@ mod tests {
         search_for(&mut app, "feature");
         key(&mut app, "/");
         let text = |app: &App| {
-            let prompt = app.prompt.as_ref();
+            let prompt = app.popups.prompt();
             prompt.map_or(String::new(), |prompt| prompt.input.text().to_owned())
         };
         for (label, expected) in [
@@ -516,7 +502,7 @@ mod tests {
         key(&mut app, "/");
         app.update(Message::Paste("\nfeat\nure\n".into()));
         assert_eq!(app.list_len(Panel::Branches), 1, "filtered by both words");
-        let pasted = app.prompt.as_ref().map(|prompt| prompt.input.text());
+        let pasted = app.popups.prompt().map(|prompt| prompt.input.text());
         assert_eq!(pasted, Some("feat ure"));
     }
 
@@ -766,7 +752,7 @@ mod tests {
         let (mut app, _) = app_with(vec![file(b" M", "a")]);
         key(&mut app, "1");
         key(&mut app, "/");
-        assert!(app.prompt.is_none());
+        assert!(app.popups.prompt().is_none());
     }
 
     /// lazygit's `OptionsMenuAction`.

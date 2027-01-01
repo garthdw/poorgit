@@ -986,12 +986,10 @@ impl App {
     fn start_commit(&mut self, commit: Commit) -> Vec<Effect> {
         match commit {
             Commit::Message { skip_hooks } => {
-                let (summary, description) = match &self.preserved_message {
-                    (summary, description) if !summary.is_empty() || !description.is_empty() => {
-                        (summary.clone(), description.clone())
-                    }
-                    _ if skip_hooks => (self.config.git.skip_hook_prefix.clone(), String::new()),
-                    _ => (String::new(), String::new()),
+                let (summary, description) = match self.popups.kept_message() {
+                    Some(message) => message.clone(),
+                    None if skip_hooks => (self.config.git.skip_hook_prefix.clone(), String::new()),
+                    None => (String::new(), String::new()),
                 };
                 self.open(Popup::CommitMessage(CommitMessage::new(
                     &summary,
@@ -1002,8 +1000,8 @@ impl App {
             }
             Commit::Amend => self.send_change(Change::Commit(CommitOp::Amend)),
             Commit::InEditor => {
-                // What is written in the editor can't be told apart from what was preserved.
-                self.preserved_message = (String::new(), String::new());
+                // What is written in the editor can't be told apart from what was kept.
+                self.popups.forget_message();
                 self.send_change(Change::Commit(CommitOp::InEditor {
                     message: None,
                     skip_hooks: false,
@@ -1734,7 +1732,7 @@ impl App {
             return self.start_rebase(RebaseOp::RewordInEditor { hash, message });
         }
         // Kept until the commit succeeds, as when it is made from the popup.
-        self.preserved_message = popup.message();
+        self.popups.keep_message(popup.message());
         let skip_hooks = popup.skips_hooks(&self.config.git.skip_hook_prefix);
         self.send_change(Change::Commit(CommitOp::InEditor {
             message,
@@ -1805,7 +1803,7 @@ impl App {
     pub(super) fn committed(&mut self, op: &CommitOp, result: Result<(), String>) {
         self.stop_status(commit_status(op).map(in_footer));
         match result {
-            Ok(()) => self.preserved_message = (String::new(), String::new()),
+            Ok(()) => self.popups.forget_message(),
             Err(error) => {
                 self.alert(error);
             }

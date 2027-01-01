@@ -1110,7 +1110,7 @@ impl App {
     ) -> Vec<Effect> {
         match result {
             // Switching would close the popup in use.
-            Ok(()) if self.in_use() => {
+            Ok(()) if self.popups.in_use() => {
                 let toast = format!("Added worktree {path}");
                 vec![self.toast(toast, status::Kind::Toast)]
             }
