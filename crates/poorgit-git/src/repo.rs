@@ -37,7 +37,7 @@ impl Repo {
                 gix.git_dir().display()
             );
         };
-        // gix gives the worktree relative to `path`, which names nothing when `path` is `.`.
+        // gix keeps the symlinks in `path`, and git resolves them in the paths it gives.
         let workdir = workdir
             .canonicalize()
             .with_context(|| format!("couldn't resolve {}", workdir.display()))?;
