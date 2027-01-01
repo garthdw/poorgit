@@ -28,7 +28,6 @@ use super::{
 use crate::layout::Panel;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
-use crate::scrolling;
 use crate::text_input::TextInput;
 use crate::{reviews, status, view};
 
@@ -172,7 +171,7 @@ impl App {
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
         (self.view(self.focused) == View::PullRequests && self.reviews.list.selected().is_some())
-            .then_some(self.reviews.tab)
+            .then_some(self.reviews.tab())
     }
 
     /// The tab shown in place of a diff, if one is.
@@ -218,11 +217,13 @@ impl App {
     /// loaded is dropped if one is being read by then.
     pub(super) fn recheck_reviews_listed(&mut self) -> Vec<Effect> {
         let is_listed = self.view(Panel::Branches) == View::PullRequests;
-        if !is_listed || self.is_reading_review() || self.reviews.lacks_remote {
+        if !is_listed || self.is_reading_review() || self.reviews.lacks_remote() {
             return vec![];
         }
         let effects = self.recheck_reviews();
-        self.reviews.loading_for_list |= !effects.is_empty();
+        if !effects.is_empty() {
+            self.reviews.only_for_list();
+        }
         effects
     }
 
@@ -371,27 +372,17 @@ impl App {
     }
 
     /// Marks the files that `pick` gives as viewed, and shows the one that `select_next` selects,
-    /// or marks them as not. While the key is held it goes on doing the one, or it would take the
-    /// mark off the last file as soon as it is made.
+    /// or marks them as not.
     fn toggle_viewed_of(
         &mut self,
         pick: impl FnOnce(&reviews::Files) -> Vec<&File>,
         select_next: impl FnOnce(&mut reviews::Files, &Review) -> Result<(), &'static str>,
     ) -> Vec<Effect> {
-        let Some((files, review)) = self.reviews.files_in_review() else {
-            return vec![];
-        };
-        let picked = pick(files);
-        let is_viewed = review.toggles_to_viewed(&picked);
-        if self.held_mark.is_some_and(|held| held != is_viewed) {
-            return vec![];
-        }
-        let mark = match review.mark(picked, is_viewed) {
-            Ok(mark) => mark,
+        let (mark, next) = match self.reviews.toggle_viewed(pick, select_next) {
+            Ok(Some(toggled)) => toggled,
+            Ok(None) => return vec![],
             Err(refused) => return self.refuse(refused),
         };
-        self.held_mark = Some(is_viewed);
-        let next = is_viewed.then(|| select_next(files, review));
         self.statuses.start(SAVING_VIEWED);
         let mut effects = vec![Effect::Core(mark)];
         if let Some(next) = next {
@@ -437,8 +428,8 @@ impl App {
         result: Result<Fetched<reviews::Loaded>, String>,
     ) -> Vec<Effect> {
         self.statuses.stop(LOADING_REVIEWS);
-        let for_list = std::mem::take(&mut self.reviews.loading_for_list);
-        self.reviews.lacks_remote = matches!(result, Ok(Fetched::NoRemotes | Fetched::AskBase(_)));
+        let lacks_remote = matches!(result, Ok(Fetched::NoRemotes | Fetched::AskBase(_)));
+        let for_list = self.reviews.answered(lacks_remote);
         let loaded = match result {
             Ok(Fetched::Found(_)) if for_list && self.is_reading_review() => None,
             Ok(Fetched::Found(loaded)) => Some(loaded),
@@ -703,7 +694,7 @@ impl App {
         self.reviews.select_item(index);
         let rows = view::review_item_rows(self, self.reviews.item_index());
         let page = self.page(PaneId::Main);
-        self.reviews.offset = scrolling::scroll_into_view(self.reviews.offset, page, rows);
+        self.reviews.scroll_into_view(page, rows);
     }
 
     /// The thread selected in the comments tab.
@@ -744,20 +735,20 @@ impl App {
         let Some(thread) = self.selected_item_thread().cloned() else {
             return vec![];
         };
-        self.reviews.going_to = Some(thread);
+        self.reviews.go_to(thread);
         self.go_to_thread()
     }
 
     /// Goes to the lines of the thread being gone to, reading more of the diff until it has them.
     pub(super) fn go_to_thread(&mut self) -> Vec<Effect> {
-        let Some(thread) = self.reviews.going_to.take() else {
+        let Some(thread) = self.reviews.take_going_to() else {
             return vec![];
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
         let shown = self.main.shown.as_ref();
         let review = shown.and_then(|shown| self.under_review(&shown.diff.request.source));
         let (Some(shown), Some(review)) = (shown, review) else {
-            self.reviews.going_to = Some(thread);
+            self.reviews.go_to(thread);
             return vec![];
         };
         if !review.numbers_lines_of(&shown.diff.request.source, &thread.place) {
@@ -770,7 +761,7 @@ impl App {
         if shown.done {
             return self.refuse("The diff doesn't show the comment's lines");
         }
-        self.reviews.going_to = Some(thread);
+        self.reviews.go_to(thread);
         vec![self.main.read_all()]
     }
 

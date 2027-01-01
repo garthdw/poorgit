@@ -1020,7 +1020,7 @@ impl App {
         let page = self.page(pane);
         if self.review_page().is_some() {
             let rows = view::review_page_rows(self).len();
-            self.reviews.offset = scroll.apply(self.reviews.offset, page, rows);
+            self.reviews.scroll(scroll, page, rows);
             return vec![];
         }
         if pane == PaneId::Main
@@ -1058,7 +1058,7 @@ impl App {
             return false;
         }
         self.focus = Focus::SidePanel;
-        self.reviews.going_to = None;
+        self.reviews.stop_going();
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
             self.carry_on = None;

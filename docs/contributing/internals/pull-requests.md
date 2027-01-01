@@ -79,7 +79,7 @@ GitHub keeps a viewed state for each file and user: `VIEWED`, `UNVIEWED`, or `DI
 
 `universal.select` marks the files selected in the list, or the one that the diff has at the selection, and then goes to the next in the same way. If they are all viewed it takes the marks off, and stays. In the diff, it does nothing while another file's diff is rendering: pressing the key again before that shows neither marks a file unseen nor takes the last mark off.
 
-While the key is held it only marks, or only takes marks off, whichever it did first (`App::held_mark`), so it doesn't take the last file's mark off again. Few terminals say when a key is released, so the event loop goes by the time between presses (`LastKey`), and sends `Message::KeyRepeat` for one that is held: the same key within 550 ms, then within 250 ms of each repeat. A second long wait means that it was released. The kitty keyboard protocol does say, but it also changes how other keys arrive, such as `<ctrl+[>` for escape.
+While the key is held it only marks, or only takes marks off, whichever it did first (`Reviews::toggle_viewed`), so it doesn't take the last file's mark off again. Few terminals say when a key is released, so the event loop goes by the time between presses (`LastKey`), and sends `Message::KeyRepeat` for one that is held: the same key within 550 ms, then within 250 ms of each repeat. A second long wait means that it was released. The kitty keyboard protocol does say, but it also changes how other keys arrive, such as `<ctrl+[>` for escape.
 
 ### A pull request's commits
 
@@ -108,7 +108,7 @@ There is no choice of the changes since each file was viewed. GitHub says that a
 
 `main.comment` (`t`) comments on the selected rows of a pull request's diff, and `branches.submitReview` (`S`) submits the review. `main.comment` is meant to be the one key for commenting on any diff, whoever the comment is for. The box it opens, `Popup::TextBox`, is generic too: what its text is for is its `Written`.
 
-`main.sendToAgent` (`<ctrl+t>`) in the box gives a comment or reply to a coding agent instead, so `main.comment` stays the one key to start with. The box then waits in `App::unsent` until an agent has the comment. `TextBox::for_agent` holds the text that the agent gets, which for a reply quotes the thread too, and tells that box from one typed since.
+`main.sendToAgent` (`<ctrl+t>`) in the box gives a comment or reply to a coding agent instead, so `main.comment` stays the one key to start with. The box then waits in `Drafts` until an agent has the comment. `TextBox::for_agent` holds the text that the agent gets, which for a reply quotes the thread too, and tells that box from one typed since.
 
 `reviews::place_of` maps the rows to the lines that GitHub takes a comment on, `RIGHT` for the new file's and `LEFT` for the old one's:
 

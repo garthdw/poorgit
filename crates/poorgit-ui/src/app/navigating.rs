@@ -270,7 +270,7 @@ impl App {
 
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
         if self.main_focused() {
-            let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
+            let tab = cycle(&reviews::Tab::ALL, self.reviews.tab(), forward);
             self.reviews.show_tab(tab);
             return vec![];
         }

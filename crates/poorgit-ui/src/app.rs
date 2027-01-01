@@ -730,8 +730,6 @@ pub struct App {
     branch_commits_wanted: Option<CommitsOf>,
     pushes_to_current: bool,
     updates_refs: bool,
-    /// Whether the key being held marks files as viewed, or as not, once it has marked any.
-    held_mark: Option<bool>,
     pub copied: Copied,
     pub pull_requests: PullRequests,
     /// The commit that the next rebase onto a branch leaves behind, with those below it.
@@ -887,7 +885,6 @@ impl App {
             branch_commits_wanted: None,
             pushes_to_current: false,
             updates_refs: false,
-            held_mark: None,
             copied: Copied::default(),
             pull_requests: PullRequests::default(),
             marked_base: None,
@@ -984,7 +981,7 @@ impl App {
             self.hovered = None;
         }
         if typed && !matches!(message, Message::KeyRepeat(_)) {
-            self.held_mark = None;
+            self.reviews.key_released();
         }
         let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
