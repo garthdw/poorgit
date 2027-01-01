@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poorgit_config::ScreenMode;
-use poorgit_core::{Command, CommitsOf, GraphedCommits, Snapshot, WorkingTreeFiles};
+use poorgit_core::{COMMIT_LIMIT, Command, CommitsOf, GraphedCommits, Snapshot, WorkingTreeFiles};
 use poorgit_filetree::{FileTree, Layout};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
@@ -485,9 +485,34 @@ impl Panels {
         self.stash.list = ListState::default();
     }
 
-    /// The selection of the branch's commits, to have it follow them.
-    pub fn commit_selection_mut(&mut self) -> &mut ListState {
-        &mut self.log.listed_mut().list
+    /// Selects the first of the commits selected, as they are gone.
+    pub fn collapse_commits(&mut self) {
+        self.log.listed_mut().list.collapse_to_top();
+    }
+
+    /// Selects only the commit at `index`, in a view `height` rows tall.
+    pub fn select_commit(&mut self, index: usize, height: usize) {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        list.select_only(index, items.len(), height);
+    }
+
+    /// Has the selection follow the commits selected, which moved `by` places.
+    pub fn shift_commits(&mut self, by: isize, height: usize) {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        list.shift(by, items.len(), height);
+    }
+
+    /// Takes `rows` out of the range selected, as those are gone.
+    pub fn shrink_commit_range(&mut self, rows: usize) {
+        self.log.listed_mut().list.shrink_range(rows);
+    }
+
+    /// Scrolls the commits by `rows`, and says whether there was anywhere to go.
+    pub fn scroll_commits(&mut self, rows: isize, height: usize) -> bool {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        let before = list.offset;
+        list.scroll(rows, items.len(), height);
+        list.offset != before
     }
 
     /// Opens the branches of the remote selected, and says whether one is.
@@ -503,9 +528,19 @@ impl Panels {
         self.remote_branches = None;
     }
 
-    /// Waits for the commits `of` a branch or tag, in place of any asked for before.
-    pub fn await_branch_commits(&mut self, of: CommitsOf) {
-        self.branch_commits_wanted = Some(of);
+    /// Reads the first commits `of` a branch or tag that the filter of the log leaves, in place of
+    /// any asked for before.
+    pub fn read_branch_commits(&mut self, of: CommitsOf) -> Command {
+        let of = CommitsOf {
+            filter: self.log.filter().cloned(),
+            ..of
+        };
+        self.branch_commits_wanted = Some(of.clone());
+        Command::LoadBranchCommits {
+            of,
+            limit: Some(COMMIT_LIMIT),
+            reload: false,
+        }
     }
 
     /// Whether the commits `of` a branch or tag are still those to show.
@@ -537,10 +572,10 @@ impl Panels {
         self.branch_commits = None;
     }
 
-    /// Has the commits shown of a branch left by `filter`, once they are read again.
-    pub fn filter_branch_commits(&mut self, filter: Option<LogFilter>) -> Option<Command> {
+    /// Reads the commits shown of a branch again, as the filter of the log has them.
+    fn filter_branch_commits(&mut self) -> Option<Command> {
         let shown = self.branch_commits.as_mut()?;
-        shown.of.filter = filter;
+        shown.of.filter = self.log.filter().cloned();
         Some(shown.reload())
     }
 
@@ -559,18 +594,24 @@ impl Panels {
     }
 
     /// Lists only the commits that `filter` leaves from now on, in more of the screen.
-    pub fn start_filtering(&mut self, filter: LogFilter) -> Command {
+    pub fn start_filtering(&mut self, filter: LogFilter) -> Vec<Command> {
         if self.screen_mode == ScreenMode::Normal {
             self.screen_mode = ScreenMode::Half;
         }
-        self.log.start_filtering(filter)
+        let mut reads = vec![self.log.start_filtering(filter)];
+        reads.extend(self.filter_branch_commits());
+        reads
     }
 
-    /// Gives back the screen that `start_filtering` took.
-    pub fn leave_half_screen(&mut self) {
+    /// Lists every commit again, in the screen that `start_filtering` took from, and gives the one
+    /// that was selected, for `select_again` once the height of the view is known, and what
+    /// to read again.
+    pub fn stop_filtering(&mut self) -> (Option<Commit>, Option<Command>) {
         if self.screen_mode == ScreenMode::Half {
             self.screen_mode = ScreenMode::Normal;
         }
+        let selected = self.log.stop_filtering();
+        (selected, self.filter_branch_commits())
     }
 
     pub fn show_commit_files(&mut self, files: CommitFiles) {

@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, MergeKind, PushChoice};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto};
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Change, Checkout, CheckoutOp, Command,
-    CommitsOf, GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure,
-    SyncOp, rules,
+    BranchDeletion, BranchFailure, BranchOp, Change, Checkout, CheckoutOp, Command, CommitsOf,
+    GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure, SyncOp,
+    rules,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
@@ -288,7 +288,7 @@ impl App {
                 return vec![];
             }
             if of.filter.as_ref() != self.log_filter() {
-                return vec![self.open_commits(of)];
+                return vec![Effect::Core(self.panels.read_branch_commits(of))];
             }
         }
         let height = self.branch_commits_height(of.diverged_from.is_some());
@@ -910,10 +910,11 @@ impl App {
     /// lazygit's `viewCommits`: loads the selected branch's or tag's commits, to show in place of
     /// the branches.
     pub(super) fn open_branch_commits(&mut self) -> Vec<Effect> {
-        self.selected_ref()
-            .map(|(reference, _)| self.open_commits(CommitsOf::new(reference)))
-            .into_iter()
-            .collect()
+        let Some((reference, _)) = self.selected_ref() else {
+            return vec![];
+        };
+        let read = (self.panels).read_branch_commits(CommitsOf::new(reference));
+        vec![Effect::Core(read)]
     }
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
@@ -936,20 +937,6 @@ impl App {
                 .map(|tag| (format!("refs/tags/{}", tag.name), tag.name.clone())),
             _ => None,
         }
-    }
-
-    /// Shows the first commits `of` a branch or tag that the filter of the log leaves.
-    pub(super) fn open_commits(&mut self, of: CommitsOf) -> Effect {
-        let of = CommitsOf {
-            filter: self.log_filter().cloned(),
-            ..of
-        };
-        self.panels.await_branch_commits(of.clone());
-        Effect::Core(Command::LoadBranchCommits {
-            of,
-            limit: Some(COMMIT_LIMIT),
-            reload: false,
-        })
     }
 
     /// lazygit's `CreateGitResetMenu`, for resets to `reference`, shown as `name`.

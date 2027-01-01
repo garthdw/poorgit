@@ -722,8 +722,7 @@ impl App {
             return vec![];
         }
         if pane == PaneId::Main
-            && self.diffs_files()
-            && let Some(merge) = self.diffs.merge_mut()
+            && let Some(merge) = self.shown_merge_mut()
         {
             merge.scroll(scroll, page);
             return vec![];
@@ -760,7 +759,7 @@ impl App {
     /// `git.focusedDiffRenderer` if that one can.
     pub(super) fn switch_to_focused_renderer(&mut self) {
         let renderer = &self.diffs.renderer;
-        if renderer.is_switched() || self.can_be_acted_on(renderer.picked()) {
+        if self.can_be_acted_on(renderer.picked()) {
             return;
         }
         let focused_name = &self.config.git.focused_diff_renderer;

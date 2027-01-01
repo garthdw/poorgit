@@ -1,7 +1,7 @@
 //! The open pull requests to review, and the commits their diffs are between
 //! (`docs/contributing/internals/pull-requests.md`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 pub use poorgit_core::reviews::{Commits, Loaded, Mark, Rechecks, rows_of};
@@ -12,7 +12,7 @@ use poorgit_git::bstr::BString;
 pub use poorgit_hosting::pull_request::{
     Item, can_stack, code_of, items, likely_below, place_name,
 };
-use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
+use poorgit_hosting::pull_request::{Reviewable, Thread, Threads, ViewedState};
 
 use crate::commits::CommitList;
 use crate::list::{ListState, Listed, rebuild_tree};
@@ -120,6 +120,15 @@ impl Known {
     }
 }
 
+/// The pull requests being loaded.
+#[derive(Debug)]
+struct Loading {
+    /// What `Reviews::asked` was as they were asked for.
+    asked: u64,
+    /// Whether it is only to bring the list up to date, which nobody asked for.
+    only_for_list: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Reviews {
     list: Listed<Reviewable>,
@@ -134,10 +143,7 @@ pub struct Reviews {
     going_to: Option<Thread>,
     /// The ID of the pull request that `tab` is of.
     tab_of: String,
-    /// What `asked` was as the pull requests being loaded were asked for.
-    loading: Option<u64>,
-    /// Whether they are being loaded only to bring the list up to date, which nobody asked for.
-    loading_for_list: bool,
+    loading: Option<Loading>,
     /// Whether there was no remote to list those of, which loading them again would only say, or
     /// ask about, again.
     lacks_remote: bool,
@@ -171,28 +177,27 @@ impl Reviews {
     pub fn start_loading(&mut self) -> bool {
         self.asked += 1;
         self.rechecks.renew();
-        self.start_listing()
+        self.start_listing(false)
     }
 
-    /// Whether to load the list alone now, as it isn't being loaded already.
-    pub fn start_listing(&mut self) -> bool {
+    /// Whether to load the list alone now, as it isn't being loaded already, be it
+    /// `only_for_list` to be brought up to date.
+    pub fn start_listing(&mut self, only_for_list: bool) -> bool {
         if self.loading.is_some() {
             return false;
         }
-        self.loading = Some(self.asked);
+        self.loading = Some(Loading {
+            asked: self.asked,
+            only_for_list,
+        });
         true
-    }
-
-    /// Takes note that the list is being loaded only to bring it up to date.
-    pub fn only_for_list(&mut self) {
-        self.loading_for_list = true;
     }
 
     /// Takes in an answer to loading the pull requests, which `lacks_remote` to list those of or
     /// not, and says whether it was only to bring the list up to date.
     pub fn answered(&mut self, lacks_remote: bool) -> bool {
         self.lacks_remote = lacks_remote;
-        std::mem::take(&mut self.loading_for_list)
+        (self.loading.as_ref()).is_some_and(|loading| loading.only_for_list)
     }
 
     pub fn lacks_remote(&self) -> bool {
@@ -218,7 +223,7 @@ impl Reviews {
     /// Takes the pull requests loaded, for a view `height` rows tall, or none if they couldn't
     /// be, and says whether to load them again.
     pub fn loaded(&mut self, loaded: Option<Loaded>, height: usize) -> bool {
-        let asked_since = self.loading.take().is_some_and(|asked| asked != self.asked);
+        let asked_since = (self.loading.take()).is_some_and(|loading| loading.asked != self.asked);
         for known in self.known.values_mut() {
             known.review.retry_commits();
         }
@@ -309,8 +314,52 @@ impl Reviews {
     }
 
     /// The review of pull request `id`, if it is still in the list.
-    pub fn review_mut(&mut self, id: &str) -> Option<&mut Review> {
+    fn review_mut(&mut self, id: &str) -> Option<&mut Review> {
         Some(&mut self.known.get_mut(id)?.review)
+    }
+
+    /// Shows the changes of pull request `id` made since commit `since`, or all of them, and lists
+    /// their commits in a view `height` rows tall.
+    pub fn show_since(&mut self, id: &str, since: Option<String>, height: usize) {
+        if let Some(review) = self.review_mut(id) {
+            review.show_since(since);
+        }
+        self.list_commits(height);
+    }
+
+    /// Takes in where the changes made to pull request `id` since commit `since` start. If that
+    /// couldn't be found, all of them are shown, and their commits listed in a view `height` rows
+    /// tall.
+    pub fn start_found(
+        &mut self,
+        id: &str,
+        commits: &Commits,
+        since: &str,
+        start: Result<String, String>,
+        height: usize,
+    ) -> Result<(), String> {
+        let Some(review) = self.review_mut(id) else {
+            return Ok(());
+        };
+        let found = review.start_found(commits, since, start);
+        if found.is_err() {
+            self.list_commits(height);
+        }
+        found
+    }
+
+    /// Takes in which files of pull request `id` are viewed, or none if they couldn't be loaded.
+    pub fn viewed_loaded(
+        &mut self,
+        id: &str,
+        viewed: Option<BTreeMap<String, ViewedState>>,
+    ) -> Option<Command> {
+        self.review_mut(id)?.viewed_loaded(viewed)
+    }
+
+    /// Takes in whether `marks` of files of pull request `id` were saved.
+    pub fn marked(&mut self, id: &str, marks: usize, is_saved: bool) -> Option<Command> {
+        self.review_mut(id)?.marked(marks, is_saved)
     }
 
     /// Fetches the selected pull request's commits, if they haven't been, then finds the files
@@ -567,11 +616,17 @@ impl Reviews {
         }
     }
 
-    pub fn fetched(&mut self, commits: &Commits, fetched: &Result<FetchedCommits, String>) {
+    pub fn fetched(
+        &mut self,
+        commits: &Commits,
+        fetched: &Result<FetchedCommits, String>,
+        height: usize,
+    ) {
         self.is_fetching = false;
         for known in self.known.values_mut() {
             known.review.fetched(commits, fetched);
         }
+        self.list_commits(height);
     }
 
     /// Takes the files that conflict in merging `tips`, or none if they couldn't be found.

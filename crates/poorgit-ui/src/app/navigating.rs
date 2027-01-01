@@ -309,8 +309,7 @@ impl App {
         let columns = self
             .diff_area(id)
             .map_or(0, |area| usize::from(area.width) / 3);
-        let diffs_files = self.diffs_files();
-        if let Some(merge) = self.diffs.merge_mut().filter(|_| diffs_files) {
+        if let Some(merge) = self.shown_merge_mut() {
             merge.scroll_sideways(|left| scroll(left, columns));
             return;
         }

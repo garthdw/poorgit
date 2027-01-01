@@ -73,8 +73,8 @@ impl App {
     fn start_filtering(&mut self, filter: LogFilter) -> Vec<Effect> {
         self.stop_applying_filter();
         self.statuses.start(APPLYING_FILTER);
-        let mut effects = vec![Effect::Core(self.panels.start_filtering(filter))];
-        effects.extend(self.filter_branch_commits());
+        let reads = self.panels.start_filtering(filter);
+        let mut effects: Vec<_> = reads.into_iter().map(Effect::Core).collect();
         self.focus_commits(|_, _, _| {});
         effects.extend(self.show_selected_diff());
         effects
@@ -86,12 +86,11 @@ impl App {
             return vec![];
         }
         self.stop_applying_filter();
-        self.panels.leave_half_screen();
-        let selected = self.panels.log_mut().stop_filtering();
+        let (selected, reload) = self.panels.stop_filtering();
         let height = self.panel_height(Panel::Commits);
         (self.panels.log_mut()).select_again(selected.as_ref(), height);
         let mut effects = self.show_selected_diff();
-        effects.extend(self.filter_branch_commits());
+        effects.extend(reload.map(Effect::Core));
         effects
     }
 
@@ -100,12 +99,6 @@ impl App {
         if self.panels.log().is_applying_filter() {
             self.statuses.stop(APPLYING_FILTER);
         }
-    }
-
-    /// Reads the commits shown of a branch again, as the filter has them.
-    fn filter_branch_commits(&mut self) -> Option<Effect> {
-        let filter = self.log_filter().cloned();
-        self.panels.filter_branch_commits(filter).map(Effect::Core)
     }
 
     /// Reads what the filter leaves again.

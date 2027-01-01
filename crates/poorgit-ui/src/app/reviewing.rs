@@ -148,17 +148,13 @@ impl App {
             && self.view(Panel::Branches) == View::ReviewFiles
     }
 
-    fn list_review_commits(&mut self) {
-        self.reviews.list_commits(self.panel_height(Panel::Commits));
-    }
-
     pub(super) fn review_commits_fetched(
         &mut self,
         commits: &reviews::Commits,
         fetched: &Result<FetchedCommits, String>,
     ) -> Vec<Effect> {
-        self.reviews.fetched(commits, fetched);
-        self.list_review_commits();
+        let height = self.panel_height(Panel::Commits);
+        self.reviews.fetched(commits, fetched, height);
         if self.is_reviewing() {
             return self.show_selected_diff();
         }
@@ -207,8 +203,8 @@ impl App {
     }
 
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
-    pub(super) fn recheck_reviews(&mut self) -> Vec<Effect> {
-        if self.reviews.start_listing() {
+    pub(super) fn recheck_reviews(&mut self, only_for_list: bool) -> Vec<Effect> {
+        if self.reviews.start_listing(only_for_list) {
             vec![Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         } else {
             vec![]
@@ -222,11 +218,7 @@ impl App {
         if !is_listed || self.is_reading_review() || self.reviews.lacks_remote() {
             return vec![];
         }
-        let effects = self.recheck_reviews();
-        if !effects.is_empty() {
-            self.reviews.only_for_list();
-        }
-        effects
+        self.recheck_reviews(true)
     }
 
     /// Whether a pull request is being read, which would go from the screen if a list loaded
@@ -303,10 +295,8 @@ impl App {
     }
 
     pub(super) fn show_changes(&mut self, id: &str, since: Option<String>) -> Vec<Effect> {
-        if let Some(review) = self.reviews.review_mut(id) {
-            review.show_since(since);
-        }
-        self.list_review_commits();
+        let height = self.panel_height(Panel::Commits);
+        self.reviews.show_since(id, since, height);
         self.show_selected_diff()
     }
 
@@ -317,11 +307,9 @@ impl App {
         since: &str,
         start: Result<String, String>,
     ) -> Vec<Effect> {
-        let review = self.reviews.review_mut(id);
-        let found = review.map(|review| review.start_found(commits, since, start));
-        if let Some(Err(error)) = found {
+        let height = self.panel_height(Panel::Commits);
+        if let Err(error) = (self.reviews).start_found(id, commits, since, start, height) {
             self.alert(error);
-            self.list_review_commits();
         }
         if self.is_reviewing() {
             self.show_selected_diff()
@@ -1092,7 +1080,7 @@ impl App {
 
     pub(super) fn open_review_files(&mut self) -> Vec<Effect> {
         self.reviews.open_files(self.commit_tree_options());
-        self.list_review_commits();
+        self.reviews.list_commits(self.panel_height(Panel::Commits));
         self.show_in_order(View::ReviewFiles)
     }
 
@@ -1133,7 +1121,7 @@ impl App {
                     .is_some_and(|merge| merging::has_moved(listed, &pull_request, merge));
                 self.offer_merges(&pull_request, merges);
                 if has_moved {
-                    return self.recheck_reviews();
+                    return self.recheck_reviews(false);
                 }
             }
             Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
@@ -1152,8 +1140,7 @@ impl App {
         if let Err(error) = &viewed {
             self.notice = Some(error.clone());
         }
-        let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.viewed_loaded(viewed.ok()));
+        let load = self.reviews.viewed_loaded(id, viewed.ok());
         let mut effects: Vec<_> = load.into_iter().map(Effect::Core).collect();
         effects.extend(self.load_review_files());
         effects
@@ -1168,8 +1155,7 @@ impl App {
         for _ in 0..marks {
             self.statuses.stop(SAVING_VIEWED);
         }
-        let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.marked(marks, result.is_ok()));
+        let load = self.reviews.marked(id, marks, result.is_ok());
         if let Err(error) = result {
             self.alert(error);
         }

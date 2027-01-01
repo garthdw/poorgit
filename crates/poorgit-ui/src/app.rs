@@ -824,13 +824,8 @@ impl App {
         let answering = self.popups.question().filter(|_| typed);
         let mut effects = self.handle(message);
         self.keep_selections_in_view(panel_heights);
-        if typed {
-            self.popups
-                .expect(effects.iter().any(Effect::answers_with_popup));
-        }
-        self.popups.end_menu_filter();
-        let unexpected = self.popups.take_unexpected() && !typed;
-        let free = self.popups.shown().is_none();
+        let asked_for = typed.then(|| effects.iter().any(Effect::answers_with_popup));
+        let before = self.popups.handled(asked_for);
         effects.extend(self.open_waiting());
         if effects.iter().any(|effect| {
             matches!(effect, Effect::Core(Command::Change(change))
@@ -839,10 +834,8 @@ impl App {
             self.changed_since_syncs();
         }
         self.answer_questions(&mut effects, answering);
-        if unexpected || (free && self.popups.shown().is_some()) {
-            effects.push(Effect::GiveTimeToRead(self.popups.give_time_to_read()));
-        }
-        self.popups.settle();
+        let opened = self.popups.opened_waiting(&before);
+        effects.extend(opened.map(Effect::GiveTimeToRead));
         // Out of the normal screen mode, the windows move as focus does, and a diff is laid out
         // to its pane's width: one on screen renders again once that has changed.
         let shown = PaneId::ALL
@@ -927,7 +920,7 @@ impl App {
             Message::EditorFound(command) => {
                 return vec![Effect::GiveTerminal(TerminalUser::Editor(command))];
             }
-            Message::RecheckReviews => return self.recheck_reviews(),
+            Message::RecheckReviews => return self.recheck_reviews(false),
             Message::PopupRead(popup) => self.popups.read(popup),
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
             Message::Copied { what, result } => match result {

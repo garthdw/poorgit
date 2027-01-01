@@ -35,7 +35,7 @@ A `DiffRequest` between commits with `hides_generated` leaves those files out. T
 
 - **A commit in the commits panel** (`Source::Commit`) isn't covered, as moving through commits would look for the files of each.
 - **The desktop app** has a Show Generated checkbox above the diff, which goes back to off for the next commit, branch or pull request (`PoorgitModel.showsGenerated`). Going to a comment on a generated file turns it on, as the diff has no row for it otherwise.
-- **`<ctrl+g>`** in the TUI keeps the range whose generated files are shown (`Diffs::generated_shown`), so another starts with them left out.
+- **`<ctrl+g>`** in the TUI keeps the range whose generated files are shown (`Diffs::generated_shown` in `poorgit-ui`), so another starts with them left out.
 
 ## Checking out
 

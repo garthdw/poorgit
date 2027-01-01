@@ -23,6 +23,14 @@ use crate::widgets::message_box::MessageBox;
 use crate::widgets::{Outcome, text_field};
 use crate::{consumers, layout, pane};
 
+/// How the popups were once a message had been handled.
+pub struct Handled {
+    /// Whether one opened that no key asked for.
+    came_unexpectedly: bool,
+    /// Whether none was in use.
+    was_free: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Popups {
     shown: Option<Asking<Popup>>,
@@ -184,15 +192,34 @@ impl Popups {
         self.unasked = None;
     }
 
-    /// Takes note of whether the key just pressed started what answers with a popup.
-    pub fn expect(&mut self, asked_for: bool) {
-        self.asked_for = asked_for;
+    /// Takes stock once a message has been handled, before those that wait are opened. After a key
+    /// or the mouse, `asked_for` is whether that started what answers with a popup.
+    pub fn handled(&mut self, asked_for: Option<bool>) -> Handled {
+        if let Some(asked_for) = asked_for {
+            self.asked_for = asked_for;
+        }
+        self.end_menu_filter();
+        let came_unexpectedly = std::mem::take(&mut self.arrived) && !self.is_expected();
+        Handled {
+            came_unexpectedly: came_unexpectedly && asked_for.is_none(),
+            was_free: self.shown.is_none(),
+        }
     }
 
-    /// Whether a popup has opened since this was last called that doesn't answer the last key
-    /// pressed.
-    pub fn take_unexpected(&mut self) -> bool {
-        std::mem::take(&mut self.arrived) && !self.is_expected()
+    /// Once those that waited have been opened, holds keys back from a popup that nobody was ready
+    /// for, giving the number to call `read` with when it has been read.
+    pub fn opened_waiting(&mut self, before: &Handled) -> Option<u64> {
+        let must_be_read = before.came_unexpectedly || (before.was_free && self.shown.is_some());
+        let number = must_be_read.then(|| {
+            self.opened += 1;
+            self.opened
+        });
+        // With none left in use, the next takes keys at once, whatever worked it out.
+        if self.shown.is_none() {
+            self.read_all();
+            self.planned = None;
+        }
+        number
     }
 
     /// Whether the popup in use answers the last key pressed.
@@ -222,14 +249,6 @@ impl Popups {
             self.wait(Waiting::Plan(Box::new(plan)));
         }
         false
-    }
-
-    /// With no popup left in use, has the next take keys at once, whatever worked it out.
-    pub fn settle(&mut self) {
-        if self.shown.is_none() {
-            self.read_all();
-            self.planned = None;
-        }
     }
 
     pub fn prompt(&self) -> Option<&SearchPrompt> {
@@ -266,7 +285,7 @@ impl Popups {
     }
 
     /// Closes the prompt that filters a menu, once the menu has closed.
-    pub fn end_menu_filter(&mut self) {
+    fn end_menu_filter(&mut self) {
         if !matches!(self.shown(), Some(Popup::Menu(_))) {
             self.prompt
                 .take_if(|prompt| prompt.searched == Searched::Menu);
@@ -787,13 +806,6 @@ impl Popups {
         self.unanswered
             .extract_if(.., |question| !asked.contains(question))
             .collect()
-    }
-
-    /// Holds keys back from the popup in use until it has been read, giving the number to call
-    /// `read` with then.
-    pub fn give_time_to_read(&mut self) -> u64 {
-        self.opened += 1;
-        self.opened
     }
 
     pub fn read(&mut self, opened: u64) {

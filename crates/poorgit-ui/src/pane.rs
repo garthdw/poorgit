@@ -1046,10 +1046,15 @@ impl DiffPane {
         let Some(selection) = self.selection else {
             return vec![];
         };
-        let mode = selection.carried_mode();
-        let rows = self.select_rows();
-        let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
+        let (ordinal, mode) = self.change_at(selection, selection.rows().end);
         self.select_change(ordinal, mode, page)
+    }
+
+    /// The place among the changes of row `row`, and the mode that `selection` carries on in there.
+    pub fn change_at(&self, selection: Selection, row: usize) -> (usize, selection::Mode) {
+        let mode = selection.carried_mode();
+        let ordinal = selection::change_ordinal(&self.select_rows(), row, mode);
+        (ordinal, mode)
     }
 
     /// Moves the selection, or the view where there is nothing to select, in a view `page` rows

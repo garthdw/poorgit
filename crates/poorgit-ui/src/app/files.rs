@@ -353,6 +353,11 @@ impl App {
         self.diffs.merge().filter(|_| self.diffs_files())
     }
 
+    pub(super) fn shown_merge_mut(&mut self) -> Option<&mut MergeView> {
+        let diffs_files = self.diffs_files();
+        self.diffs.merge_mut().filter(|_| diffs_files)
+    }
+
     /// Shows the conflicts read from `path`, if it is still selected, or its diff once it has
     /// none left.
     pub(super) fn conflicts_loaded(
@@ -380,27 +385,24 @@ impl App {
     /// Does `key` in the merge conflicts view, as lazygit's merge conflicts panel does.
     pub(super) fn merge_act(&mut self, key: MergeKey) -> Vec<Effect> {
         let page = self.page(PaneId::Main);
-        let diffs_files = self.diffs_files();
-        let Some(merge) = self.diffs.merge_mut().filter(|_| diffs_files) else {
+        let Some(merge) = self.shown_merge_mut() else {
             return vec![];
         };
-        let path = merge.picker.path.clone();
+        let path = merge.picker().path.clone();
         let written = match key {
-            MergeKey::PickHunk => merge.picker.resolve(merge.picker.pick()),
-            MergeKey::PickBoth => merge.picker.resolve(Pick::Both),
-            MergeKey::Undo => merge.picker.undo(),
+            MergeKey::PickHunk => merge.resolve(merge.picker().pick(), page),
+            MergeKey::PickBoth => merge.resolve(Pick::Both, page),
+            MergeKey::Undo => merge.undo(page),
             MergeKey::PrevHunk | MergeKey::NextHunk => {
-                merge.picker.step_hunk(key == MergeKey::NextHunk);
-                merge.scroll_to_selection(page);
+                merge.step_hunk(key == MergeKey::NextHunk, page);
                 return vec![];
             }
             MergeKey::PrevConflict | MergeKey::NextConflict => {
-                merge.picker.step_conflict(key == MergeKey::NextConflict);
-                merge.scroll_to_selection(page);
+                merge.step_conflict(key == MergeKey::NextConflict, page);
                 return vec![];
             }
             MergeKey::Edit => {
-                let line = Some(merge.picker.selected_line());
+                let line = Some(merge.picker().selected_line());
                 return vec![Effect::Edit {
                     paths: vec![path],
                     line,
@@ -416,8 +418,7 @@ impl App {
         let Some(content) = written else {
             return vec![];
         };
-        merge.scroll_to_selection(page);
-        let resolved = !merge.picker.has_conflicts();
+        let resolved = !merge.picker().has_conflicts();
         let mut effects = self.send_change(Change::WriteFile { path, content });
         // As lazygit, the last conflict resolved goes back to the files.
         if resolved {

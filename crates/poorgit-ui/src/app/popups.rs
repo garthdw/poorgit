@@ -692,7 +692,7 @@ impl App {
                 vec![]
             }
             Chosen::MergeTool => self.send_change(Change::Commit(CommitOp::MergeTool)),
-            Chosen::ViewCommits(of) => vec![self.open_commits(of)],
+            Chosen::ViewCommits(of) => vec![Effect::Core(self.panels.read_branch_commits(of))],
             Chosen::DeleteBranches(upstreams) => self.delete_branches(upstreams),
             Chosen::DeleteRemoteBranches(branches) => {
                 self.confirm_remote_deletion(branches);

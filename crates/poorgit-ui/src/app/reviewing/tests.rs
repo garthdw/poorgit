@@ -101,7 +101,7 @@ fn shows_the_pull_requests_cached_while_they_are_loaded() {
     );
     assert!(!app.reviews.awaits_list());
     assert!(
-        app.reviews.list().items.len() == 2 && !app.reviews.start_listing(),
+        app.reviews.list().items.len() == 2 && !app.reviews.start_listing(false),
         "still loading"
     );
     key(&mut app, "j");

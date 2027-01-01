@@ -301,17 +301,14 @@ impl App {
             ..
         } = &op
         {
-            self.panels.commit_selection_mut().collapse_to_top();
+            self.panels.collapse_commits();
         }
         if let RebaseOp::Onto(_) = &op
             && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
         {
             self.marked_base = None;
         }
-        let (len, height) = (
-            self.panels.commits().listed.items.len(),
-            self.panel_height(Panel::Commits),
-        );
+        let height = self.panel_height(Panel::Commits);
         match result {
             Ok(()) => {
                 // Its todos are there to be changed.
@@ -325,10 +322,10 @@ impl App {
                     self.panels.select_first_branch();
                 }
                 if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
-                    self.panels.commit_selection_mut().shift(by, len, height);
+                    self.panels.shift_commits(by, height);
                 }
                 if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
-                    (self.panels.commit_selection_mut()).shrink_range(references.len());
+                    self.panels.shrink_commit_range(references.len());
                 }
                 // The lines taken out of the commit are gone from its diff.
                 if self.main_focused()
@@ -349,7 +346,7 @@ impl App {
                 }
                 // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
                 if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                    (self.panels.commit_selection_mut()).select_only(0, len, height);
+                    self.panels.select_commit(0, height);
                 }
             }
             Err(RebaseFailure::Conflicts { operation, .. }) => {
@@ -1252,15 +1249,8 @@ impl App {
         };
         let mut effects = Vec::new();
         if let Some(direction) = drag.autoscroll.direction(generation) {
-            let (len, height) = (
-                self.panels.commits().listed.items.len(),
-                self.panel_height(Panel::Commits),
-            );
-            let before = self.panels.commits().listed.list.offset;
-            if drag.can_scroll(direction) {
-                (self.panels.commit_selection_mut()).scroll(direction, len, height);
-            }
-            if self.panels.commits().listed.list.offset == before {
+            let height = self.panel_height(Panel::Commits);
+            if !drag.can_scroll(direction) || !self.panels.scroll_commits(direction, height) {
                 drag.autoscroll.cancel();
             } else {
                 drag.destination = self.drag_destination(&drag, drag.autoscroll.pointer());
@@ -1287,8 +1277,7 @@ impl App {
             self.panel_height(Panel::Commits),
         );
         if !drag.moved {
-            let list = self.panels.commit_selection_mut();
-            list.select_only(drag.pressed, len, height);
+            self.panels.select_commit(drag.pressed, height);
             return self.show_selected_diff();
         }
         let Some(destination) = drag.destination else {
@@ -1315,7 +1304,7 @@ impl App {
         let moved = isize::try_from(start).unwrap_or(isize::MAX)
             - isize::try_from(drag.start).unwrap_or(isize::MAX);
         if moved != 0 {
-            self.panels.commit_selection_mut().shift(moved, len, height);
+            self.panels.shift_commits(moved, height);
         }
         let destination = Destination {
             index: destination.index.saturating_add_signed(moved),

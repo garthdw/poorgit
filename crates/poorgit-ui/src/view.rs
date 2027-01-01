@@ -561,7 +561,7 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         draw_scrollbar(
             frame,
             area,
-            merge.picker.lines().len(),
+            merge.picker().lines().len(),
             merge.offset(),
             border,
         );
@@ -1034,7 +1034,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
     let inner = inner(area);
     let markers = Style::new().fg(app.theme.palette.red);
     let lines: Vec<Line> = merge
-        .picker
+        .picker()
         .lines()
         .into_iter()
         .enumerate()
@@ -1042,7 +1042,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         .take(usize::from(inner.height))
         .map(|(index, line)| {
             let style = if merge
-                .picker
+                .picker()
                 .conflicts()
                 .iter()
                 .any(|conflict| conflict.is_marker(index))
@@ -1056,7 +1056,11 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
-    let Some(selected) = merge.picker.selected_lines().filter(|_| app.main_focused()) else {
+    let Some(selected) = merge
+        .picker()
+        .selected_lines()
+        .filter(|_| app.main_focused())
+    else {
         return;
     };
     for row in selected {

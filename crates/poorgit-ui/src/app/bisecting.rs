@@ -236,8 +236,7 @@ impl App {
         let look_at = self.repository.bisect_refreshed(bisect).map(str::to_owned);
         if let Some(place) = look_at.and_then(|hash| self.position_of(&hash)) {
             let height = self.panel_height(Panel::Commits);
-            let len = self.panels.commits().listed.items.len();
-            (self.panels.commit_selection_mut()).select_only(place, len, height);
+            self.panels.select_commit(place, height);
         }
     }
 }
