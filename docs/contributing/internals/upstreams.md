@@ -33,7 +33,7 @@ git is given upstreams by their full names, so that no tag is taken for one.
 
 ## Pulling a diverged branch
 
-With neither `pull.rebase` nor `pull.ff` set, git refuses to pull a branch that has diverged from its upstream. lazygit shows git's error. poorgit tells it by the error's text (`Diverged`), as git has no exit code for it, and offers to pull again with `--no-rebase` or `--rebase`. It asks each time rather than writing to git's config.
+With neither `pull.rebase` nor `pull.ff` set, git refuses to pull a branch that has diverged from its upstream. lazygit shows git's error. poorgit tells it by the error's text (`PullError::Diverged`), as git has no exit code for it, and offers to pull again with `--no-rebase` or `--rebase`. It asks each time rather than writing to git's config.
 
 ## Divergence
 

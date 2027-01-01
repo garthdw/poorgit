@@ -3491,12 +3491,7 @@ fn forces_a_checkout_once_what_it_loses_is_accepted() -> Result<()> {
     scratch.write("untracked", "mine")?;
     let repo = open_repo(scratch.path())?;
 
-    let refused = repo
-        .branches()
-        .force_checkout("topic", &[])
-        .err()
-        .context("forced")?;
-    let WouldLose(losses) = refused.downcast()?;
+    let losses = would_lose(repo.branches().force_checkout("topic", &[]));
     assert_eq!(
         losses,
         [
@@ -3534,7 +3529,10 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
             .checkout("topic", &[])
             .err()
             .context("checked out over them")?;
-        assert!(refused.is::<ChangesInTheWay>(), "{advises}: {refused:#}");
+        assert!(
+            matches!(refused, CheckoutError::ChangesInTheWay(_)),
+            "{advises}: {refused:#}"
+        );
     }
     let repo = open_repo(scratch.path())?;
     repo.stash()
@@ -3553,16 +3551,16 @@ fn tells_changes_in_the_way_of_a_checkout_and_carries_them_across() -> Result<()
         .checkout("nope", &[])
         .err()
         .context("checked out nothing")?;
-    assert!(!other.is::<ChangesInTheWay>(), "{other:#}");
+    assert!(matches!(other, CheckoutError::Other(_)), "{other:#}");
     Ok(())
 }
 
 /// What was said would be lost, if it was for that that `refused` failed.
-fn would_lose(refused: Result<()>) -> Vec<DiscardLoss> {
-    refused
-        .err()
-        .and_then(|error| error.downcast::<WouldLose>().ok())
-        .map_or_else(Vec::new, |WouldLose(losses)| losses)
+fn would_lose(refused: Result<(), CheckoutError>) -> Vec<DiscardLoss> {
+    match refused {
+        Err(CheckoutError::WouldLose(losses)) => losses,
+        _ => Vec::new(),
+    }
 }
 
 #[test]
@@ -3619,7 +3617,10 @@ fn asks_before_a_checkout_overwrites_ignored_files() -> Result<()> {
         .checkout("topic", &lost)
         .err()
         .context("checked out over changes")?;
-    assert!(refused.is::<ChangesInTheWay>(), "{refused:#}");
+    assert!(
+        matches!(refused, CheckoutError::ChangesInTheWay(_)),
+        "{refused:#}"
+    );
     assert_eq!(head_name(scratch.path())?, "main");
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("local.conf"))?,
@@ -3655,7 +3656,10 @@ fn leaves_untracked_files_in_the_way_to_the_user() -> Result<()> {
             .checkout("topic", accepted)
             .err()
             .context("checked out over it")?;
-        assert!(!refused.is::<WouldLose>(), "git can't be told to");
+        assert!(
+            !matches!(refused, CheckoutError::WouldLose(_)),
+            "git can't be told to"
+        );
         assert!(format!("{refused:#}").contains("new"), "{refused:#}");
     }
     Ok(())
