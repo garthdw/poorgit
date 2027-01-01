@@ -79,7 +79,7 @@ pub async fn run(
     });
     let shown = app.command_log.shown() && !state.hide_command_log;
     app.command_log.set_shown(shown);
-    app.shell_commands = state.shell_commands;
+    app.popups.restore_shell_commands(state.shell_commands);
     app.notice = (!notices.is_empty()).then(|| notices.join("; "));
     let mouse = app.config.gui.mouse_events;
     let mut terminal = enter_terminal(mouse)?;

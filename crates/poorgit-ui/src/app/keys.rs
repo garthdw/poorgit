@@ -1163,7 +1163,7 @@ mod tests {
             ),
             "{effects:?}"
         );
-        assert!(app.popups.shown().is_none() && app.prompt.is_none());
+        assert!(app.popups.shown().is_none() && app.popups.prompt().is_none());
     }
 
     /// The fork's `PasteIntoKeybindingsMenu`.
@@ -1201,11 +1201,11 @@ mod tests {
             _ => None,
         };
         assert_eq!(selected(&app), Some(1));
-        assert!(app.prompt.is_none());
+        assert!(app.popups.prompt().is_none());
         key(&mut app, "s");
         key(&mut app, "j");
         assert_eq!(
-            app.prompt.as_ref().map(|prompt| prompt.input.text()),
+            app.popups.prompt().map(|prompt| prompt.input.text()),
             Some("sj")
         );
     }
@@ -1223,11 +1223,11 @@ mod tests {
         };
         assert_eq!(selected(&app), Some(1));
         assert_eq!(
-            app.prompt.as_ref().map(|prompt| prompt.input.text()),
+            app.popups.prompt().map(|prompt| prompt.input.text()),
             Some("s")
         );
         key(&mut app, "<esc>");
-        assert!(app.prompt.is_none());
+        assert!(app.popups.prompt().is_none());
         let Some(Popup::Menu(menu)) = app.popups.shown() else {
             panic!("the menu stays open");
         };

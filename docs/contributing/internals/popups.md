@@ -30,4 +30,6 @@ The side panels have two of their own: `panel_list`, a list with its count, scro
 
 What a popup says comes from what it holds, in `popup.rs`: `Menu::rows` has a menu's headings and items, and `Confirmed::text` a question with what goes above it. `view.rs` draws them, and keys that move or scroll use them too.
 
-`Popups` keeps the popup in use and those that wait. Each has the number of the question it asks, if it answers an `Asked` ([changes](core.md#changes)): the first popup shown or made to wait while the event is handled takes it. Once no popup has the number, `App::answer_questions` answers the question.
+`Popups` keeps the popup in use and those that wait, the search prompt, and what was typed before: commit messages not used, shell commands and searches. Only it changes what a popup holds. `Popups::key` takes the keys of the one in use and gives an `Answer`, such as `Confirmed` or `Chosen`, which `App::answered` acts on.
+
+Each popup has the number of the question it asks, if it answers an `Asked` ([changes](core.md#changes)): the first popup shown or made to wait while the event is handled takes it. Once no popup has the number, `App::answer_questions` answers the question.

@@ -761,46 +761,19 @@ impl App {
         })
     }
 
-    /// A key while the consumers popup is open: moving, opening a consumer in the editor,
-    /// changing the depth, or closing it.
-    pub(super) fn consumers_key(&mut self, key: &Key) -> Vec<Effect> {
-        let height = layout::popup_rows(self.body_area());
-        let Some(Popup::Consumers(popup)) = self.popups.shown_mut() else {
-            return vec![];
-        };
-        let keys = &self.config.keybinding.universal;
-        let prompt = popup.prompt_rows();
-        let selected = popup.list().key(keys, key, prompt + popup.selected, height);
-        let outcome = if let Some(row) = selected {
-            popup.selected = row - prompt;
-            consumers::Outcome::Stay
-        } else if keys.confirm.contains(key) {
-            popup.confirm()
-        } else if *key == consumers::DEPTH_KEY {
-            consumers::Outcome::Find(popup.request.deeper())
-        } else if keys.return_.contains(key) || keys.quit.contains(key) {
-            consumers::Outcome::Close
-        } else {
-            consumers::Outcome::Stay
-        };
+    /// Opens the consumer picked in the editor, or looks for others.
+    pub(super) fn consumer_picked(&mut self, outcome: consumers::Outcome) -> Vec<Effect> {
         match outcome {
-            consumers::Outcome::Stay => vec![],
-            consumers::Outcome::Close => {
-                self.popups.close();
-                vec![]
-            }
-            consumers::Outcome::Edit { path, line } => {
-                self.popups.close();
-                vec![Effect::Edit {
-                    paths: vec![path],
-                    line: Some(line),
-                    // A report may name a file deleted since.
-                    diff: Some(OfDiff {
-                        worktree: None,
-                        version: FileVersion::WorkingTree,
-                    }),
-                }]
-            }
+            consumers::Outcome::Close => vec![],
+            consumers::Outcome::Edit { path, line } => vec![Effect::Edit {
+                paths: vec![path],
+                line: Some(line),
+                // A report may name a file deleted since.
+                diff: Some(OfDiff {
+                    worktree: None,
+                    version: FileVersion::WorkingTree,
+                }),
+            }],
             consumers::Outcome::Find(request) => {
                 self.statuses.start(FINDING_CONSUMERS);
                 vec![Effect::Core(Command::FindConsumers(request))]

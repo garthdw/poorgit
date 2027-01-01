@@ -217,12 +217,16 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled(notice.as_str(), Style::new().fg(app.theme.palette.red)),
             Span::raw(" "),
         ]),
-        None if app.menu_filter().is_some() => footer.extend(hints(app, hints_width)),
-        None if app.prompt.is_some() => {}
+        None if app.popups.menu_filter().is_some() => footer.extend(hints(app, hints_width)),
+        None if app.popups.prompt().is_some() => {}
         None => footer.extend(search_status(app).unwrap_or_else(|| hints(app, hints_width))),
     }
     let footer = Line::from(footer);
-    if let Some(prompt) = app.prompt.as_ref().filter(|_| app.menu_filter().is_none()) {
+    if let Some(prompt) = app
+        .popups
+        .prompt()
+        .filter(|_| app.popups.menu_filter().is_none())
+    {
         let width = u16::try_from(footer.width()).unwrap_or(u16::MAX);
         let [status, input] =
             Layout::horizontal([Constraint::Length(width), Constraint::Min(30)]).areas(area);
@@ -1279,7 +1283,7 @@ fn draw_menu(frame: &mut Frame, app: &App, options: &[KeyOption], menu: &Menu, a
         .with_place(Some(format!("{selected} of {len}")))
         .draw(frame, popup);
     draw_list(frame, &app.theme, popup, lines, selected_row, border);
-    if let Some(prompt) = app.menu_filter() {
+    if let Some(prompt) = app.popups.menu_filter() {
         let by_key = key_width.is_some();
         draw_menu_filter(frame, app, prompt, by_key, popup, filter_row, border);
     }

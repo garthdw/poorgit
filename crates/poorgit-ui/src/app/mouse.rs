@@ -32,7 +32,7 @@ impl App {
     /// As lazygit: a click focuses what is under the pointer and selects the row it is on, and
     /// the wheel scrolls the pane under the pointer, leaving the selection where it is.
     pub(super) fn mouse(&mut self, kind: Mouse, position: Position) -> Vec<Effect> {
-        if self.prompt.is_some() {
+        if self.popups.prompt().is_some() {
             return vec![];
         }
         if kind == Mouse::Click {
