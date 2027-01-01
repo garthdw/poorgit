@@ -14,7 +14,8 @@ use crate::app::tests::{
     listed_paths, menu_labels, merging_app, mouse, order_files, rebase_effect, refresh_during,
     render_request, rendered, renders, rows, shown_status, stash_effect, tracking, type_text,
 };
-use crate::app::{Focus, Message, Mouse};
+use crate::app::{Message, Mouse};
+use crate::panels::Focus;
 
 #[test]
 fn diffs_staged_untracked_and_directory_changes() {
@@ -913,7 +914,7 @@ fn finds_conflicts_by_the_files_marker_size() {
         path: "a".into(),
         result: Ok("<<<<<<<<<< HEAD\nours\n==========\ntheirs\n>>>>>>>>>> topic\n".into()),
     }));
-    assert!((app.diffs.merge()).is_some_and(|merge| merge.picker.has_conflicts()));
+    assert!((app.diffs.merge()).is_some_and(|merge| merge.picker().has_conflicts()));
     app.update(Message::Core(Event::ConflictsLoaded {
         path: "a".into(),
         result: Ok(CONFLICTED.into()),
@@ -932,7 +933,7 @@ fn shows_a_conflicted_files_conflicts_and_resolves_them_a_hunk_at_a_time() {
     key(&mut app, "<enter>");
     assert!(app.main_focused(), "enter goes into the conflicts");
     key(&mut app, "<down>");
-    let pick = app.diffs.merge().map(|merge| merge.picker.pick());
+    let pick = app.diffs.merge().map(|merge| merge.picker().pick());
     assert_eq!(pick, Some(Pick::Bottom));
     let effects = key(&mut app, "<space>");
     assert_eq!(

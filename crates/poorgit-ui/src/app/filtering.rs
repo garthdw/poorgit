@@ -20,7 +20,7 @@ impl App {
     /// lazygit's `FilteringMenuAction`.
     pub(super) fn open_filter_menu(&mut self) {
         let mut offered = Vec::new();
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::Files | View::CommitFiles => offered.extend(
                 (self.focused_node().map(|node| node.path().to_owned()))
                     .filter(|path| !path.is_empty() && path != ".")
@@ -73,8 +73,8 @@ impl App {
     fn start_filtering(&mut self, filter: LogFilter) -> Vec<Effect> {
         self.stop_applying_filter();
         self.statuses.start(APPLYING_FILTER);
-        let mut effects = vec![Effect::Core(self.panels.start_filtering(filter))];
-        effects.extend(self.filter_branch_commits());
+        let reads = self.panels.start_filtering(filter);
+        let mut effects: Vec<_> = reads.into_iter().map(Effect::Core).collect();
         self.focus_commits(|_, _, _| {});
         effects.extend(self.show_selected_diff());
         effects
@@ -86,12 +86,11 @@ impl App {
             return vec![];
         }
         self.stop_applying_filter();
-        self.panels.leave_half_screen();
-        let selected = self.panels.log_mut().stop_filtering();
+        let (selected, reload) = self.panels.stop_filtering();
         let height = self.panel_height(Panel::Commits);
         (self.panels.log_mut()).select_again(selected.as_ref(), height);
         let mut effects = self.show_selected_diff();
-        effects.extend(self.filter_branch_commits());
+        effects.extend(reload.map(Effect::Core));
         effects
     }
 
@@ -100,12 +99,6 @@ impl App {
         if self.panels.log().is_applying_filter() {
             self.statuses.stop(APPLYING_FILTER);
         }
-    }
-
-    /// Reads the commits shown of a branch again, as the filter has them.
-    fn filter_branch_commits(&mut self) -> Option<Effect> {
-        let filter = self.log_filter().cloned();
-        self.panels.filter_branch_commits(filter).map(Effect::Core)
     }
 
     /// Reads what the filter leaves again.
@@ -129,8 +122,7 @@ impl App {
 
     /// Whether commit `hash` is among those read, listed or not.
     pub(super) fn is_known_commit(&self, hash: &str) -> bool {
-        let mut all = self.all_commits().listed.items.iter();
-        all.any(|commit| commit.hash == hash) || self.position_of(hash).is_some()
+        self.all_commits().position_of(hash).is_some() || self.position_of(hash).is_some()
     }
 
     pub(super) fn filtered_commits_loaded(
@@ -141,20 +133,18 @@ impl App {
     ) -> Vec<Effect> {
         let height = self.panel_height(Panel::Commits);
         let was_applying = self.panels.log().is_applying_filter();
-        let Some((taken_in, stale)) =
-            (self.panels.log_mut()).filtered(filter, limit, result, height)
-        else {
+        let Some(filtered) = (self.panels.log_mut()).filtered(filter, limit, result, height) else {
             return vec![];
         };
         if was_applying {
             self.statuses.stop(APPLYING_FILTER);
         }
-        if let Err(error) = taken_in {
+        if let Some(error) = filtered.error {
             self.notice = Some(error);
         }
         let mut effects = self.show_selected_diff();
         effects.extend(self.go_to_awaited_match(View::Commits));
-        if stale {
+        if filtered.is_stale {
             effects.extend(self.refresh_filtered());
         }
         effects
@@ -201,7 +191,7 @@ impl App {
                 | RebaseAction::Fixup
                 | RebaseAction::MoveDown
                 | RebaseAction::MoveUp,
-            ) if self.view(self.panels.focused()) == View::Commits => {
+            ) if self.focused_view() == View::Commits => {
                 "This is about the commit next to the selected one"
             }
             Action::Commit(CommitAction::BisectOptions) => "A bisect goes from commit to commit",
@@ -219,7 +209,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use poorgit_config::ScreenMode;
-    use poorgit_core::{COMMIT_LIMIT, Command, DiffRange, Event, Snapshot, Source};
+    use poorgit_core::{COMMIT_LIMIT, Command, CommitsOf, DiffRange, Event, Snapshot, Source};
     use pretty_assertions::assert_eq;
 
     use super::super::tests::{
@@ -227,7 +217,7 @@ mod tests {
         empty_snapshot, file, files_read, git_commit, key, labels_shown, pending_request,
         selected_commit, type_text,
     };
-    use super::super::{CommitsOf, Message, Mode};
+    use super::super::{Message, Mode};
     use super::*;
 
     fn load(filter: &LogFilter, limit: Option<usize>) -> Effect {

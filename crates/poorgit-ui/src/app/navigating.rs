@@ -1,8 +1,9 @@
 //! Moving the focus, the selections and what the views show.
 
-use super::{App, Effect, Focus, cycle};
+use super::{App, Effect};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
+use crate::panels::{Focus, cycle};
 use crate::reviews;
 use crate::scrolling::Scroll;
 use crate::search::Match;
@@ -220,7 +221,7 @@ impl App {
         panel: Panel,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
-        let (left, diffed_files) = (self.view(self.panels.focused()), self.diffs_files());
+        let (left, diffed_files) = (self.focused_view(), self.diffs_files());
         let left_main = self.release_main();
         self.leave_command_log();
         self.panels.focus_panel(panel);
@@ -275,7 +276,7 @@ impl App {
             self.reviews.show_tab(tab);
             return vec![];
         }
-        if !(self.panels).cycle_tab(forward, self.capabilities.reviews) {
+        if !self.panels.cycle_tab(forward, self.capabilities.reviews) {
             return vec![];
         }
         let mut effects = self.show_selected_diff();
@@ -308,8 +309,7 @@ impl App {
         let columns = self
             .diff_area(id)
             .map_or(0, |area| usize::from(area.width) / 3);
-        let diffs_files = self.diffs_files();
-        if let Some(merge) = self.diffs.merge_mut().filter(|_| diffs_files) {
+        if let Some(merge) = self.shown_merge_mut() {
             merge.scroll_sideways(|left| scroll(left, columns));
             return;
         }

@@ -10,13 +10,14 @@ use poorgit_git::{File, ignore_refusal};
 use super::committing::rebase_command;
 use super::{
     Action, App, BranchAction, CommitAction, CommitFileAction, CopyAction, DiffAction, FileAction,
-    Focus, GlobalAction, Mode, Move, NO_COMMENTS, Navigation, PullRequestAction, RebaseAction,
+    GlobalAction, Mode, Move, NO_COMMENTS, Navigation, PullRequestAction, RebaseAction,
     RemoteAction, ReviewAction, TagAction, View, abort_title,
 };
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
 use crate::pane::PaneId;
+use crate::panels::Focus;
 use crate::popup::{Chosen, Menu, MenuItem, Popup};
 use crate::reviews;
 use crate::search::Searched;
@@ -210,7 +211,7 @@ impl App {
                 None,
             )]
         } else if !self.main_focused() {
-            self.view_keys(self.view(self.panels.focused()))
+            self.view_keys(self.focused_view())
         } else if let Some(tab) = self.review_page() {
             self.review_page_keys(tab)
         } else if self.shown_merge().is_some() {
@@ -256,7 +257,7 @@ impl App {
                 Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
-            Action::Copy(CopyAction::Selected) => Some(match self.view(self.panels.focused()) {
+            Action::Copy(CopyAction::Selected) => Some(match self.focused_view() {
                 View::Files | View::CommitFiles | View::ReviewFiles => "Copy path to clipboard",
                 View::LocalBranches | View::RemoteBranches => "Copy branch name to clipboard",
                 View::Tags => "Copy tag to clipboard",
@@ -359,7 +360,7 @@ impl App {
         {
             return Some(DISMISS_RANGE);
         }
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
                 Some(Mode::Comparing) => Some("Exit diff mode"),
@@ -510,7 +511,7 @@ impl App {
                 | Action::Copy(CopyAction::Selected | CopyAction::CommitMenu)
         ) || action == Action::PullRequest(PullRequestAction::Open)
             && matches!(
-                self.view(self.panels.focused()),
+                self.focused_view(),
                 View::LocalBranches | View::PullRequests
             );
         if acts_on_one
@@ -537,7 +538,7 @@ impl App {
                 | RebaseAction::Edit
                 | RebaseAction::Drop
                 | RebaseAction::Pick),
-            ) => (self.commit_rules()).edit(
+            ) => self.commit_rules().edit(
                 &self.panels.commits().listed.list.selected_range(),
                 rebase_command(action),
             ),
@@ -547,21 +548,19 @@ impl App {
             Action::Rebase(RebaseAction::AmendTo) => self
                 .commit_rules()
                 .amend(self.panels.commits().listed.list.selected),
-            Action::Commit(CommitAction::Copy)
-                if self.view(self.panels.focused()) == View::Commits =>
-            {
+            Action::Commit(CommitAction::Copy) if self.focused_view() == View::Commits => {
                 (self.commit_rules()).copy(&self.panels.commits().listed.list.selected_range())
             }
             Action::Rebase(RebaseAction::MarkBase) => {
                 (self.commit_rules()).mark_base(self.panels.commits().listed.list.selected)
             }
             Action::Branch(BranchAction::ResetToSelected)
-                if self.view(self.panels.focused()) == View::Commits =>
+                if self.focused_view() == View::Commits =>
             {
                 (self.commit_rules()).reset_to(self.panels.commits().listed.list.selected)
             }
             Action::Commit(CommitAction::Checkout) | Action::Branch(BranchAction::New)
-                if self.view(self.panels.focused()) == View::Commits =>
+                if self.focused_view() == View::Commits =>
             {
                 (self.commit_rules()).check_out(self.panels.commits().listed.list.selected)
             }
@@ -572,7 +571,7 @@ impl App {
                 rules::reset_to_upstream_refusal(self.checked_out_branch())
             }
             Action::Branch(BranchAction::Delete | BranchAction::FastForward)
-                if self.view(self.panels.focused()) == View::LocalBranches =>
+                if self.focused_view() == View::LocalBranches =>
             {
                 (self.panels.branches().selected_items().into_iter())
                     .find_map(rules::branch_refusal)
@@ -581,7 +580,7 @@ impl App {
                 BranchAction::ResetToSelected
                 | BranchAction::Rename
                 | BranchAction::UpstreamOptions,
-            ) if self.view(self.panels.focused()) == View::LocalBranches => {
+            ) if self.focused_view() == View::LocalBranches => {
                 rules::branch_refusal(self.panels.branches().selected()?)
             }
             Action::Branch(BranchAction::SetAsUpstream) => {
@@ -619,7 +618,7 @@ impl App {
                 .is_none()
                 .then_some("The selected file has no merge conflicts"),
             Action::Branch(BranchAction::RebaseOnto) => {
-                let is_local = self.view(self.panels.focused()) == View::LocalBranches;
+                let is_local = self.focused_view() == View::LocalBranches;
                 let branch = self.panels.branches().selected().filter(|_| is_local);
                 rules::rebase_onto_refusal(self.operation(), branch)
             }
@@ -658,7 +657,7 @@ impl App {
                 .pull_requests()
                 .line_refusal(self.pull_request_diff().as_ref()),
             Action::Branch(BranchAction::MergeIntoCurrent)
-                if self.view(self.panels.focused()) != View::RemoteBranches =>
+                if self.focused_view() != View::RemoteBranches =>
             {
                 rules::merge_refusal(self.panels.branches().selected()?)
             }
@@ -691,9 +690,10 @@ mod tests {
         empty_app, file, files_read, git_commit, hint_names, key, keybindings, log_render,
         merging_app, patch_status, rebasing_app, tracking, type_text,
     };
-    use crate::app::{BranchCommits, BranchesTab, Effect, Message};
+    use crate::app::{Effect, Message};
     use crate::commits::CommitList;
     use crate::list::List;
+    use crate::panels::{BranchCommits, BranchesTab};
 
     #[test]
     fn names_the_key_that_merges_a_pull_request_only_while_it_does() {
@@ -771,7 +771,7 @@ mod tests {
         ] {
             key(&mut app, panel);
             for (view, hints) in tabs {
-                assert_eq!(app.view(app.panels.focused()), view);
+                assert_eq!(app.focused_view(), view);
                 assert_eq!(hint_names(&app), hints, "{view:?}");
                 key(&mut app, "]");
             }
@@ -789,7 +789,7 @@ mod tests {
             branches: Vec::new(),
         });
         key(&mut app, "<enter>");
-        assert_eq!(app.view(app.panels.focused()), View::RemoteBranches);
+        assert_eq!(app.focused_view(), View::RemoteBranches);
         assert_eq!(hint_names(&app), ["Exit subview"]);
     }
 

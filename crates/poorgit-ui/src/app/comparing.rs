@@ -3,7 +3,8 @@
 use poorgit_core::{Command, DiffRange, Source};
 use poorgit_git::{Upstream, short_hash};
 
-use super::{App, CommitFiles, Effect, View};
+use super::{App, Effect, View};
+use crate::panels::CommitFiles;
 use crate::popup::{Chosen, Prompted};
 
 /// What the selected commit, branch or tag is compared with.
@@ -63,11 +64,6 @@ pub(super) fn between(from: Option<String>, to: String) -> Source {
 }
 
 impl CommitFiles {
-    /// What its commit is, or was last amended to.
-    pub fn newest_hash(&self) -> &String {
-        self.becomes.as_ref().unwrap_or(&self.hash)
-    }
-
     /// What the diffs of its files are of.
     pub(super) fn source(&self) -> Source {
         if self.compared {
@@ -86,7 +82,7 @@ impl App {
     pub(super) fn compared_range(&self) -> Option<DiffRange> {
         let comparison = self.comparison.as_ref()?;
         let with = comparison.commit.clone()?;
-        let selected = match self.view(self.panels.focused()) {
+        let selected = match self.focused_view() {
             View::LocalBranches => &self.panels.branches().selected()?.hash,
             View::RemoteBranches => &(self.panels.remote_branches()?.branches.selected())?.hash,
             View::Tags => &self.panels.tags().selected()?.hash,
@@ -106,7 +102,7 @@ impl App {
         if let Some((revision, name)) = self.selected_ref() {
             offered.push(Comparison::called(&name, &revision));
             let upstream = (self.panels.branches().selected())
-                .filter(|_| self.view(self.panels.focused()) == View::LocalBranches)
+                .filter(|_| self.focused_view() == View::LocalBranches)
                 .and_then(|branch| branch.upstream.as_ref())
                 .filter(|upstream| upstream.is_stored());
             offered.extend(upstream.map(|upstream: &Upstream| {
@@ -147,7 +143,7 @@ impl App {
 
     /// The hash of the commit selected, or of the one whose files are shown.
     fn selected_or_shown_hash(&self) -> Option<&str> {
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::CommitFiles => Some(&self.panels.commit_files()?.hash),
             view => self.selected_hash(view),
         }

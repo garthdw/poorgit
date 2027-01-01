@@ -88,15 +88,12 @@ impl RendererChoice {
         self.speaks_osc1717.get(&renderer) == Some(&true)
     }
 
-    /// Whether taking focus has switched it.
-    pub fn is_switched(&self) -> bool {
-        self.browsing.is_some()
-    }
-
-    /// Switches to `focused` until the main pane loses focus.
+    /// Switches to `focused` until the main pane loses focus, unless it has been.
     pub fn switch_to(&mut self, focused: usize) {
-        self.browsing = Some(self.picked);
-        self.picked = focused;
+        if self.browsing.is_none() {
+            self.browsing = Some(self.picked);
+            self.picked = focused;
+        }
     }
 
     /// Goes back to the one being browsed with, if taking focus switched it.
@@ -227,14 +224,12 @@ impl Diffs {
 
     /// Makes way for the conflicts of the file at `path`, which are still to be read.
     pub fn await_conflicts(&mut self, path: &str) -> Vec<Effect> {
-        if (self.conflicts.shown()).is_some_and(|merge| merge.picker.path != path) {
+        if (self.conflicts.shown()).is_some_and(|merge| merge.picker().path != path) {
             self.conflicts.stop_showing();
         }
-        self.sides = Sides {
-            unstaged: true,
-            staged: false,
-        };
-        self.clear()
+        let mut effects = self.main.clear();
+        effects.extend(self.show_main_only());
+        effects
     }
 
     /// Shows the conflicts in `content`, read from the file at `path`, in a view `page` rows tall,
@@ -313,10 +308,9 @@ impl Diffs {
     pub fn carry_on_from(&mut self, pane: PaneId, from: Option<usize>) {
         let pane = self.pane(pane);
         self.carry_on = pane.selection().map(|selection| {
-            let mode = selection.carried_mode();
-            let from = from.unwrap_or(selection.rows().start);
+            let (ordinal, mode) = pane.change_at(selection, from.unwrap_or(selection.rows().start));
             CarryOn {
-                ordinal: selection::change_ordinal(&pane.select_rows(), from, mode),
+                ordinal,
                 mode,
                 swaps: None,
             }

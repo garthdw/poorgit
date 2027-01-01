@@ -5,9 +5,9 @@ use std::collections::HashSet;
 use poorgit_core::choices::{self, DeletionChoices, LocalDeletion, MergeKind, PushChoice};
 use poorgit_core::pull_requests::{self, PullRequestDiff, PullRequestInto};
 use poorgit_core::{
-    BranchDeletion, BranchFailure, BranchOp, COMMIT_LIMIT, Change, Checkout, CheckoutOp, Command,
-    CommitsOf, GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure,
-    SyncOp, rules,
+    BranchDeletion, BranchFailure, BranchOp, Change, Checkout, CheckoutOp, Command, CommitsOf,
+    GraphedCommits, LeftWorktrees, MergePlan, RebaseOp, RemoteOp, Source, SyncFailure, SyncOp,
+    rules,
 };
 use poorgit_git::bstr::BString;
 use poorgit_git::{
@@ -22,13 +22,14 @@ use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
-    Action, App, BRANCH_GONE, BranchCommits, CommitAction, CopyAction, DiffAction, Effect,
-    NO_BASE_BRANCH, Navigation, View,
+    Action, App, BRANCH_GONE, CommitAction, CopyAction, DiffAction, Effect, NO_BASE_BRANCH,
+    Navigation, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
+use crate::panels::BranchCommits;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
@@ -287,7 +288,7 @@ impl App {
                 return vec![];
             }
             if of.filter.as_ref() != self.log_filter() {
-                return vec![self.open_commits(of)];
+                return vec![Effect::Core(self.panels.read_branch_commits(of))];
             }
         }
         let height = self.branch_commits_height(of.diverged_from.is_some());
@@ -303,7 +304,7 @@ impl App {
             _ if reload && !is_shown => {}
             Ok(read) if reload => {
                 self.panels
-                    .branch_commits_reloaded(&of, read, limit, height, stack_branch_heads);
+                    .branch_commits_reloaded(read, limit, height, stack_branch_heads);
             }
             Ok(read) => {
                 let local_from = read.local_from;
@@ -512,7 +513,7 @@ impl App {
     /// The pull request `G` opens: the one selected, or the selected branch's in the branches
     /// panel, else the checked-out branch's.
     pub(super) fn pull_request_to_open(&self) -> Option<&PullRequest> {
-        let branch = match self.view(self.panels.focused()) {
+        let branch = match self.focused_view() {
             View::PullRequests | View::ReviewFiles | View::ReviewCommits => {
                 return Some(&self.reviews.list().selected()?.summary);
             }
@@ -534,7 +535,7 @@ impl App {
     /// it, from the panel beneath: lazygit's `PullRequestDiffContext`. That is the commits panel
     /// of the checked-out branch, a local branch's commits, or the files of a commit of either.
     pub(super) fn pull_request_diff(&self) -> Option<PullRequestDiff<'_>> {
-        let of_branch = match (self.view(self.panels.focused()), self.panels.commit_files()) {
+        let of_branch = match (self.focused_view(), self.panels.commit_files()) {
             (View::Commits, _) => false,
             (View::BranchCommits, _) => true,
             (View::CommitFiles, Some(files)) if files.panel == Panel::Branches => true,
@@ -578,13 +579,15 @@ impl App {
                 &self.panels.branches().items,
             );
         }
-        let all = &self.all_commits().listed.items;
-        let place = |index: usize| {
-            let hash = &commits.items.get(index)?.hash;
-            all.iter().position(|commit| commit.hash == *hash)
-        };
+        let all = self.all_commits();
+        let place = |index: usize| all.position_of(&commits.items.get(index)?.hash);
         let range = place(*range.start())?..=place(*range.end())?;
-        (self.repository.pull_requests()).diff(all, range, listed, &self.panels.branches().items)
+        (self.repository.pull_requests()).diff(
+            &all.listed.items,
+            range,
+            listed,
+            &self.panels.branches().items,
+        )
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
@@ -710,12 +713,7 @@ impl App {
     pub(super) fn pick_pull_request_branch(&mut self, from: String, remote: &str) -> Vec<Effect> {
         let upstream =
             pull_requests::upstream_of(&self.panels.branches().items, &from).map(str::to_owned);
-        let found = self
-            .panels
-            .remotes()
-            .items
-            .iter()
-            .find(|r| r.name == remote);
+        let found = self.remote(remote);
         let (upstream, remote) = match (upstream, found) {
             (Ok(upstream), Some(found)) => (upstream, found),
             (Err(error), _) => {
@@ -750,7 +748,7 @@ impl App {
     /// The branches that pushing and pulling act on: those selected in the local branches, unlike
     /// lazygit, which acts on the checked-out one everywhere. Fails with why there are none.
     fn synced_branches(&self) -> Result<Vec<Branch>, &'static str> {
-        let selected = if self.view(self.panels.focused()) == View::LocalBranches {
+        let selected = if self.focused_view() == View::LocalBranches {
             self.panels.branches().selected_items()
         } else {
             self.checked_out_branch().into_iter().collect()
@@ -912,16 +910,17 @@ impl App {
     /// lazygit's `viewCommits`: loads the selected branch's or tag's commits, to show in place of
     /// the branches.
     pub(super) fn open_branch_commits(&mut self) -> Vec<Effect> {
-        self.selected_ref()
-            .map(|(reference, _)| self.open_commits(CommitsOf::new(reference)))
-            .into_iter()
-            .collect()
+        let Some((reference, _)) = self.selected_ref() else {
+            return vec![];
+        };
+        let read = (self.panels).read_branch_commits(CommitsOf::new(reference));
+        vec![Effect::Core(read)]
     }
 
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
     pub(super) fn selected_ref(&self) -> Option<(String, String)> {
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::LocalBranches => self
                 .panels
                 .branches()
@@ -938,20 +937,6 @@ impl App {
                 .map(|tag| (format!("refs/tags/{}", tag.name), tag.name.clone())),
             _ => None,
         }
-    }
-
-    /// Shows the first commits `of` a branch or tag that the filter of the log leaves.
-    pub(super) fn open_commits(&mut self, of: CommitsOf) -> Effect {
-        let of = CommitsOf {
-            filter: self.log_filter().cloned(),
-            ..of
-        };
-        self.panels.await_branch_commits(of.clone());
-        Effect::Core(Command::LoadBranchCommits {
-            of,
-            limit: Some(COMMIT_LIMIT),
-            reload: false,
-        })
     }
 
     /// lazygit's `CreateGitResetMenu`, for resets to `reference`, shown as `name`.
@@ -973,7 +958,7 @@ impl App {
     /// lazygit's merge of the selected branch into the checked-out one, once the repository says
     /// how it would go.
     pub(super) fn merge_into_current_branch(&mut self) -> Vec<Effect> {
-        let branch = match self.view(self.panels.focused()) {
+        let branch = match self.focused_view() {
             View::RemoteBranches => self.selected_remote_branch(),
             _ => self
                 .panels
@@ -1396,7 +1381,7 @@ impl App {
     pub(super) fn show_pull_request_header(&mut self) -> Vec<Effect> {
         let log = self.selected_branch_log();
         let rendered = self.diffs.main().latest_request();
-        if self.view(self.panels.focused()) == View::LocalBranches
+        if self.focused_view() == View::LocalBranches
             && self.compared_range().is_none()
             && rendered.map(|request| &request.source) != log.as_ref()
         {
@@ -1445,7 +1430,7 @@ impl App {
 
     /// Asks for the name of a branch off the selected branch or commit.
     pub(super) fn ask_for_new_branch(&mut self) {
-        let from = match self.view(self.panels.focused()) {
+        let from = match self.focused_view() {
             View::LocalBranches => (self.panels.branches().selected())
                 .map(|branch| (branch.name.clone(), branch.revision())),
             view => (self.selected_commit_name(view)).map(|(hash, subject)| {
@@ -1472,7 +1457,7 @@ impl App {
 
     /// lazygit's `CreateCheckoutMenu`: the selected commit, or a branch at it.
     pub(super) fn offer_commit_checkout(&mut self) {
-        let Some((hash, _)) = self.selected_commit_name(self.view(self.panels.focused())) else {
+        let Some((hash, _)) = self.selected_commit_name(self.focused_view()) else {
             return;
         };
         let checkout = |name: &str| {
@@ -1630,7 +1615,7 @@ impl App {
     pub(super) fn plan_rebase_onto_selected(&mut self) -> Vec<Effect> {
         let detached = || {
             let branch = self.panels.branches().selected()?;
-            (branch.detached && self.view(self.panels.focused()) == View::LocalBranches)
+            (branch.detached && self.focused_view() == View::LocalBranches)
                 .then(|| ("HEAD".to_owned(), branch.name.clone()))
         };
         self.selected_ref()
@@ -1697,7 +1682,7 @@ impl App {
     }
 
     pub(super) fn reset_to_selected(&mut self) {
-        let commit = self.selected_hash(self.view(self.panels.focused()));
+        let commit = self.selected_hash(self.focused_view());
         let commit = commit.map(|hash| (hash.to_owned(), short_hash(hash).to_owned()));
         if let Some((reference, name)) = commit.or_else(|| self.selected_ref()) {
             self.open_reset_menu(&name, &reference);

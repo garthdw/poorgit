@@ -18,10 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{
-    App, BranchesTab, CommitRow, CommitsTab, FilesTab, Focus, Mode, View, first_row_shown,
-    options_titles,
-};
+use crate::app::{App, CommitRow, Mode, View, first_row_shown, options_titles};
 use crate::branches;
 use crate::command_log::Entry;
 use crate::consumers::{self, ConsumersPopup, Item};
@@ -33,6 +30,7 @@ use crate::list::{List, ListState};
 use crate::markdown::{self, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
+use crate::panels::{BranchesTab, CommitsTab, FilesTab, Focus};
 use crate::pictures::Fit;
 use crate::popup::{
     Chosen, CommitMessage, Menu, MenuRow, Popup, TextBox, ThreadReader, Written, menu_list,
@@ -361,8 +359,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
     }
     let keys = &app.config.keybinding;
     let palette = app.theme.palette;
-    let in_commits =
-        app.panels.focus() == Focus::SidePanel && app.view(app.panels.focused()) == View::Commits;
+    let in_commits = app.panels.focus() == Focus::SidePanel && app.focused_view() == View::Commits;
     let pastes = in_commits && !app.copied.shown().is_empty();
     [
         app.patch.is_some().then_some((
@@ -564,7 +561,7 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         draw_scrollbar(
             frame,
             area,
-            merge.picker.lines().len(),
+            merge.picker().lines().len(),
             merge.offset(),
             border,
         );
@@ -618,7 +615,7 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
 /// How many lines the diff in `pane` adds and deletes, once they are counted.
 fn line_count_spans(app: &App, pane: PaneId) -> Vec<Span<'static>> {
     let palette = app.theme.palette;
-    app.shown_line_counts(pane).map_or_else(Vec::new, |counts| {
+    app.diffs.line_counts(pane).map_or_else(Vec::new, |counts| {
         vec![
             Span::styled(format!("+{}", counts.added), palette.green),
             Span::raw(" "),
@@ -1037,7 +1034,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
     let inner = inner(area);
     let markers = Style::new().fg(app.theme.palette.red);
     let lines: Vec<Line> = merge
-        .picker
+        .picker()
         .lines()
         .into_iter()
         .enumerate()
@@ -1045,7 +1042,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         .take(usize::from(inner.height))
         .map(|(index, line)| {
             let style = if merge
-                .picker
+                .picker()
                 .conflicts()
                 .iter()
                 .any(|conflict| conflict.is_marker(index))
@@ -1059,7 +1056,11 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
-    let Some(selected) = merge.picker.selected_lines().filter(|_| app.main_focused()) else {
+    let Some(selected) = merge
+        .picker()
+        .selected_lines()
+        .filter(|_| app.main_focused())
+    else {
         return;
     };
     for row in selected {

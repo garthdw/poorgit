@@ -3,10 +3,11 @@
 use poorgit_config::FilterMode;
 use poorgit_search::Filter;
 
-use super::{App, Effect, Focus, Move, View};
+use super::{App, Effect, Move, View};
 use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::list::{List, ListState, rebuild_tree};
+use crate::panels::Focus;
 use crate::popup::Popup;
 use crate::popups::Searching;
 use crate::search::{Match, Search, Searched};
@@ -24,7 +25,7 @@ impl App {
             Focus::Pane(pane) => (self.shown_merge().is_none() && self.review_page().is_none())
                 .then_some(Searched::Pane(pane)),
             Focus::SidePanel => {
-                let view = self.view(self.panels.focused());
+                let view = self.focused_view();
                 (view != View::Status).then_some(Searched::View(view))
             }
         }
@@ -276,7 +277,7 @@ mod tests {
         files_read(&mut commit, "c0", Ok(changes("c1", files)));
         for app in [&mut app, &mut commit] {
             let selected = |app: &App| {
-                let (tree, list) = app.tree(app.view(app.panels.focused()))?;
+                let (tree, list) = app.tree(app.focused_view())?;
                 let rows = tree.rows();
                 Some(rows.get(list.selected)?.node.path().to_string())
             };

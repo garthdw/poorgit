@@ -25,13 +25,14 @@ use poorgit_renderer::{Consumers, Update};
 use poorgit_term::Row;
 use ratatui::layout::Rect;
 
-use super::{App, BranchesTab, Effect, FilesTab, Focus, Message, Mouse, View};
+use super::{App, Effect, Message, Mouse, View};
 use crate::app::TerminalUser;
 use crate::command_log::Entry;
 use crate::consumers::{ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::pane::PaneId;
+use crate::panels::{BranchesTab, FilesTab, Focus};
 use crate::popup::{CommitMessage, Popup, TextBox};
 use crate::status::Item;
 use crate::task::{EndIn, Going, OpenOn, Opening};
@@ -663,7 +664,7 @@ pub(super) fn order_files(app: &mut App) {
 
 /// The files of the focused panel in the order of their rows, and which is selected.
 pub(super) fn listed_paths(app: &App) -> (Vec<String>, usize) {
-    let (tree, list) = app.tree(app.view(app.panels.focused())).unwrap();
+    let (tree, list) = app.tree(app.focused_view()).unwrap();
     let files = tree.root().files().map(|file| file.path.to_string());
     (files.collect(), list.selected)
 }
@@ -2378,9 +2379,7 @@ pub(super) fn patched_app() -> App {
 }
 
 pub(super) fn file_rows(app: &App) -> Vec<String> {
-    let tree = app
-        .tree(app.view(app.panels.focused()))
-        .map(|(tree, _)| tree.rows());
+    let tree = app.tree(app.focused_view()).map(|(tree, _)| tree.rows());
     tree.into_iter()
         .flatten()
         .map(|row| row.node.path().to_string())
@@ -2563,17 +2562,18 @@ fn shows_a_stash_entrys_files_as_focus_leaves_them() {
 /// Shows 40 branches of a remote in the branches panel.
 fn open_remote(app: &mut App) {
     app.panels.set_branches_tab(BranchesTab::Remotes);
-    app.panels.set_remote_branches(Some(super::RemoteBranches {
-        remote: "origin".into(),
-        branches: (0..40)
-            .map(|index| poorgit_git::RemoteBranch {
-                name: format!("b{index}"),
-                hash: "c0".into(),
-                timestamp: 0,
-            })
-            .collect::<Vec<_>>()
-            .into(),
-    }));
+    app.panels
+        .set_remote_branches(Some(crate::panels::RemoteBranches {
+            remote: "origin".into(),
+            branches: (0..40)
+                .map(|index| poorgit_git::RemoteBranch {
+                    name: format!("b{index}"),
+                    hash: "c0".into(),
+                    timestamp: 0,
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        }));
     assert_eq!(app.view(Panel::Branches), View::RemoteBranches);
 }
 

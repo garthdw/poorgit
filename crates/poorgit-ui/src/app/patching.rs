@@ -11,12 +11,13 @@ use poorgit_git::{CommitChanges, File, StashKind, short_hash};
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitFiles, CopyAction, DiffAction, Effect, FileAction, Navigation, PatchSource,
-    PatchToggle, RESETS_PATCH, STILL_READING, View,
+    Action, App, CopyAction, DiffAction, Effect, FileAction, Navigation, PatchSource, PatchToggle,
+    RESETS_PATCH, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::list::ListState;
 use crate::pane::PaneId;
+use crate::panels::CommitFiles;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Purpose};
 use crate::task::{PatchAction, Task};
 
@@ -166,8 +167,8 @@ impl App {
     }
 
     /// Shows the files of commit `hash`, which the one whose files are shown is or has become,
-    /// unless they were closed or it was rewritten again meanwhile. A patch of it is kept only if it is
-    /// still of the same changes.
+    /// unless they were closed or it was rewritten again meanwhile. A patch of it is kept only if
+    /// it is still of the same changes.
     fn commit_files_reloaded(
         &mut self,
         hash: String,
@@ -207,18 +208,13 @@ impl App {
 
     /// The place among the commits of commit `hash`.
     pub(super) fn position_of(&self, hash: &str) -> Option<usize> {
-        self.panels
-            .commits()
-            .listed
-            .items
-            .iter()
-            .position(|commit| commit.hash == hash)
+        self.panels.commits().position_of(hash)
     }
 
     /// The selected file of the commit's files the commits panel shows.
     pub(super) fn selected_commit_file(&self) -> Option<&File> {
         self.focused_node()
-            .filter(|_| self.view(self.panels.focused()) == View::CommitFiles)?
+            .filter(|_| self.focused_view() == View::CommitFiles)?
             .file
             .as_ref()
     }
@@ -265,7 +261,7 @@ impl App {
     /// the fork's `CommitDiffActions.DiscardSelection`.
     pub(super) fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return;
         };
         if pane.selects_unread() {
@@ -297,7 +293,7 @@ impl App {
     /// The commit whose diff `pane` shows, which a custom patch can be built from: a commit, a
     /// reflog or stash entry, or one of their files.
     pub(super) fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         let can_rebase = match view {
             View::Commits => true,
             View::CommitFiles => self
@@ -359,7 +355,7 @@ impl App {
             return self.refuse_without_context("Creating custom patches");
         }
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return vec![];
         };
         if pane.selects_unread() {
@@ -460,7 +456,7 @@ impl App {
                     Chosen::Patch(PatchAction::NewCommit { before: true }),
                 ),
             ]);
-            if self.view(self.panels.focused()) == View::Commits
+            if self.focused_view() == View::Commits
                 && let Some(commit) = self.panels.commits().listed.selected()
                 && commit.hash != patch.commit
             {
@@ -599,10 +595,7 @@ impl App {
     }
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
-        if matches!(
-            self.view(self.panels.focused()),
-            View::ReviewFiles | View::ReviewCommits
-        ) {
+        if matches!(self.focused_view(), View::ReviewFiles | View::ReviewCommits) {
             self.reviews.close_files();
             let mut effects = self.show_selected_diff();
             effects.extend(self.recheck_reviews_listed());

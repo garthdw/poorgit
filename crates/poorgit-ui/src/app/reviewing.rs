@@ -21,12 +21,13 @@ use poorgit_hosting::pull_request::{
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitsTab, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction,
-    LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation,
-    PullRequestAction, SAVING_VIEWED, SENDING, STILL_READING, View,
+    Action, App, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction, LOADING_MERGES,
+    LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation, PullRequestAction,
+    SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::pane::PaneId;
+use crate::panels::CommitsTab;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
 use crate::text_input::TextInput;
 use crate::{reviews, status, view};
@@ -138,7 +139,7 @@ impl App {
 
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
-        self.view(self.panels.focused()).is_of_reviews()
+        self.focused_view().is_of_reviews()
     }
 
     /// Whether the commits panel lists the commits of a pull request, as its files are open.
@@ -147,17 +148,13 @@ impl App {
             && self.view(Panel::Branches) == View::ReviewFiles
     }
 
-    fn list_review_commits(&mut self) {
-        self.reviews.list_commits(self.panel_height(Panel::Commits));
-    }
-
     pub(super) fn review_commits_fetched(
         &mut self,
         commits: &reviews::Commits,
         fetched: &Result<FetchedCommits, String>,
     ) -> Vec<Effect> {
-        self.reviews.fetched(commits, fetched);
-        self.list_review_commits();
+        let height = self.panel_height(Panel::Commits);
+        self.reviews.fetched(commits, fetched, height);
         if self.is_reviewing() {
             return self.show_selected_diff();
         }
@@ -171,9 +168,8 @@ impl App {
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
-        (self.view(self.panels.focused()) == View::PullRequests
-            && self.reviews.list().selected().is_some())
-        .then_some(self.reviews.tab())
+        (self.focused_view() == View::PullRequests && self.reviews.list().selected().is_some())
+            .then_some(self.reviews.tab())
     }
 
     /// The tab shown in place of a diff, if one is.
@@ -207,8 +203,8 @@ impl App {
     }
 
     /// Loads the open pull requests again without saying so, as the user didn't ask for it.
-    pub(super) fn recheck_reviews(&mut self) -> Vec<Effect> {
-        if self.reviews.start_listing() {
+    pub(super) fn recheck_reviews(&mut self, only_for_list: bool) -> Vec<Effect> {
+        if self.reviews.start_listing(only_for_list) {
             vec![Effect::Core(Command::Review(ReviewCommand::LoadReviews))]
         } else {
             vec![]
@@ -222,11 +218,7 @@ impl App {
         if !is_listed || self.is_reading_review() || self.reviews.lacks_remote() {
             return vec![];
         }
-        let effects = self.recheck_reviews();
-        if !effects.is_empty() {
-            self.reviews.only_for_list();
-        }
-        effects
+        self.recheck_reviews(true)
     }
 
     /// Whether a pull request is being read, which would go from the screen if a list loaded
@@ -303,10 +295,8 @@ impl App {
     }
 
     pub(super) fn show_changes(&mut self, id: &str, since: Option<String>) -> Vec<Effect> {
-        if let Some(review) = self.reviews.review_mut(id) {
-            review.show_since(since);
-        }
-        self.list_review_commits();
+        let height = self.panel_height(Panel::Commits);
+        self.reviews.show_since(id, since, height);
         self.show_selected_diff()
     }
 
@@ -317,11 +307,9 @@ impl App {
         since: &str,
         start: Result<String, String>,
     ) -> Vec<Effect> {
-        let review = self.reviews.review_mut(id);
-        let found = review.map(|review| review.start_found(commits, since, start));
-        if let Some(Err(error)) = found {
+        let height = self.panel_height(Panel::Commits);
+        if let Err(error) = (self.reviews).start_found(id, commits, since, start, height) {
             self.alert(error);
-            self.list_review_commits();
         }
         if self.is_reviewing() {
             self.show_selected_diff()
@@ -498,9 +486,7 @@ impl App {
 
     /// Asks for a comment on the selected lines, change unit or entity of the pull request's diff.
     fn comment_in_review(&mut self) -> Vec<Effect> {
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return vec![];
         };
         let Some(review) = self.under_review(&shown.diff.request.source) else {
@@ -643,9 +629,7 @@ impl App {
         if self.review_page() == Some(reviews::Tab::Comments) {
             return self.selected_item_thread().into_iter().collect();
         }
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return Vec::new();
         };
         let lines = shown.diff_lines();
@@ -667,9 +651,7 @@ impl App {
         let Some(pull_request) = self.reviews.list().selected().cloned() else {
             return vec![];
         };
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return vec![];
         };
         let lines = shown.diff_lines();
@@ -1098,7 +1080,7 @@ impl App {
 
     pub(super) fn open_review_files(&mut self) -> Vec<Effect> {
         self.reviews.open_files(self.commit_tree_options());
-        self.list_review_commits();
+        self.reviews.list_commits(self.panel_height(Panel::Commits));
         self.show_in_order(View::ReviewFiles)
     }
 
@@ -1139,7 +1121,7 @@ impl App {
                     .is_some_and(|merge| merging::has_moved(listed, &pull_request, merge));
                 self.offer_merges(&pull_request, merges);
                 if has_moved {
-                    return self.recheck_reviews();
+                    return self.recheck_reviews(false);
                 }
             }
             Ok(MergeOffer::TurnOffAutoMerge(auto_merge)) => {
@@ -1158,8 +1140,7 @@ impl App {
         if let Err(error) = &viewed {
             self.notice = Some(error.clone());
         }
-        let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.viewed_loaded(viewed.ok()));
+        let load = self.reviews.viewed_loaded(id, viewed.ok());
         let mut effects: Vec<_> = load.into_iter().map(Effect::Core).collect();
         effects.extend(self.load_review_files());
         effects
@@ -1174,8 +1155,7 @@ impl App {
         for _ in 0..marks {
             self.statuses.stop(SAVING_VIEWED);
         }
-        let review = self.reviews.review_mut(id);
-        let load = review.and_then(|review| review.marked(marks, result.is_ok()));
+        let load = self.reviews.marked(id, marks, result.is_ok());
         if let Err(error) = result {
             self.alert(error);
         }

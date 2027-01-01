@@ -23,7 +23,8 @@ use crate::app::tests::{
     rendered, review_commits_fetched, review_source, reviewable, shown_status, text_rows,
     topic_on_fork, tracking, tracking_on, type_text,
 };
-use crate::app::{BranchesTab, CommitsTab, Message, Mouse};
+use crate::app::{Message, Mouse};
+use crate::panels::{BranchesTab, CommitsTab};
 use crate::status::Item;
 
 #[test]

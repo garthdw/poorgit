@@ -1,22 +1,168 @@
 //! The side panels: what each lists, which tab of it shows, and which has focus.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use poorgit_config::ScreenMode;
-use poorgit_core::{Command, CommitsOf, GraphedCommits, Snapshot, WorkingTreeFiles};
+use poorgit_core::{COMMIT_LIMIT, Command, CommitsOf, GraphedCommits, Snapshot, WorkingTreeFiles};
 use poorgit_filetree::{FileTree, Layout};
+use poorgit_git::bstr::BString;
 use poorgit_git::{
-    Branch, CommitChanges, LogFilter, ReflogEntry, Remote, Submodule, Tag, Worktree,
+    Branch, Commit, CommitChanges, LogFilter, ReflogEntry, Remote, RemoteBranch, Submodule, Tag,
+    Worktree,
 };
 
-use crate::app::{
-    BranchCommits, BranchesTab, CommitFiles, CommitsTab, FilesTab, Focus, RemoteBranches, View,
-    cycle,
-};
+use crate::app::View;
 use crate::commit_log::{CommitLog, start_reading_rest};
 use crate::commits::CommitList;
 use crate::layout::Panel;
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree, rebuild_tree_in_view};
+use crate::pane::PaneId;
+
+/// What the keys are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// The one in `Panels::focused`.
+    SidePanel,
+    Pane(PaneId),
+    CommandLog,
+}
+
+/// The files panel's tabs, as lazygit's files window has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesTab {
+    Files,
+    Worktrees,
+    Submodules,
+}
+
+/// The commits panel's tabs, as lazygit's commits window has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitsTab {
+    Commits,
+    Reflog,
+}
+
+/// The branches panel's tabs, as lazygit's branches window has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchesTab {
+    Local,
+    Remotes,
+    Tags,
+    PullRequests,
+}
+
+/// The files a commit changes, shown in place of the commits.
+#[derive(Debug)]
+pub struct CommitFiles {
+    /// The panel it shows in, in place of the commits it was opened from.
+    pub panel: Panel,
+    /// Whether those were a pull request's, so that it shows only while they would.
+    pub of_review: bool,
+    pub hash: String,
+    pub parent: Option<String>,
+    /// Whether it was opened from the branch's commits, which a patch of it may be moved out
+    /// of, as lazygit's `CanRebase`.
+    pub can_rebase: bool,
+    /// The branch that was checked out.
+    pub branch: Option<String>,
+    /// What it was amended to, whose files are being read.
+    pub becomes: Option<String>,
+    pub files: FileTree,
+    /// Whether they are those between two commits compared, rather than the commit's own.
+    pub compared: bool,
+    /// As `CommitChanges` has them.
+    pub versions: BTreeMap<BString, String>,
+    pub list: ListState,
+}
+
+impl CommitFiles {
+    /// What its commit is, or was last amended to.
+    pub fn newest_hash(&self) -> &String {
+        self.becomes.as_ref().unwrap_or(&self.hash)
+    }
+}
+
+/// A remote's branches, as lazygit's remote branches view has them.
+#[derive(Debug)]
+pub struct RemoteBranches {
+    pub remote: String,
+    pub branches: Listed<RemoteBranch>,
+}
+
+impl RemoteBranches {
+    pub fn of(remote: &Remote) -> Self {
+        Self {
+            remote: remote.name.clone(),
+            branches: remote.branches.clone().into(),
+        }
+    }
+}
+
+/// A branch's or tag's commits, as lazygit's sub-commits view has them.
+#[derive(Debug)]
+pub struct BranchCommits {
+    pub of: CommitsOf,
+    pub commits: CommitList,
+    /// Where the local commits start, below the remote ones, if they are of two branches that
+    /// diverged.
+    pub local_from: Option<usize>,
+}
+
+impl BranchCommits {
+    /// Reads them again.
+    pub fn reload(&self) -> Command {
+        Command::LoadBranchCommits {
+            of: self.of.clone(),
+            limit: self.commits.limit,
+            reload: true,
+        }
+    }
+
+    /// Takes in those `read` again, at most `limit`, in a view `height` rows tall.
+    pub fn reloaded(
+        &mut self,
+        read: GraphedCommits,
+        limit: Option<usize>,
+        height: usize,
+        stack_branch_heads: HashSet<String>,
+    ) {
+        // Commits fetched come in above the local ones.
+        let moved = self.local_from.is_some() && self.follow_selected(&read.commits);
+        self.local_from = read.local_from;
+        self.commits.set(read, limit, height);
+        self.commits.stack_branch_heads = stack_branch_heads;
+        if moved {
+            let listed = &mut self.commits.listed;
+            listed.list.scroll_as_little(listed.items.len(), height);
+        }
+    }
+
+    /// Whether commits of both sides of a divergence are selected, which have no diff in common.
+    pub fn selects_both_sides(&self) -> bool {
+        let range = self.commits.listed.list.selected_range();
+        self.local_from
+            .is_some_and(|local_from| *range.start() < local_from && *range.end() >= local_from)
+    }
+
+    /// Moves the selection to where `commits`, about to be listed, have the selected ones, if that
+    /// is elsewhere.
+    fn follow_selected(&mut self, commits: &[Commit]) -> bool {
+        let Listed { items, list, .. } = &mut self.commits.listed;
+        let follow = |index: &mut usize| {
+            if let Some(selected) = items.get(*index)
+                && let Some(moved) = commits.iter().position(|it| it.hash == selected.hash)
+            {
+                *index = moved;
+            }
+        };
+        let before = list.selected;
+        follow(&mut list.selected);
+        if let Some(range) = &mut list.range {
+            follow(&mut range.index);
+        }
+        list.selected != before
+    }
+}
 
 pub struct Panels {
     files: WorkingTreeFiles,
@@ -339,9 +485,34 @@ impl Panels {
         self.stash.list = ListState::default();
     }
 
-    /// The selection of the branch's commits, to have it follow them.
-    pub fn commit_selection_mut(&mut self) -> &mut ListState {
-        &mut self.log.listed_mut().list
+    /// Selects the first of the commits selected, as they are gone.
+    pub fn collapse_commits(&mut self) {
+        self.log.listed_mut().list.collapse_to_top();
+    }
+
+    /// Selects only the commit at `index`, in a view `height` rows tall.
+    pub fn select_commit(&mut self, index: usize, height: usize) {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        list.select_only(index, items.len(), height);
+    }
+
+    /// Has the selection follow the commits selected, which moved `by` places.
+    pub fn shift_commits(&mut self, by: isize, height: usize) {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        list.shift(by, items.len(), height);
+    }
+
+    /// Takes `rows` out of the range selected, as those are gone.
+    pub fn shrink_commit_range(&mut self, rows: usize) {
+        self.log.listed_mut().list.shrink_range(rows);
+    }
+
+    /// Scrolls the commits by `rows`, and says whether there was anywhere to go.
+    pub fn scroll_commits(&mut self, rows: isize, height: usize) -> bool {
+        let Listed { items, list, .. } = self.log.listed_mut();
+        let before = list.offset;
+        list.scroll(rows, items.len(), height);
+        list.offset != before
     }
 
     /// Opens the branches of the remote selected, and says whether one is.
@@ -357,9 +528,19 @@ impl Panels {
         self.remote_branches = None;
     }
 
-    /// Waits for the commits `of` a branch or tag, in place of any asked for before.
-    pub fn await_branch_commits(&mut self, of: CommitsOf) {
-        self.branch_commits_wanted = Some(of);
+    /// Reads the first commits `of` a branch or tag that the filter of the log leaves, in place of
+    /// any asked for before.
+    pub fn read_branch_commits(&mut self, of: CommitsOf) -> Command {
+        let of = CommitsOf {
+            filter: self.log.filter().cloned(),
+            ..of
+        };
+        self.branch_commits_wanted = Some(of.clone());
+        Command::LoadBranchCommits {
+            of,
+            limit: Some(COMMIT_LIMIT),
+            reload: false,
+        }
     }
 
     /// Whether the commits `of` a branch or tag are still those to show.
@@ -372,18 +553,17 @@ impl Panels {
         self.branch_commits = Some(shown);
     }
 
-    /// Takes in the commits `of` a branch or tag read again, at most `limit`, in a view `height`
-    /// rows tall, unless they have been closed.
+    /// Takes in the commits shown of a branch or tag as they were `read` again, at most `limit`,
+    /// in a view `height` rows tall.
     pub fn branch_commits_reloaded(
         &mut self,
-        of: &CommitsOf,
         read: GraphedCommits,
         limit: Option<usize>,
         height: usize,
         stack_branch_heads: HashSet<String>,
     ) {
         let shown = self.branch_commits.as_mut();
-        if let Some(shown) = shown.filter(|it| it.of == *of && !it.commits.has_more_than(limit)) {
+        if let Some(shown) = shown.filter(|it| !it.commits.has_more_than(limit)) {
             shown.reloaded(read, limit, height, stack_branch_heads);
         }
     }
@@ -392,10 +572,10 @@ impl Panels {
         self.branch_commits = None;
     }
 
-    /// Has the commits shown of a branch left by `filter`, once they are read again.
-    pub fn filter_branch_commits(&mut self, filter: Option<LogFilter>) -> Option<Command> {
+    /// Reads the commits shown of a branch again, as the filter of the log has them.
+    fn filter_branch_commits(&mut self) -> Option<Command> {
         let shown = self.branch_commits.as_mut()?;
-        shown.of.filter = filter;
+        shown.of.filter = self.log.filter().cloned();
         Some(shown.reload())
     }
 
@@ -414,18 +594,24 @@ impl Panels {
     }
 
     /// Lists only the commits that `filter` leaves from now on, in more of the screen.
-    pub fn start_filtering(&mut self, filter: LogFilter) -> Command {
+    pub fn start_filtering(&mut self, filter: LogFilter) -> Vec<Command> {
         if self.screen_mode == ScreenMode::Normal {
             self.screen_mode = ScreenMode::Half;
         }
-        self.log.start_filtering(filter)
+        let mut reads = vec![self.log.start_filtering(filter)];
+        reads.extend(self.filter_branch_commits());
+        reads
     }
 
-    /// Gives back the screen that `start_filtering` took.
-    pub fn leave_half_screen(&mut self) {
+    /// Lists every commit again, in the screen that `start_filtering` took from, and gives the one
+    /// that was selected, for `select_again` once the height of the view is known, and what
+    /// to read again.
+    pub fn stop_filtering(&mut self) -> (Option<Commit>, Option<Command>) {
         if self.screen_mode == ScreenMode::Half {
             self.screen_mode = ScreenMode::Normal;
         }
+        let selected = self.log.stop_filtering();
+        (selected, self.filter_branch_commits())
     }
 
     pub fn show_commit_files(&mut self, files: CommitFiles) {
@@ -522,6 +708,16 @@ impl Panels {
     pub fn hover(&mut self, row: Option<(Panel, usize)>) -> bool {
         std::mem::replace(&mut self.hovered, row) != row
     }
+}
+
+/// The tab after `current` in `tabs`, or the one before it unless `forward`, wrapping around.
+pub fn cycle<T: Copy + PartialEq>(tabs: &[T], current: T, forward: bool) -> T {
+    let index = tabs
+        .iter()
+        .position(|&tab| tab == current)
+        .unwrap_or_default();
+    let step = if forward { 1 } else { tabs.len() - 1 };
+    tabs[(index + step) % tabs.len()]
 }
 
 /// Lets tests list what a refresh would.

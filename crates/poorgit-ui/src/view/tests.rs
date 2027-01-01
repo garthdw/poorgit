@@ -1,9 +1,10 @@
 use super::panels::{branch_lines, commit_lines, file_lines, stash_lines, worktree_lines};
 use super::*;
 use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
-use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
+use crate::app::{Effect, Message, Mouse};
 use crate::keybindings::Key;
 use crate::list::{RangeStart, StashEntry};
+use crate::panels::{CommitFiles, RemoteBranches};
 use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
 use crate::reviews::Loaded;
 use poorgit_config::ScreenMode;
@@ -407,7 +408,7 @@ fn marks_the_files_of_a_pull_request_that_conflict() -> Result<(), Box<dyn std::
         base: "base".into(),
         ..conflicting_tips()
     };
-    app.reviews.fetched(&commits, &from_start(Vec::new()));
+    app.reviews.fetched(&commits, &from_start(Vec::new()), 10);
     app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
     app.update(Message::Core(Event::Review(
         ReviewEvent::ReviewFilesLoaded {
@@ -449,7 +450,7 @@ fn marks_the_files_of_a_pull_request_that_are_viewed() -> Result<(), Box<dyn std
         base: "base".into(),
         head: "head".into(),
     };
-    app.reviews.fetched(&commits, &from_start(Vec::new()));
+    app.reviews.fetched(&commits, &from_start(Vec::new()), 10);
     app.update(Message::Key(Key::parse("<enter>").ok_or("a key")?));
     let panel = |app: &App| -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let area = app.areas().panel(Panel::Branches);
@@ -790,7 +791,7 @@ fn lists_the_commits_of_a_pull_request_under_its_description()
         commit("0123456789", "Fix it"),
         commit("abcdef0123", "Add it"),
     ];
-    app.reviews.fetched(&commits, &from_start(history));
+    app.reviews.fetched(&commits, &from_start(history), 10);
     let rows = description_rows(&app, &reviewable()?, 80);
     let rows: Vec<_> = rows.iter().map(|row| row.line.to_string()).collect();
     assert!(

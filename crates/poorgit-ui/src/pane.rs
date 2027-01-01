@@ -962,17 +962,31 @@ impl DiffPane {
         escaped.is_some()
     }
 
+    /// The selection, and the rendering it is in.
+    pub fn selected(&self) -> Option<(Selection, &Rendering)> {
+        Some((self.selection?, self.shown.as_ref()?))
+    }
+
+    /// What `change` makes of the selection, if there is one, as the user moves it.
+    fn changed_selection(
+        &mut self,
+        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
+    ) -> Option<Selection> {
+        let selection = self.selection?;
+        self.once_read = None;
+        Some(change(selection, &self.select_rows()))
+    }
+
     /// Changes the selection, if there is one, and brings it into a view `page` rows tall.
     pub fn move_selection(
         &mut self,
         page: usize,
         change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
     ) -> Vec<Effect> {
-        let Some(selection) = self.selection else {
-            return vec![];
-        };
-        self.once_read = None;
-        self.select(change(selection, &self.select_rows()), page)
+        match self.changed_selection(change) {
+            Some(selection) => self.select(selection, page),
+            None => vec![],
+        }
     }
 
     /// Changes the selection, if there is one, by a step, and scrolls with it.
@@ -982,11 +996,10 @@ impl DiffPane {
         scroll_off: Option<usize>,
         change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
     ) -> Vec<Effect> {
-        let Some(selection) = self.selection else {
-            return vec![];
-        };
-        self.once_read = None;
-        self.step(change(selection, &self.select_rows()), page, scroll_off)
+        match self.changed_selection(change) {
+            Some(selection) => self.step(selection, page, scroll_off),
+            None => vec![],
+        }
     }
 
     /// Steps to the next line or block, or the one before, once the rest of a block too tall for
@@ -1033,10 +1046,15 @@ impl DiffPane {
         let Some(selection) = self.selection else {
             return vec![];
         };
-        let mode = selection.carried_mode();
-        let rows = self.select_rows();
-        let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
+        let (ordinal, mode) = self.change_at(selection, selection.rows().end);
         self.select_change(ordinal, mode, page)
+    }
+
+    /// The place among the changes of row `row`, and the mode that `selection` carries on in there.
+    pub fn change_at(&self, selection: Selection, row: usize) -> (usize, selection::Mode) {
+        let mode = selection.carried_mode();
+        let ordinal = selection::change_ordinal(&self.select_rows(), row, mode);
+        (ordinal, mode)
     }
 
     /// Moves the selection, or the view where there is nothing to select, in a view `page` rows

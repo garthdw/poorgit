@@ -20,9 +20,10 @@ use crate::app::tests::{
     rebasing, rebasing_app, refresh_commits, refresh_during, rendered, renders, rows, screen,
     shown_status, stopped_at, type_text, without_heads,
 };
-use crate::app::{AMENDING, FilesTab, Message, Mouse};
+use crate::app::{AMENDING, Message, Mouse};
 use crate::keybindings::Key;
 use crate::pane::PaneId;
+use crate::panels::FilesTab;
 use crate::status::Item;
 use crate::task::{Going, OpenOn, Opening};
 
@@ -236,7 +237,7 @@ fn selects_the_commit_that_the_changes_belong_to() {
     );
     let effects = app.update(found(false, true, "c1"));
     assert!(!stages(&effects));
-    assert_eq!(app.view(app.panels.focused()), View::Commits);
+    assert_eq!(app.focused_view(), View::Commits);
     assert_eq!(app.panels.commits().listed.list.selected, 1);
 
     key(&mut app, "2");

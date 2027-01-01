@@ -2898,7 +2898,7 @@ fn counts_the_lines_of_a_reviewed_file() {
         hides_generated: request.generated.is_hidden(),
     };
     let diff = counted_diff(&request);
-    assert_eq!(app.shown_line_counts(PaneId::Main), None);
+    assert_eq!(app.diffs.line_counts(PaneId::Main), None);
     let lines = |added, deleted| Some(LineCounts { added, deleted });
     let counted = |diff: &CountedDiff, added| {
         Message::Core(Event::LinesCounted {
@@ -2910,10 +2910,10 @@ fn counts_the_lines_of_a_reviewed_file() {
         })
     };
     app.update(counted(&diff, 3));
-    assert_eq!(app.shown_line_counts(PaneId::Main), lines(3, 1));
+    assert_eq!(app.diffs.line_counts(PaneId::Main), lines(3, 1));
     let effects = key(&mut app, "j");
     assert_eq!(selected_review_path(&app), "src/b.rs");
-    assert_eq!(app.shown_line_counts(PaneId::Main), lines(10, 20));
+    assert_eq!(app.diffs.line_counts(PaneId::Main), lines(10, 20));
     let counts = |effects: &[Effect]| {
         (effects.iter()).any(|effect| matches!(effect, Effect::Core(Command::CountLines(_))))
     };
@@ -2922,7 +2922,7 @@ fn counts_the_lines_of_a_reviewed_file() {
     assert!(counts(&key(&mut app, "<ctrl+w>")));
     app.update(counted(&diff, 3));
     assert_eq!(
-        app.shown_line_counts(PaneId::Main),
+        app.diffs.line_counts(PaneId::Main),
         None,
         "those with whitespace are out of date"
     );

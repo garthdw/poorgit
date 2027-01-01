@@ -1,6 +1,6 @@
 //! The merge conflicts view: a file's conflicts to pick from, and where the view is in it.
 
-use poorgit_git::ConflictPicker;
+use poorgit_git::{ConflictPicker, Pick};
 
 use crate::scrolling::{Scroll, scroll_into_view};
 
@@ -72,7 +72,7 @@ impl Conflicts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeView {
-    pub picker: ConflictPicker,
+    picker: ConflictPicker,
     /// The first line shown.
     offset: usize,
     /// How many columns the view is scrolled sideways, while it has focus.
@@ -86,6 +86,37 @@ impl MergeView {
             offset: 0,
             left: 0,
         }
+    }
+
+    pub fn picker(&self) -> &ConflictPicker {
+        &self.picker
+    }
+
+    /// Selects the next hunk, or the one before, and brings it into a view `page` rows tall.
+    pub fn step_hunk(&mut self, forward: bool, page: usize) {
+        self.picker.step_hunk(forward);
+        self.scroll_to_selection(page);
+    }
+
+    /// As `step_hunk`, for the conflicts.
+    pub fn step_conflict(&mut self, forward: bool, page: usize) {
+        self.picker.step_conflict(forward);
+        self.scroll_to_selection(page);
+    }
+
+    /// Resolves the conflict selected with `pick`, and gives what the file is to have, with the
+    /// next one in a view `page` rows tall.
+    pub fn resolve(&mut self, pick: Pick, page: usize) -> Option<String> {
+        let content = self.picker.resolve(pick)?;
+        self.scroll_to_selection(page);
+        Some(content)
+    }
+
+    /// As `resolve`, taking back what was resolved last.
+    pub fn undo(&mut self, page: usize) -> Option<String> {
+        let content = self.picker.undo()?;
+        self.scroll_to_selection(page);
+        Some(content)
     }
 
     pub fn offset(&self) -> usize {
@@ -111,7 +142,7 @@ impl MergeView {
     }
 
     /// Scrolls so that the selected hunk is in a view `height` rows tall.
-    pub fn scroll_to_selection(&mut self, height: usize) {
+    fn scroll_to_selection(&mut self, height: usize) {
         if let Some(lines) = self.picker.selected_lines() {
             self.offset = scroll_into_view(self.offset, height, *lines.start()..lines.end() + 1);
         }
@@ -129,11 +160,9 @@ mod tests {
                            <<<<<<< HEAD\nours 2\n=======\ntheirs 2\n>>>>>>> topic\n";
         let picker = ConflictPicker::new("file".into(), TWO.into(), poorgit_git::MARKER_SIZE);
         let mut view = MergeView::new(picker);
-        view.picker.step_conflict(true);
-        view.scroll_to_selection(4);
+        view.step_conflict(true, 4);
         assert_eq!(view.offset, 6);
-        view.picker.step_conflict(false);
-        view.scroll_to_selection(4);
+        view.step_conflict(false, 4);
         assert_eq!(view.offset, 1);
     }
 }

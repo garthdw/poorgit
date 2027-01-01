@@ -24,9 +24,9 @@ use super::mouse::Drag;
 use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
-    Action, App, BranchAction, BranchCommits, CONFLICTS, CommitRow, Copied, CopyAction, DiffAction,
-    Effect, FIND_FIXUP_BASE, Mode, PullRequestAction, TagAction, View, abort_title,
-    first_row_shown, options_titles,
+    Action, App, BranchAction, CONFLICTS, CommitRow, Copied, CopyAction, DiffAction, Effect,
+    FIND_FIXUP_BASE, Mode, PullRequestAction, TagAction, View, abort_title, first_row_shown,
+    options_titles,
 };
 use crate::autoscroll::Autoscroll;
 use crate::commits::{self, CommitList};
@@ -34,6 +34,7 @@ use crate::keybindings::{KeyCode, Keybinding};
 use crate::layout::{self, Panel};
 use crate::list::ListState;
 use crate::list::Listed;
+use crate::panels::BranchCommits;
 use crate::popup::{
     Chosen, CommitMessage, Confirmed, Menu, MessageAction, Popup, Prompted, Purpose, radio_label,
 };
@@ -300,17 +301,14 @@ impl App {
             ..
         } = &op
         {
-            self.panels.commit_selection_mut().collapse_to_top();
+            self.panels.collapse_commits();
         }
         if let RebaseOp::Onto(_) = &op
             && matches!(result, Ok(()) | Err(RebaseFailure::Conflicts { .. }))
         {
             self.marked_base = None;
         }
-        let (len, height) = (
-            self.panels.commits().listed.items.len(),
-            self.panel_height(Panel::Commits),
-        );
+        let height = self.panel_height(Panel::Commits);
         match result {
             Ok(()) => {
                 // Its todos are there to be changed.
@@ -324,10 +322,10 @@ impl App {
                     self.panels.select_first_branch();
                 }
                 if let RebaseOp::Move { by, .. } | RebaseOp::MoveTodos { by, .. } = op {
-                    self.panels.commit_selection_mut().shift(by, len, height);
+                    self.panels.shift_commits(by, height);
                 }
                 if let RebaseOp::DeleteUpdateRefs { references, .. } = &op {
-                    (self.panels.commit_selection_mut()).shrink_range(references.len());
+                    self.panels.shrink_commit_range(references.len());
                 }
                 // The lines taken out of the commit are gone from its diff.
                 if self.main_focused()
@@ -348,7 +346,7 @@ impl App {
                 }
                 // As lazygit's `CheckMergeOrRebaseAndSelectHeadCommit`.
                 if matches!(op, RebaseOp::Merge { .. } | RebaseOp::SquashMerge { .. }) {
-                    (self.panels.commit_selection_mut()).select_only(0, len, height);
+                    self.panels.select_commit(0, height);
                 }
             }
             Err(RebaseFailure::Conflicts { operation, .. }) => {
@@ -827,7 +825,7 @@ impl App {
     /// lazygit's `CopyRange`: copies the selected commits, or uncopies them if all are copied,
     /// starting afresh when copying from another list, or once the last copied were pasted.
     pub(super) fn copy_commits(&mut self) {
-        let from = self.view(self.panels.focused());
+        let from = self.focused_view();
         if self.copied.from != Some(from) || self.copied.pasted {
             self.copied = Copied {
                 from: Some(from),
@@ -1251,15 +1249,8 @@ impl App {
         };
         let mut effects = Vec::new();
         if let Some(direction) = drag.autoscroll.direction(generation) {
-            let (len, height) = (
-                self.panels.commits().listed.items.len(),
-                self.panel_height(Panel::Commits),
-            );
-            let before = self.panels.commits().listed.list.offset;
-            if drag.can_scroll(direction) {
-                (self.panels.commit_selection_mut()).scroll(direction, len, height);
-            }
-            if self.panels.commits().listed.list.offset == before {
+            let height = self.panel_height(Panel::Commits);
+            if !drag.can_scroll(direction) || !self.panels.scroll_commits(direction, height) {
                 drag.autoscroll.cancel();
             } else {
                 drag.destination = self.drag_destination(&drag, drag.autoscroll.pointer());
@@ -1286,8 +1277,7 @@ impl App {
             self.panel_height(Panel::Commits),
         );
         if !drag.moved {
-            let list = self.panels.commit_selection_mut();
-            list.select_only(drag.pressed, len, height);
+            self.panels.select_commit(drag.pressed, height);
             return self.show_selected_diff();
         }
         let Some(destination) = drag.destination else {
@@ -1314,7 +1304,7 @@ impl App {
         let moved = isize::try_from(start).unwrap_or(isize::MAX)
             - isize::try_from(drag.start).unwrap_or(isize::MAX);
         if moved != 0 {
-            (self.panels.commit_selection_mut()).shift(moved, len, height);
+            self.panels.shift_commits(moved, height);
         }
         let destination = Destination {
             index: destination.index.saturating_add_signed(moved),
@@ -1328,7 +1318,7 @@ impl App {
     /// selected one of its files.
     pub(super) fn show_selected_commit(&mut self) -> Vec<Effect> {
         let renderer = self.rendering_renderer();
-        let shown = match (self.view(self.panels.focused()), self.panels.commit_files()) {
+        let shown = match (self.focused_view(), self.panels.commit_files()) {
             (View::Reflog, _) => self.panels.reflog().selected().map(|entry| {
                 let source = Source::Commit(entry.hash.clone());
                 (BString::default(), Vec::new(), source)
@@ -1573,7 +1563,7 @@ impl App {
     }
 
     pub(super) fn open_commit_in_browser(&mut self) -> Vec<Effect> {
-        let hash = self.selected_hash(self.view(self.panels.focused()));
+        let hash = self.selected_hash(self.focused_view());
         // Some todo items of a rebase have no commit.
         let Some(hash) = hash.filter(|hash| !hash.is_empty()) else {
             return vec![];

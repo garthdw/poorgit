@@ -21,7 +21,7 @@ use ratatui::layout::{Direction, Rect};
 use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
-    Action, App, CopyAction, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Focus, Move, NO_ENTITY,
+    Action, App, CopyAction, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY,
     Navigation, PullRequestAction, ReviewAction, SENDING_COMMENT, STILL_READING, TerminalUser,
     View,
 };
@@ -29,6 +29,7 @@ use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
 use crate::pane::{DiffPane, PaneId};
+use crate::panels::Focus;
 use crate::popup::{Chosen, MenuItem, Popup, Written};
 use crate::scrolling::Scroll;
 use crate::text::shorten;
@@ -540,7 +541,7 @@ impl App {
 
     fn comment_on(&self) -> Result<DiffSelection, String> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return Err("There are no lines of a file to comment on".into());
         };
         let files = FileLines::of(shown.selected_lines(selection));
@@ -602,7 +603,7 @@ impl App {
         let renderer = self
             .acting_renderer(|renderer| !renderer.consumers_command.trim().is_empty())
             .ok_or("The diff renderer has no consumersCommand")?;
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return Err(NO_ENTITY);
         };
         let lines = shown.diff_lines();
@@ -644,9 +645,7 @@ impl App {
     fn selected_lines(&self) -> Result<Vec<SelectedLines>, String> {
         let id = self.current_pane();
         let pane = self.pane(id);
-        let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection(), pane.shown(), self.selected_node())
-        else {
+        let (Some((selection, shown)), Some(node)) = (pane.selected(), self.selected_node()) else {
             return Ok(Vec::new());
         };
         if pane.selects_unread() {
@@ -663,9 +662,7 @@ impl App {
         let renderer = self
             .acting_renderer(DiffRenderer::stages_entities)
             .ok_or("The diff renderer has no entityStageCommand or entityPatchCommand")?;
-        let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection(), pane.shown(), self.selected_node())
-        else {
+        let (Some((selection, shown)), Some(node)) = (pane.selected(), self.selected_node()) else {
             return Err(NO_ENTITY.into());
         };
         let selected = shown.selected_lines(selection);
@@ -725,8 +722,7 @@ impl App {
             return vec![];
         }
         if pane == PaneId::Main
-            && self.diffs_files()
-            && let Some(merge) = self.diffs.merge_mut()
+            && let Some(merge) = self.shown_merge_mut()
         {
             merge.scroll(scroll, page);
             return vec![];
@@ -763,7 +759,7 @@ impl App {
     /// `git.focusedDiffRenderer` if that one can.
     pub(super) fn switch_to_focused_renderer(&mut self) {
         let renderer = &self.diffs.renderer;
-        if renderer.is_switched() || self.can_be_acted_on(renderer.picked()) {
+        if self.can_be_acted_on(renderer.picked()) {
             return;
         }
         let focused_name = &self.config.git.focused_diff_renderer;
@@ -849,7 +845,7 @@ impl App {
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
     pub(super) fn edit_line(&self) -> Vec<Effect> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return vec![];
         };
         match poorgit_diff::line_to_edit(&shown.diff_lines(), selection.cursor) {
@@ -924,7 +920,7 @@ impl App {
             let paths = self.filtered_path().cloned().into_iter().collect();
             return self.show_in_main(Some((BString::default(), paths, source)), renderer);
         }
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::Commits
             | View::CommitFiles
             | View::Reflog
@@ -1120,10 +1116,7 @@ impl App {
         };
         // Not a commit's in its panel, where moving through them would ask for the order of each.
         let is_whole_review = paths.is_empty()
-            && matches!(
-                self.view(self.panels.focused()),
-                View::PullRequests | View::ReviewFiles
-            );
+            && matches!(self.focused_view(), View::PullRequests | View::ReviewFiles);
         let request = DiffRequest {
             path,
             paths: paths.into(),
@@ -1306,7 +1299,7 @@ impl App {
                 Action::Review(ReviewAction::ReadComments),
                 selects.then_some("Read comments"),
             ));
-            if self.view(self.panels.focused()) == View::ReviewFiles {
+            if self.focused_view() == View::ReviewFiles {
                 pane_keys.push((
                     &universal.select,
                     Action::Review(ReviewAction::ToggleFileViewed),
@@ -1350,7 +1343,7 @@ impl App {
                 ),
             ]);
         }
-        if self.view(self.panels.focused()) != View::ReviewFiles {
+        if self.focused_view() != View::ReviewFiles {
             pane_keys.push((
                 &universal.select,
                 Action::Diff(DiffAction::Stage),

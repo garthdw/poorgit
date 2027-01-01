@@ -26,6 +26,13 @@ struct Filtering {
     stale: bool,
 }
 
+/// What reading the commits that the filter leaves came to.
+pub struct Filtered {
+    pub error: Option<String>,
+    /// Whether they have to be read again already.
+    pub is_stale: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct CommitLog {
     /// Those that the filter leaves, if there is one.
@@ -113,10 +120,10 @@ impl CommitLog {
 
     /// Selects `commit` in a view `height` rows tall, if it is among those listed.
     pub fn select_again(&mut self, commit: Option<&Commit>, height: usize) {
-        let Listed { items, list, .. } = &mut self.listed.listed;
         let place = commit
             .filter(|commit| !commit.hash.is_empty())
-            .and_then(|commit| items.iter().position(|it| it.hash == commit.hash));
+            .and_then(|commit| self.listed.position_of(&commit.hash));
+        let Listed { items, list, .. } = &mut self.listed.listed;
         match place {
             Some(place) => list.select(place, items.len(), height),
             None => list.scroll_as_little(items.len(), height),
@@ -149,32 +156,32 @@ impl CommitLog {
     }
 
     /// Takes in what `filter` leaves, at most `limit`, in a view `height` rows tall, unless another
-    /// is in use by now, and says whether that has to be read again already.
+    /// is in use by now.
     pub fn filtered(
         &mut self,
         filter: &LogFilter,
         limit: Option<usize>,
         read: Result<GraphedCommits, String>,
         height: usize,
-    ) -> Option<(Result<(), String>, bool)> {
-        let filtering = (self.filtering.as_mut()).filter(|it| it.filter == *filter)?;
+    ) -> Option<Filtered> {
+        let filtering = self.filtering.as_mut().filter(|it| it.filter == *filter)?;
         filtering.reading = false;
         filtering.applied = true;
-        let stale = std::mem::take(&mut filtering.stale);
-        let taken_in = match read {
-            Ok(_) if self.listed.has_more_than(limit) => Ok(()),
+        let is_stale = std::mem::take(&mut filtering.stale);
+        let error = match read {
+            Ok(_) if self.listed.has_more_than(limit) => None,
             Ok(read) => {
                 let heads = filtering.all.stack_branch_heads.clone();
                 self.listed.set(read, limit, height);
                 self.listed.stack_branch_heads = heads;
-                Ok(())
+                None
             }
             Err(error) => {
                 filtering.stale = true;
-                Err(error)
+                Some(error)
             }
         };
-        Some((taken_in, stale))
+        Some(Filtered { error, is_stale })
     }
 
     /// Reads the rest of the commits listed, if there may be more, once `row` is near the last.
