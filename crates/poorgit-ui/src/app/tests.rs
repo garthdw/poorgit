@@ -180,11 +180,11 @@ pub(super) fn render_request(effects: &[Effect]) -> DiffRequest {
 impl App {
     /// Has `operation` under way.
     pub(crate) fn stop_in(&mut self, operation: Operation) {
-        self.stop = Some(Stop {
+        self.repository.set_stop(Some(Stop {
             operation,
             rebase: None,
             at: String::new(),
-        });
+        }));
     }
 
     /// The status shown on `item`.
@@ -2571,7 +2571,7 @@ fn open_remote(app: &mut App) {
 #[test]
 fn has_room_for_where_dragged_commits_go() {
     let mut app = commits_panel(5);
-    app.updates_refs = true;
+    app.repository.set_updates_refs(true);
     app.branches.items.push(Branch {
         hash: "c2".into(),
         ..branch("lower", false)

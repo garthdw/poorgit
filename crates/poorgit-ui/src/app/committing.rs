@@ -534,7 +534,7 @@ impl App {
     pub(super) fn offer_to_continue(&mut self, stop: Stop) {
         self.open(Popup::confirm(
             "Continue",
-            self.aborted_merge.as_deref().map_or_else(
+            self.repository.aborted_merge().map_or_else(
                 || {
                     format!(
                         "All merge conflicts resolved. Continue {}?",
@@ -644,13 +644,13 @@ impl App {
 
     /// The branch that is checked out, or being rebased.
     pub(super) fn branch_worked_on(&self) -> Option<&str> {
-        self.current_branch().or(self.rebased_branch.as_deref())
+        self.current_branch().or(self.repository.rebased_branch())
     }
 
     /// The branches of the stack below the checked-out one at each commit, which a rebase moves:
     /// none unless `rebase.updateRefs` is set, nor while something is under way.
     pub fn update_ref_branches(&self) -> Vec<Vec<String>> {
-        if !self.updates_refs || self.operation().is_some() {
+        if !self.repository.updates_refs() || self.operation().is_some() {
             return Vec::new();
         }
         poorgit_git::update_ref_branches(
@@ -760,7 +760,7 @@ impl App {
             self.operation()
                 .filter(|_| !self.is_rebasing())
                 .map(Mode::Stopped)
-                .or(self.bisect.as_ref().map(|_| Mode::Bisecting))
+                .or(self.repository.bisect().map(|_| Mode::Bisecting))
         }
     }
 
@@ -1045,7 +1045,7 @@ impl App {
             &self.branches.items,
             branch,
             &self.config.git.main_branches,
-            self.updates_refs,
+            self.repository.updates_refs(),
         )
     }
 
@@ -1388,7 +1388,7 @@ impl App {
             parse_emoji: self.config.git.parse_emoji,
             hash_length: self.config.gui.commit_hash_length,
             icons: self.icons(),
-            bisect: self.bisect.as_ref(),
+            bisect: self.repository.bisect(),
             shows_graph: match self.config.git.log.show_graph {
                 _ if self.filtering.is_some() => false,
                 ShowGraph::Always => true,

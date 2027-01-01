@@ -359,7 +359,7 @@ impl App {
                     Some(why) => self.notice = Some(why.into()),
                     None => self.popups.show_asking(*popup, question),
                 },
-                Waiting::Losing { popup, head } if head == self.head => {
+                Waiting::Losing { popup, head } if head.as_ref() == self.repository.head() => {
                     self.popups.show_asking(*popup, question);
                 }
                 Waiting::Losing { popup, .. } => {
@@ -452,7 +452,7 @@ impl App {
     pub(super) fn confirm_losing(&mut self, then: Confirmed) {
         let popup = losing_popup(then);
         if self.popups.in_use() {
-            let head = self.head.clone();
+            let head = self.repository.head().cloned();
             let popup = Box::new(popup);
             self.popups.wait(Waiting::Losing { popup, head });
         } else {
@@ -752,7 +752,10 @@ impl App {
                 vec![]
             }
             Chosen::Step(operation, OperationStep::Continue) => {
-                let (Some(merge), Some(stop)) = (&self.aborted_merge, self.stop.clone()) else {
+                let (Some(merge), Some(stop)) = (
+                    self.repository.aborted_merge(),
+                    self.repository.stop().cloned(),
+                ) else {
                     return self.start_rebase(RebaseOp::Step(operation, OperationStep::Continue));
                 };
                 self.confirm(
@@ -1161,7 +1164,7 @@ mod tests {
                 DiscardLoss::Ignored(vec!["ignored".into()]),
             ])),
         }));
-        app.head = Some(Head::Branch("other".into()));
+        app.repository.set_head(Some(Head::Branch("other".into())));
         assert_eq!(
             key(&mut app, "<enter>"),
             [

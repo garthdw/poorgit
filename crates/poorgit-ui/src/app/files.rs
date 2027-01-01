@@ -500,7 +500,7 @@ impl App {
         };
         let is_known = |StashEntry(known): &StashEntry| known.hash == newest.hash;
         // Only a later refresh can tell whether it is new.
-        if self.head.is_none()
+        if self.repository.head().is_none()
             || newest.message != "autostash"
             || self.stash.items.iter().any(is_known)
         {

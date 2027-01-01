@@ -181,7 +181,7 @@ fn moves_unpushed_commits_to_a_new_branch() {
     };
     let app_on = |name: &'static str| {
         let mut app = app_with_local_branches(vec![ahead(name)]);
-        app.head = Some(Head::Branch(name.into()));
+        app.repository.set_head(Some(Head::Branch(name.into())));
         app
     };
     let moved = |app: &mut App, base: Option<&str>| {
@@ -1167,7 +1167,10 @@ fn logs_a_failed_fetch_of_pull_requests() {
         logged_commands(&app),
         ["Error fetching pull requests: API rate limit exceeded"]
     );
-    assert!(app.pull_requests.of("feature").is_some(), "the last found");
+    assert!(
+        app.repository.pull_requests().of("feature").is_some(),
+        "the last found"
+    );
 }
 
 #[test]
@@ -1416,7 +1419,7 @@ fn rebases_no_branch_onto_itself_but_onto_its_base_branch() {
 #[test]
 fn rebases_a_detached_head_onto_its_base_branch() {
     let mut app = app_with_branches();
-    app.head = Some(Head::Detached("abc".into()));
+    app.repository.set_head(Some(Head::Detached("abc".into())));
     app.branches.items[0].detached = true;
     assert_eq!(
         key(&mut app, "r"),

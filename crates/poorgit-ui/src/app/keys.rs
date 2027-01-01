@@ -651,7 +651,8 @@ impl App {
                 .is_none()
                 .then_some(pull_requests::NO_PULL_REQUEST),
             Action::PullRequest(PullRequestAction::OpenAtLine) => self
-                .pull_requests
+                .repository
+                .pull_requests()
                 .line_refusal(self.pull_request_diff().as_ref()),
             Action::Branch(BranchAction::MergeIntoCurrent)
                 if self.view(self.focused) != View::RemoteBranches =>

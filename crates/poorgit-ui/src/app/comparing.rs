@@ -299,7 +299,7 @@ mod tests {
             upstream: tracking(0, 0),
             ..branch("main", true)
         };
-        app.head = Some(Head::Branch("main".into()));
+        app.repository.set_head(Some(Head::Branch("main".into())));
         key(&mut app, "W");
         assert_eq!(
             labels_shown(&app),

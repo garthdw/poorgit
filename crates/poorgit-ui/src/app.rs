@@ -23,7 +23,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
-use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
     Capabilities, Change, Command, CommitLayout, CommitsOf, Event, OfDiff, ReviewCommand, Snapshot,
     Source, Unfinished, WorkingTreeFiles,
@@ -33,8 +32,8 @@ use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
 use poorgit_git::{
-    Bisect, Branch, Commit as GitCommit, Head, LineCounts, Operation, RecentRepository,
-    ReflogEntry, Remote, RemoteBranch, Stop, Submodule, Tag, Worktree,
+    Branch, Commit as GitCommit, LineCounts, Operation, RecentRepository, ReflogEntry, Remote,
+    RemoteBranch, Submodule, Tag, Worktree,
 };
 use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
@@ -69,6 +68,7 @@ use crate::pane::PaneId;
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::Prompted;
 use crate::popups::Popups;
+use crate::repository::Repository;
 use crate::reviews::Reviews;
 use crate::search::Match;
 use crate::status::{self, Statuses};
@@ -709,7 +709,7 @@ pub struct App {
     pub capabilities: Capabilities,
     pub pictures: Pictures,
     pub repo_name: String,
-    pub head: Option<Head>,
+    pub repository: Repository,
     pub files: WorkingTreeFiles,
     pub files_list: ListState,
     pub commits: CommitList,
@@ -725,10 +725,7 @@ pub struct App {
     pub branch_commits: Option<BranchCommits>,
     /// Those asked for last to show there. Others asked for before can take longer to read.
     branch_commits_wanted: Option<CommitsOf>,
-    pushes_to_current: bool,
-    updates_refs: bool,
     pub copied: Copied,
-    pub pull_requests: PullRequests,
     /// The commit that the next rebase onto a branch leaves behind, with those below it.
     pub marked_base: Option<String>,
     asked_messages: Asked<MessageFor>,
@@ -742,14 +739,6 @@ pub struct App {
     pub tags: Listed<Tag>,
     pub reviews: Reviews,
     drafts: Drafts,
-    /// Where the rebase, merge or the like under way has stopped.
-    stop: Option<Stop>,
-    pub rebased_branch: Option<String>,
-    pub bisect: Option<Bisect>,
-    /// The commit of the bisect that was last selected for the user to look at.
-    bisect_looked_at: Option<String>,
-    /// The subject of a merge aborted in the rebase under way, which goes on without it.
-    aborted_merge: Option<String>,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
     /// What the selected commit, branch or tag is compared with, if anything.
@@ -853,7 +842,7 @@ impl App {
             screen_mode: config.gui.screen_mode,
             config,
             repo_name,
-            head: None,
+            repository: Repository::default(),
             files,
             files_list: ListState::default(),
             commits: CommitList::default(),
@@ -865,10 +854,7 @@ impl App {
             remote_branches: None,
             branch_commits: None,
             branch_commits_wanted: None,
-            pushes_to_current: false,
-            updates_refs: false,
             copied: Copied::default(),
-            pull_requests: PullRequests::default(),
             marked_base: None,
             asked_messages: Asked::default(),
             asked_files: Asked::default(),
@@ -879,11 +865,6 @@ impl App {
             tags: Listed::default(),
             reviews: Reviews::default(),
             drafts: Drafts::default(),
-            stop: None,
-            rebased_branch: None,
-            bisect: None,
-            bisect_looked_at: None,
-            aborted_merge: None,
             patch: None,
             comparison: None,
             asked_comparison: None,
@@ -1130,7 +1111,7 @@ impl App {
             Event::QueueChanged(unfinished) => self.queue_changed(unfinished),
             Event::Cancelled(cancelled) => self.cancelled(&cancelled),
             Event::PullRequestsFound(Ok(pull_requests)) => {
-                self.pull_requests = pull_requests;
+                self.repository.pull_requests_found(pull_requests);
                 return self.show_pull_request_header();
             }
             Event::PullRequestsFound(Err(error)) => {
@@ -1152,7 +1133,7 @@ impl App {
             }
             Event::StagedAll(result) => return self.staged_all(result),
             Event::UnstagedFound { stop, .. }
-                if self.stop.as_ref() != Some(&stop) || self.has_conflicts() => {}
+                if self.repository.stop() != Some(&stop) || self.has_conflicts() => {}
             Event::UnstagedFound { stop, result } => {
                 return self.unstaged_found(stop, result);
             }
@@ -1296,7 +1277,7 @@ impl App {
     fn refreshed(&mut self, snapshot: Snapshot) -> Vec<Effect> {
         self.conflicts_refreshed(&snapshot);
         self.say_what_stayed_stashed(&snapshot);
-        self.head = Some(snapshot.head);
+        self.repository.refreshed(&snapshot);
         let [files_height, branches_height, commits_height, stash_height] =
             [Panel::Files, Panel::Branches, Panel::Commits, Panel::Stash]
                 .map(|panel| self.panel_height(panel));
@@ -1305,18 +1286,13 @@ impl App {
             || self.branches.items != snapshot.branches
             || self.remotes.items != snapshot.remotes
             || self.tags.items != snapshot.tags
-            || self.bisect != snapshot.bisect;
+            || self.repository.bisect() != snapshot.bisect.as_ref();
         let commits = self.all_commits_mut();
         if !commits.has_more_than(snapshot.commit_limit) {
             commits.set(snapshot.commits, snapshot.commit_limit, commits_height);
         }
         self.branches.set(snapshot.branches, branches_height);
         self.remotes.set(snapshot.remotes, branches_height);
-        self.pushes_to_current = snapshot.pushes_to_current;
-        self.updates_refs = snapshot.updates_refs;
-        self.stop = snapshot.stop;
-        self.rebased_branch = snapshot.rebased_branch;
-        self.aborted_merge = snapshot.aborted_merge;
         let stash = snapshot.stash.into_iter().map(StashEntry).collect();
         self.stash.set(stash, stash_height);
         self.reflog.set(snapshot.reflog, commits_height);
@@ -1464,7 +1440,7 @@ impl App {
 
     /// The rebase, merge or the like under way.
     pub fn operation(&self) -> Option<Operation> {
-        self.stop.as_ref().map(|stop| stop.operation)
+        self.repository.operation()
     }
 
     /// What `panel` shows.

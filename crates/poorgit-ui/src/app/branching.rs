@@ -454,7 +454,7 @@ impl App {
         let Some(branch) = self.branches.selected() else {
             return vec![];
         };
-        let url = match self.pull_requests.of(&branch.name) {
+        let url = match self.repository.pull_requests().of(&branch.name) {
             Some(pull_request) => Ok(pull_request.url.clone()),
             None => self.pull_request_url(&branch.name, &PullRequestInto::DefaultBranch),
         };
@@ -525,7 +525,7 @@ impl App {
             View::LocalBranches => self.branches.selected(),
             _ => self.checked_out_branch(),
         }?;
-        self.pull_requests.of(&branch.name)
+        self.repository.pull_requests().of(&branch.name)
     }
 
     /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
@@ -577,9 +577,12 @@ impl App {
             commits.list.selected..=commits.list.selected
         };
         if self.filtering.is_none() {
-            return self
-                .pull_requests
-                .diff(&commits.items, range, listed, &self.branches.items);
+            return self.repository.pull_requests().diff(
+                &commits.items,
+                range,
+                listed,
+                &self.branches.items,
+            );
         }
         let all = &self.all_commits().listed.items;
         let place = |index: usize| {
@@ -587,13 +590,13 @@ impl App {
             all.iter().position(|commit| commit.hash == *hash)
         };
         let range = place(*range.start())?..=place(*range.end())?;
-        (self.pull_requests).diff(all, range, listed, &self.branches.items)
+        (self.repository.pull_requests()).diff(all, range, listed, &self.branches.items)
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
     fn pull_request_line_url(&self) -> Option<String> {
         let diff = self.pull_request_diff()?;
-        let pull_request = self.pull_requests.of(diff.branch)?;
+        let pull_request = self.repository.pull_requests().of(diff.branch)?;
         let main = &self.diffs.main();
         let lines = main.shown()?.diff_lines();
         let line = lines.get(main.selection()?.cursor)?.first()?;
@@ -822,7 +825,7 @@ impl App {
     /// `current`. One of `several` is named as it asks, once the questions before are answered.
     fn push_branch(&mut self, branch: &Branch, several: bool) -> Vec<Effect> {
         let name = branch.name.clone();
-        match choices::push(branch, self.pushes_to_current) {
+        match choices::push(branch, self.repository.pushes_to_current()) {
             PushChoice::Force(replaced) => {
                 let whose = if several {
                     format!("'{name}'")
@@ -876,7 +879,7 @@ impl App {
     }
 
     pub(super) fn current_branch(&self) -> Option<&str> {
-        match &self.head {
+        match self.repository.head() {
             Some(Head::Branch(name)) => Some(name),
             _ => None,
         }
@@ -1396,7 +1399,8 @@ impl App {
         match self.view(Panel::Branches) {
             View::LocalBranches => self.branches.selected().and_then(|branch| {
                 let header = self
-                    .pull_requests
+                    .repository
+                    .pull_requests()
                     .shown(&branch.name, &self.config.git.main_branches)
                     .map(|pull_request| {
                         branches::pull_request_header(

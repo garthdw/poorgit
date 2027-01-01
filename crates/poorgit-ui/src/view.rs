@@ -368,7 +368,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
                 palette.yellow,
             )
         }),
-        (in_commits && app.bisect.is_some()).then_some((
+        (in_commits && app.repository.bisect().is_some()).then_some((
             "View bisect options",
             &keys.commits.view_bisect_options,
             palette.green,

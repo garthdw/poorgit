@@ -20,6 +20,7 @@ mod pane;
 mod pictures;
 mod popup;
 mod popups;
+mod repository;
 mod restore;
 mod reviews;
 mod run;

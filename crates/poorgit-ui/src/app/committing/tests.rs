@@ -1532,11 +1532,12 @@ fn keeps_a_message_typed_for_what_is_not_done() {
         let op = submit(&mut app);
         app.alert("in use".into());
         asked(&mut app, op);
-        let checked_out = app.head.replace(Head::Branch("other".into()));
+        let checked_out = app.repository.head().cloned();
+        app.repository.set_head(Some(Head::Branch("other".into())));
         app.popups.read_all();
         key(&mut app, "<esc>");
         is_back(&app, "another checkout");
-        app.head = checked_out;
+        app.repository.set_head(checked_out);
 
         let op = submit(&mut app);
         app.update(Message::Core(Event::Rebased {
@@ -1855,7 +1856,7 @@ fn acts_on_a_range_ending_at_a_merge_as_lazygit() {
 /// Commits `c0` to `c4` on `main`, with `rebase.updateRefs` set and branch `lower` at `c2`.
 fn stacked_commits_panel() -> App {
     let mut app = commits_panel(5);
-    app.updates_refs = true;
+    app.repository.set_updates_refs(true);
     app.branches.items.push(Branch {
         hash: "c2".into(),
         ..branch("lower", false)
@@ -2025,7 +2026,7 @@ fn moves_a_commit_into_and_out_of_a_stacked_branch() {
         [rebasing(move_commits(&["c2"], below("c1"), false, 0))],
         "out of lower, staying where it is"
     );
-    app.updates_refs = false;
+    app.repository.set_updates_refs(false);
     assert_eq!(
         key(&mut app, "<c-k>"),
         [rebasing(move_commits(&["c2"], below("c0"), false, -1))],
@@ -2481,7 +2482,7 @@ fn stops_warning_of_an_aborted_merge_once_its_rebase_has_moved_on() {
     ] {
         let mut app = merging_app();
         refresh_during(&mut app, vec![file(before, "a")], rebase);
-        app.aborted_merge = Some("Merge branch 'topic'".into());
+        app.repository.set_aborted_merge("Merge branch 'topic'");
         key(&mut app, "m");
         key(&mut app, "c");
         assert_eq!(confirm_title(&app), Some("Continue"));

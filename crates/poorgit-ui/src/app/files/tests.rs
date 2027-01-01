@@ -723,7 +723,7 @@ fn asks_what_discarding_loses_once_what_was_opened_since_is_closed() {
     would_lose(&mut app);
     app.popups.show(popup.expect("the commit message popup"));
     would_lose(&mut app);
-    app.head = Some(Head::Branch("other".into()));
+    app.repository.set_head(Some(Head::Branch("other".into())));
     assert_eq!(key(&mut app, "<esc>"), []);
     assert_eq!(
         app.popups.shown(),

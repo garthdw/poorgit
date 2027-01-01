@@ -314,9 +314,11 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
             app.branches
                 .visible(height)
                 .map(|branch| {
-                    let pull_request = if app.pull_requests.any() {
+                    let pull_request = if app.repository.pull_requests().any() {
                         branches::PullRequestColumn::Of(
-                            app.pull_requests.shown(&branch.name, main_branches),
+                            app.repository
+                                .pull_requests()
+                                .shown(&branch.name, main_branches),
                         )
                     } else {
                         branches::PullRequestColumn::Absent
@@ -373,9 +375,9 @@ pub fn branch_lines(app: &App, height: usize) -> Vec<Line<'static>> {
 }
 
 fn status_line(app: &App) -> Line<'static> {
-    let head = match (&app.head, &app.rebased_branch) {
+    let head = match (app.repository.head(), app.repository.rebased_branch()) {
         // As lazygit, the branch being rebased rather than the commit it is detached at.
-        (Some(Head::Detached(_)), Some(branch)) => branch.clone(),
+        (Some(Head::Detached(_)), Some(branch)) => branch.to_owned(),
         (Some(Head::Branch(branch)), _) => branch.clone(),
         (Some(Head::Detached(id)), None) => format!("(HEAD detached at {id})"),
         (None, _) => String::new(),
@@ -387,7 +389,7 @@ fn status_line(app: &App) -> Line<'static> {
             Style::new().fg(app.theme.palette.yellow),
         ));
     }
-    if app.bisect.is_some() {
+    if app.repository.bisect().is_some() {
         spans.push(Span::styled(
             "(bisecting) ",
             Style::new().fg(app.theme.palette.green),
