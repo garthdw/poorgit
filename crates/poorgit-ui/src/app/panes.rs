@@ -6,7 +6,7 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Agents, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
-    AgentCommand, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp,
+    AgentCommand, AgentEvent, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp,
     EntityStaging, FileVersion, OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;
@@ -21,8 +21,9 @@ use ratatui::layout::{Direction, Rect};
 use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
-    Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Focus, Move, NO_ENTITY,
-    SENDING_COMMENT, STILL_READING, TerminalUser, View,
+    Action, App, CopyAction, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Focus, Move, NO_ENTITY,
+    Navigation, PullRequestAction, ReviewAction, SENDING_COMMENT, STILL_READING, TerminalUser,
+    View,
 };
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
@@ -89,7 +90,98 @@ pub(super) struct RendererChoice {
     speaks_osc1717: HashMap<usize, bool>,
 }
 
+/// What a key does to the diff shown, or to how it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffAction {
+    /// Opens the diff shown in the tool that git's config names.
+    OpenTool,
+    ShowAllBranchesLog {
+        backward: bool,
+    },
+    Stage,
+    StageEntity,
+    StageChangeUnit,
+    /// Discards the selected lines, or unstages them in the staged pane.
+    DiscardLines,
+    ShowConsumers,
+    CycleRenderers,
+    CycleRenderersReverse,
+    /// Adds `by` lines of context to the diff, or takes them away if negative.
+    ChangeContext(i32),
+    ChangeRenameThreshold(i32),
+    ToggleWhitespace,
+    ToggleGenerated,
+    /// Opens the diff's selected line in the editor.
+    EditLine,
+}
+
+impl DiffAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            DiffAction::OpenTool => "Open external diff tool (git difftool)",
+            DiffAction::ShowAllBranchesLog { backward: false } => "Show/cycle all branch logs",
+            DiffAction::ShowAllBranchesLog { backward: true } => {
+                "Show/cycle all branch logs (reverse)"
+            }
+            DiffAction::Stage => "Stage",
+            DiffAction::StageEntity => "Stage entity",
+            DiffAction::StageChangeUnit => "Stage change unit",
+            DiffAction::ShowConsumers => "Show consumers",
+            DiffAction::CycleRenderers => "Cycle diff renderers",
+            DiffAction::CycleRenderersReverse => "Cycle diff renderers (reverse)",
+            DiffAction::ChangeContext(by) if by > 0 => "Increase diff context size",
+            DiffAction::ChangeContext(_) => "Decrease diff context size",
+            DiffAction::ChangeRenameThreshold(by) if by > 0 => {
+                "Increase rename similarity threshold"
+            }
+            DiffAction::ChangeRenameThreshold(_) => "Decrease rename similarity threshold",
+            DiffAction::ToggleWhitespace => "Toggle whitespace",
+            DiffAction::ToggleGenerated => "Show or hide generated files",
+            DiffAction::DiscardLines => "Discard",
+            DiffAction::EditLine => "Edit file",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn agent_event(&mut self, event: AgentEvent) -> Vec<Effect> {
+        match event {
+            AgentEvent::CommentWritten(Ok(comment)) => {
+                return vec![self.find_agents(comment)];
+            }
+            AgentEvent::CommentWritten(Err(error)) => self.comment_not_written(error),
+            AgentEvent::AgentsFound(found) => self.agents_found(found),
+            AgentEvent::CommentSent {
+                comment,
+                to,
+                result,
+            } => return self.comment_sent(comment, &to, result),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_diff(&mut self, action: DiffAction) -> Vec<Effect> {
+        match action {
+            DiffAction::OpenTool => self.open_diff_tool(),
+            DiffAction::ShowAllBranchesLog { backward } => self.show_all_branches_log(backward),
+            DiffAction::Stage => self.stage(),
+            DiffAction::StageEntity => self.stage_by_entity(false),
+            DiffAction::StageChangeUnit => self.stage_by_entity(true),
+            DiffAction::DiscardLines => self.discard_lines(),
+            DiffAction::ShowConsumers => self.show_consumers(),
+            DiffAction::CycleRenderers => self.cycle_renderers(1),
+            DiffAction::ChangeContext(by) => self.change_context(by),
+            DiffAction::ChangeRenameThreshold(by) => self.change_rename_threshold(by),
+            DiffAction::ToggleWhitespace => self.toggle_whitespace(),
+            DiffAction::ToggleGenerated => self.toggle_generated(),
+            DiffAction::CycleRenderersReverse => {
+                let renderers = self.config.git.diff_renderers.len();
+                self.cycle_renderers(renderers.saturating_sub(1))
+            }
+            DiffAction::EditLine => self.edit_line(),
+        }
+    }
+
     pub(super) fn rendered(
         &mut self,
         pane: PaneId,
@@ -1595,55 +1687,55 @@ impl App {
 
         let mut pane_keys = vec![(
             &universal.toggle_panel,
-            Action::TogglePanel,
+            Action::Navigate(Navigation::TogglePanel),
             (self.shows(PaneId::Secondary)).then_some("Switch diff pane"),
         )];
         if self.is_reviewing() {
             pane_keys.push((
                 &universal.go_into,
-                Action::ReadComments,
+                Action::Review(ReviewAction::ReadComments),
                 selects.then_some("Read comments"),
             ));
             if self.view(self.focused) == View::ReviewFiles {
                 pane_keys.push((
                     &universal.select,
-                    Action::ToggleFileViewed,
+                    Action::Review(ReviewAction::ToggleFileViewed),
                     Some("Toggle viewed"),
                 ));
             }
             pane_keys.extend([
                 (
                     &keys.main.comment,
-                    Action::Comment,
+                    Action::Review(ReviewAction::Comment),
                     selects.then_some("Comment"),
                 ),
                 (
                     &universal.remove,
-                    Action::DeleteComment,
+                    Action::Review(ReviewAction::DeleteComment),
                     selects.then_some("Delete comment"),
                 ),
             ]);
         }
         pane_keys.push((
             &keys.main.toggle_select_hunk,
-            Action::Select(Move::ToggleHunk),
+            Action::Navigate(Navigation::Select(Move::ToggleHunk)),
             self.select_mode_hint(),
         ));
         if self.is_reviewing() {
             pane_keys.extend([
                 (
                     &keys.branches.submit_review,
-                    Action::SubmitReview,
+                    Action::Review(ReviewAction::Submit),
                     selects.then_some("Submit review"),
                 ),
                 (
                     &keys.branches.merge_pull_request,
-                    Action::MergePullRequest,
+                    Action::PullRequest(PullRequestAction::Merge),
                     None,
                 ),
                 (
                     &keys.branches.show_changes_since,
-                    Action::ChangesSince,
+                    Action::Review(ReviewAction::ChangesSince),
                     Some("Changes since"),
                 ),
             ]);
@@ -1651,8 +1743,8 @@ impl App {
         if self.view(self.focused) != View::ReviewFiles {
             pane_keys.push((
                 &universal.select,
-                Action::Stage,
-                named(Action::Stage, of_files || of_patch),
+                Action::Diff(DiffAction::Stage),
+                named(Action::Diff(DiffAction::Stage), of_files || of_patch),
             ));
         }
         if of_files || of_patch || of_commits {
@@ -1660,37 +1752,47 @@ impl App {
             let discards = self.current_pane() == PaneId::Main;
             pane_keys.push((
                 &universal.remove,
-                Action::DiscardLines,
-                named(Action::DiscardLines, discards),
+                Action::Diff(DiffAction::DiscardLines),
+                named(Action::Diff(DiffAction::DiscardLines), discards),
             ));
         }
         pane_keys.extend([
             (
                 &keys.main.stage_entity,
-                Action::StageEntity,
-                named(Action::StageEntity, of_files && has_entities),
+                Action::Diff(DiffAction::StageEntity),
+                named(
+                    Action::Diff(DiffAction::StageEntity),
+                    of_files && has_entities,
+                ),
             ),
             (
                 &keys.main.stage_change_unit,
-                Action::StageChangeUnit,
-                named(Action::StageChangeUnit, of_files && has_entities),
+                Action::Diff(DiffAction::StageChangeUnit),
+                named(
+                    Action::Diff(DiffAction::StageChangeUnit),
+                    of_files && has_entities,
+                ),
             ),
             (
                 &keys.main.show_consumers,
-                Action::ShowConsumers,
+                Action::Diff(DiffAction::ShowConsumers),
                 has_consumers.then_some("Show consumers"),
             ),
         ]);
         if !self.is_reviewing() {
             pane_keys.push((
                 &keys.main.comment,
-                Action::Comment,
+                Action::Review(ReviewAction::Comment),
                 Some("Comment to agent"),
             ));
         }
         pane_keys.extend([
-            (&universal.copy_to_clipboard, Action::CopyDiffLines, None),
-            (&universal.edit, Action::EditLine, None),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::DiffLines),
+                None,
+            ),
+            (&universal.edit, Action::Diff(DiffAction::EditLine), None),
         ]);
         pane_keys.extend(
             [
@@ -1702,7 +1804,7 @@ impl App {
                 (&universal.range_select_up, Move::ExtendUp),
                 (&universal.range_select_down, Move::ExtendDown),
             ]
-            .map(|(binding, to)| (binding, Action::Select(to), None)),
+            .map(|(binding, to)| (binding, Action::Navigate(Navigation::Select(to)), None)),
         );
         if of_files {
             // As in lazygit, the files' diff commits as the files panel does.
@@ -1711,14 +1813,22 @@ impl App {
         }
         if self.review_tab().is_some() {
             pane_keys.extend([
-                (&universal.next_tab, Action::NextTab, None),
-                (&universal.prev_tab, Action::PrevTab, None),
+                (
+                    &universal.next_tab,
+                    Action::Navigate(Navigation::NextTab),
+                    None,
+                ),
+                (
+                    &universal.prev_tab,
+                    Action::Navigate(Navigation::PrevTab),
+                    None,
+                ),
             ]);
         }
         if of_commits {
             pane_keys.push((
                 &keys.commits.open_pull_request_in_browser,
-                Action::OpenPullRequestAtLine,
+                Action::PullRequest(PullRequestAction::OpenAtLine),
                 None,
             ));
         }

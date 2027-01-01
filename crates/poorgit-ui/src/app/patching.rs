@@ -11,7 +11,8 @@ use poorgit_git::{CommitChanges, File, StashKind, short_hash};
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitFiles, Effect, PatchSource, PatchToggle, RESETS_PATCH, STILL_READING, View,
+    Action, App, CommitFiles, CopyAction, DiffAction, Effect, FileAction, Navigation, PatchSource,
+    PatchToggle, RESETS_PATCH, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::list::{ListState, rebuild_tree};
@@ -31,7 +32,41 @@ pub(super) enum FilesFor {
     Reload,
 }
 
+/// What a key does to the selected files of a commit, or to the patch built from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitFileAction {
+    Checkout,
+    Discard,
+    TogglePatch,
+    TogglePatchAll,
+    PatchOptions,
+}
+
+impl CommitFileAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            CommitFileAction::Checkout => "Checkout",
+            CommitFileAction::Discard => "Discard",
+            CommitFileAction::TogglePatch => "Toggle file included in patch",
+            CommitFileAction::TogglePatchAll => "Toggle all files",
+            CommitFileAction::PatchOptions => "View custom patch options",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_commit_file(&mut self, action: CommitFileAction) -> Vec<Effect> {
+        match action {
+            CommitFileAction::TogglePatch | CommitFileAction::TogglePatchAll => {
+                return self.toggle_patch_files(action == CommitFileAction::TogglePatchAll);
+            }
+            CommitFileAction::Checkout => return self.checkout_commit_file(),
+            CommitFileAction::Discard => self.confirm_discarding_commit_files(),
+            CommitFileAction::PatchOptions => return self.open_patch_options(),
+        }
+        vec![]
+    }
+
     /// Reads the files of commit `hash`, or those changed `since` another one.
     pub(super) fn load_files(
         &mut self,
@@ -597,38 +632,58 @@ impl App {
         let mut view_keys = vec![
             (
                 &keys.commit_files.checkout_commit_file,
-                Action::CheckoutCommitFile,
+                Action::CommitFile(CommitFileAction::Checkout),
                 Some("Checkout"),
             ),
             (
                 &universal.remove,
-                Action::DiscardCommitFiles,
+                Action::CommitFile(CommitFileAction::Discard),
                 Some("Discard"),
             ),
-            (&universal.edit, Action::EditFiles, Some("Edit")),
+            (
+                &universal.edit,
+                Action::File(FileAction::Edit),
+                Some("Edit"),
+            ),
             (
                 &universal.select,
-                Action::TogglePatchFile,
+                Action::CommitFile(CommitFileAction::TogglePatch),
                 Some("Toggle file included in patch"),
             ),
             (
                 &keys.files.toggle_tree_view,
-                Action::ToggleTreeView,
+                Action::File(FileAction::ToggleTreeView),
                 (self.config.git.file_orderer())
-                    .and_then(|_| self.describe(Action::ToggleTreeView)),
+                    .and_then(|_| self.describe(Action::File(FileAction::ToggleTreeView))),
             ),
-            (&universal.open_file, Action::OpenFile, None),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (&universal.open_file, Action::File(FileAction::Open), None),
             (
-                &keys.files.copy_file_info_to_clipboard,
-                Action::CopyFileMenu,
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
                 None,
             ),
-            (&universal.return_, Action::CloseFiles, None),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
+            (
+                &keys.files.copy_file_info_to_clipboard,
+                Action::Copy(CopyAction::FileMenu),
+                None,
+            ),
+            (
+                &universal.return_,
+                Action::Navigate(Navigation::CloseFiles),
+                None,
+            ),
         ];
         view_keys.extend(self.tree_keys());
-        view_keys.push((&keys.files.toggle_staged_all, Action::TogglePatchAll, None));
+        view_keys.push((
+            &keys.files.toggle_staged_all,
+            Action::CommitFile(CommitFileAction::TogglePatchAll),
+            None,
+        ));
         view_keys
     }
 }
@@ -1344,7 +1399,7 @@ mod tests {
         for app in [commit(), commit_files_app()] {
             let mut app = commit_diff_focused(app);
             assert_eq!(
-                app.describe(Action::DiscardLines),
+                app.describe(Action::Diff(DiffAction::DiscardLines)),
                 Some("Remove lines from commit")
             );
             app.patch = Some(CustomPatch::new("c0".into(), true));

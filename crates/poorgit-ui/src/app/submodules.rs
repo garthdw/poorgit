@@ -3,24 +3,97 @@
 use poorgit_core::{Change, DiscardOp, SubmoduleOp, choices};
 
 use super::keys::ViewKey;
-use super::{Action, App, Effect};
+use super::{Action, App, CopyAction, Effect};
 use crate::popup::{Chosen, Prompted};
 use crate::task::Task;
 
+/// What a key does with submodules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmoduleAction {
+    Enter,
+    New,
+    Update,
+    Init,
+    EditUrl,
+    Remove,
+    BulkOptions,
+}
+
+impl SubmoduleAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            SubmoduleAction::Enter => "Enter",
+            SubmoduleAction::New => "New submodule",
+            SubmoduleAction::Update => "Update",
+            SubmoduleAction::Init => "Initialise",
+            SubmoduleAction::EditUrl => "Update submodule URL",
+            SubmoduleAction::Remove => "Remove",
+            SubmoduleAction::BulkOptions => "View bulk submodule options",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_submodule(&mut self, action: SubmoduleAction) -> Vec<Effect> {
+        match action {
+            SubmoduleAction::Enter => return self.enter_submodule(),
+            SubmoduleAction::New => self.ask("New submodule URL:", "", Prompted::NewSubmoduleUrl),
+            SubmoduleAction::Update => return self.change_submodule(SubmoduleOp::Update),
+            SubmoduleAction::Init => {
+                return self.change_submodule(|name| SubmoduleOp::Init(Some(name)));
+            }
+            SubmoduleAction::EditUrl => self.edit_submodule_url(),
+            SubmoduleAction::Remove => return self.remove_submodule(),
+            SubmoduleAction::BulkOptions => self.open_bulk_submodule_menu(),
+        }
+        vec![]
+    }
+
     pub(super) fn submodules_keys(&self) -> Vec<ViewKey<'_>> {
         let universal = &self.config.keybinding.universal;
         let keys = &self.config.keybinding.submodules;
         vec![
-            (&universal.go_into, Action::EnterSubmodule, Some("Enter")),
-            (&universal.select, Action::EnterSubmodule, None),
-            (&universal.remove, Action::RemoveSubmodule, Some("Remove")),
-            (&keys.update, Action::UpdateSubmodule, Some("Update")),
-            (&universal.new, Action::NewSubmodule, Some("New submodule")),
-            (&universal.edit, Action::EditSubmoduleUrl, None),
-            (&keys.init, Action::InitSubmodule, None),
-            (&keys.bulk_menu, Action::BulkSubmoduleOptions, None),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
+            (
+                &universal.go_into,
+                Action::Submodule(SubmoduleAction::Enter),
+                Some("Enter"),
+            ),
+            (
+                &universal.select,
+                Action::Submodule(SubmoduleAction::Enter),
+                None,
+            ),
+            (
+                &universal.remove,
+                Action::Submodule(SubmoduleAction::Remove),
+                Some("Remove"),
+            ),
+            (
+                &keys.update,
+                Action::Submodule(SubmoduleAction::Update),
+                Some("Update"),
+            ),
+            (
+                &universal.new,
+                Action::Submodule(SubmoduleAction::New),
+                Some("New submodule"),
+            ),
+            (
+                &universal.edit,
+                Action::Submodule(SubmoduleAction::EditUrl),
+                None,
+            ),
+            (&keys.init, Action::Submodule(SubmoduleAction::Init), None),
+            (
+                &keys.bulk_menu,
+                Action::Submodule(SubmoduleAction::BulkOptions),
+                None,
+            ),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
         ]
     }
 

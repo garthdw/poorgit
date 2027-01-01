@@ -15,7 +15,38 @@ const COPY_MENU: &str = "Copy to clipboard";
 /// How much of what is copied to say.
 const SHOWN_WIDTH: usize = 50;
 
+/// What a key copies to the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyAction {
+    /// Copies the name, path or hash of what is selected.
+    Selected,
+    CommitMenu,
+    FileMenu,
+    DiffLines,
+}
+
+impl CopyAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            CopyAction::Selected => "Copy name, path or hash to clipboard",
+            CopyAction::CommitMenu => "Copy commit attribute to clipboard",
+            CopyAction::FileMenu => "Copy to clipboard",
+            CopyAction::DiffLines => "Copy selected diff lines to clipboard",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn copy(&mut self, action: CopyAction) -> Vec<Effect> {
+        match action {
+            CopyAction::Selected => return self.copy_selected(),
+            CopyAction::CommitMenu => self.open_copy_commit_menu(),
+            CopyAction::FileMenu => self.open_copy_file_menu(),
+            CopyAction::DiffLines => return self.copy_diff_lines(),
+        }
+        vec![]
+    }
+
     /// lazygit's `handleCopySelectedSideContextItemToClipboard`: the name, path or hash of what
     /// is selected in the focused panel.
     pub(super) fn copy_selected(&self) -> Vec<Effect> {
