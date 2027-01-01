@@ -43,7 +43,6 @@ pub struct CommandLog {
     pub entries: Vec<Entry>,
     /// Whether it shows, which `gui.showCommandLog` starts and its menu toggles.
     shown: bool,
-    pub focused: bool,
     /// The first row shown once scrolled, or `None` to follow the last, as lazygit's
     /// `Autoscroll` does until the log is scrolled.
     offset: Option<usize>,
@@ -61,7 +60,6 @@ impl CommandLog {
                 "You can hide/focus this panel by pressing '{key}'"
             ))],
             shown: config.gui.show_command_log,
-            focused: false,
             offset: None,
             hooks_running: 0,
             shown_for_hooks: false,
@@ -73,7 +71,6 @@ impl CommandLog {
     pub fn in_another_repository(self) -> Self {
         Self {
             shown: self.shown && !self.shown_for_hooks,
-            focused: false,
             hooks_running: 0,
             shown_for_hooks: false,
             ..self
@@ -103,12 +100,12 @@ impl CommandLog {
     /// Hides it again once the last hook running has finished, if it was hidden before and
     /// hasn't been shown or focused since, nor has what ran one `failed`: what the hook printed
     /// may say why.
-    pub fn hook_finished(&mut self, failed: bool) {
+    pub fn hook_finished(&mut self, failed: bool, is_focused: bool) {
         self.hooks_running = self.hooks_running.saturating_sub(1);
         if failed {
             self.shown_for_hooks = false;
         }
-        if self.hooks_running == 0 && self.shown_for_hooks && !self.focused {
+        if self.hooks_running == 0 && self.shown_for_hooks && !is_focused {
             self.set_shown(false);
         }
     }
@@ -174,11 +171,11 @@ impl CommandLog {
     /// Its window's height, border included, in a terminal `height` rows tall, as lazygit's
     /// `getExtrasWindowSize`: all there is while focused, one row in a short terminal, and
     /// `gui.commandLogSize` otherwise. `None` while it is hidden.
-    pub fn window_height(&self, height: u16, size: u16) -> Option<u16> {
+    pub fn window_height(&self, height: u16, size: u16, is_focused: bool) -> Option<u16> {
         if !self.shown {
             return None;
         }
-        let rows = if self.focused {
+        let rows = if is_focused {
             u16::MAX - 2
         } else if height < 40 {
             1
@@ -327,18 +324,18 @@ mod tests {
         log.hook_started();
         log.hook_started();
         assert!(log.shown());
-        log.hook_finished(false);
+        log.hook_finished(false, false);
         assert!(log.shown(), "a hook still runs");
-        log.hook_finished(false);
+        log.hook_finished(false, false);
         assert!(!log.shown(), "hidden as it was");
 
         log.hook_started();
         log.set_shown(true);
-        log.hook_finished(false);
+        log.hook_finished(false, false);
         assert!(log.shown(), "the user wants it shown now");
 
         log.hook_started();
-        log.hook_finished(false);
+        log.hook_finished(false, false);
         assert!(log.shown(), "shown before, it stays");
     }
 
@@ -348,8 +345,8 @@ mod tests {
         log.set_shown(false);
         log.hook_started();
         log.hook_started();
-        log.hook_finished(true);
-        log.hook_finished(false);
+        log.hook_finished(true, false);
+        log.hook_finished(false, false);
         assert!(log.shown(), "for what the hook printed to be read");
     }
 
@@ -413,15 +410,18 @@ mod tests {
     #[test]
     fn sizes_its_window_as_lazygit_does() {
         let mut log = CommandLog::new(&Config::default());
-        assert_eq!(log.window_height(40, 8), Some(10));
+        assert_eq!(log.window_height(40, 8, false), Some(10));
         assert_eq!(
-            log.window_height(39, 8),
+            log.window_height(39, 8, false),
             Some(3),
             "one row in a short terminal"
         );
-        log.focused = true;
-        assert_eq!(log.window_height(40, 8), Some(u16::MAX), "all there is");
+        assert_eq!(
+            log.window_height(40, 8, true),
+            Some(u16::MAX),
+            "all there is"
+        );
         log.set_shown(false);
-        assert_eq!(log.window_height(40, 8), None);
+        assert_eq!(log.window_height(40, 8, true), None);
     }
 }

@@ -19,7 +19,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    App, BranchesTab, CommitRow, CommitsTab, FilesTab, Mode, View, first_row_shown, options_titles,
+    App, BranchesTab, CommitRow, CommitsTab, FilesTab, Focus, Mode, View, first_row_shown,
+    options_titles,
 };
 use crate::branches;
 use crate::command_log::Entry;
@@ -347,8 +348,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
     }
     let keys = &app.config.keybinding;
     let palette = app.theme.palette;
-    let in_commits =
-        !app.main_focused && !app.command_log.focused && app.view(app.focused) == View::Commits;
+    let in_commits = app.focus == Focus::SidePanel && app.view(app.focused) == View::Commits;
     let pastes = in_commits && !app.copied.shown().is_empty();
     [
         app.patch.is_some().then_some((
@@ -408,7 +408,7 @@ fn fit_hints(hints: Vec<Span<'static>>, style: Style, width: usize) -> Vec<Span<
 }
 
 fn panel_border(app: &App, panel: Panel) -> Style {
-    if app.focused == panel && !app.main_focused {
+    if app.focused == panel && !app.main_focused() {
         focused_border(app, Searched::View(app.view(panel)))
     } else {
         app.theme.inactive_border
@@ -808,7 +808,7 @@ fn mode_status(app: &App) -> Option<Line<'static>> {
 }
 
 fn pane_border(app: &App, id: PaneId) -> Style {
-    if app.main_focused && app.focused_pane == id {
+    if app.focused_pane() == Some(id) {
         focused_border(app, Searched::Pane(id))
     } else {
         app.theme.inactive_border
@@ -829,7 +829,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         frame.render_widget(block, area);
         let offset = text.offset;
         text.draw(frame);
-        if app.review_page() == Some(Tab::Comments) && app.main_focused {
+        if app.review_page() == Some(Tab::Comments) && app.main_focused() {
             let selected = review_item_rows(app, app.reviews.item_index());
             for row in selected.start.max(offset)..selected.end.min(offset + height) {
                 highlight_row(frame, inner(area), row - offset, app.theme.selected_line);
@@ -951,7 +951,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
 /// each command indented, as lazygit's `LogCommand` writes them, and what one printed after a
 /// magenta `Git output:`, as lazygit's `getCmdWriter` does, from the row scrolled to.
 fn draw_command_log(frame: &mut Frame, app: &App, area: Rect) {
-    let border = if app.command_log.focused {
+    let border = if app.focus == Focus::CommandLog {
         app.theme.active_border
     } else {
         app.theme.inactive_border
@@ -1037,7 +1037,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
-    let Some(selected) = merge.picker.selected_lines().filter(|_| app.main_focused) else {
+    let Some(selected) = merge.picker.selected_lines().filter(|_| app.main_focused()) else {
         return;
     };
     for row in selected {
@@ -1682,7 +1682,7 @@ fn selected_in_view(app: &App, id: PaneId, height: usize) -> Vec<Range<usize>> {
     let pane = app.pane(id);
     let (Some(selection), Some(shown)) = (
         pane.selection
-            .filter(|_| app.main_focused && app.focused_pane == id && app.review_page().is_none()),
+            .filter(|_| app.focused_pane() == Some(id) && app.review_page().is_none()),
         &pane.shown,
     ) else {
         return Vec::new();

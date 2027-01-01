@@ -265,7 +265,7 @@ impl App {
     /// first.
     pub(super) fn open_unmarked_menu(&mut self) -> bool {
         let selects_one = self.view(self.focused) == View::Files
-            && !self.main_focused
+            && !self.main_focused()
             && !self.files_list.selects_several();
         let Some(file) = self.selected_conflict().filter(|_| selects_one) else {
             return false;
@@ -638,7 +638,7 @@ impl App {
             _ => Panel::Branches,
         };
         let height = self.panel_height(panel);
-        let is_reading = self.main_focused;
+        let is_reading = self.main_focused();
         let Some((tree, list)) = self.tree_mut(view) else {
             return;
         };

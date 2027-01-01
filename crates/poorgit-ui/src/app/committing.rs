@@ -194,7 +194,7 @@ impl App {
                     self.commits.listed.list.shrink_range(references.len());
                 }
                 // The lines taken out of the commit are gone from its diff.
-                if self.main_focused
+                if self.main_focused()
                     && matches!(
                         &op,
                         RebaseOp::Patch {
@@ -930,7 +930,7 @@ impl App {
             commits.iter().all(|commit| !commit.hash.is_empty())
         };
         if self.focused != Panel::Commits
-            || self.main_focused
+            || self.main_focused()
             || self.filtering.is_some()
             || self.view(Panel::Commits) != View::Commits
             || !range.contains(&row)

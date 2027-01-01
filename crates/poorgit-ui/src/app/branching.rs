@@ -329,7 +329,7 @@ impl App {
 
     /// Whether the main pane, focused, shows the diff of commits, which a pull request may show.
     pub(super) fn shows_commit_diff(&self) -> bool {
-        self.focused_pane == PaneId::Main
+        self.current_pane() == PaneId::Main
             && !self.is_reviewing()
             && (self.main.shown.as_ref())
                 .is_some_and(|shown| shown.diff.request.source.is_of_commits())

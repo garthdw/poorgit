@@ -22,7 +22,7 @@ use crate::app::tests::{
     reviews_loaded, selected, selected_review_path, sent, shown_status, text_box, text_rows,
     type_text, viewed_loaded,
 };
-use crate::app::{Action, Message};
+use crate::app::{Action, Focus, Message};
 use crate::layout;
 use crate::search::Searched;
 
@@ -234,7 +234,7 @@ fn leaves_a_pull_request_being_read_alone_unless_asked_to_load() {
 
     let mut app = app_reviewing(&[7, 6]);
     app.update(fetched());
-    app.main_focused = true;
+    app.focus = Focus::Pane(PaneId::Main);
     load_reviews(&mut app, &[8, 6]);
     assert_eq!(numbers(&app), [7, 6], "its diff is being read");
 
@@ -256,7 +256,7 @@ fn leaves_the_pull_requests_alone_after_a_background_fetch_unless_their_list_is_
     assert_eq!(app.update(fetched()), [], "another tab is shown");
 
     let mut app = app_reviewing(&[7]);
-    app.main_focused = true;
+    app.focus = Focus::Pane(PaneId::Main);
     assert_eq!(app.update(fetched()), [], "its diff is being read");
 
     let mut app = app_reviewing(&[7]);
@@ -370,7 +370,7 @@ fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
         )]
     );
     review_diff(&mut app);
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     // Its commits aren't the checked-out branch's, to discard lines of or open at a line.
     let actions: Vec<_> = app
         .bindings()
@@ -439,7 +439,7 @@ fn opens_a_pull_requests_files_and_shows_the_diff_of_each() {
         true,
     );
     key(&mut app, "<enter>");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert!(
         app.bindings()
             .0
@@ -643,7 +643,7 @@ fn marks_the_file_read_as_viewed_and_opens_the_next() {
     );
     assert_eq!(selected_review_path(&app), "src/b.rs");
     review_diff_rendered(&mut app, &["src/b.rs"]);
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert!(app.main.selection.is_some());
 
     key(&mut app, "<space>");
@@ -656,7 +656,7 @@ fn marks_the_file_read_as_viewed_and_opens_the_next() {
     assert_eq!(key(&mut app, "<space>"), [marks(&["test.rs"], false)(&app)]);
     assert_eq!(viewed_count(&app), Some((3, 4)));
     assert_eq!(selected_review_path(&app), "test.rs");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
 }
 
 #[test]
@@ -1324,16 +1324,16 @@ fn switches_between_the_tabs_of_a_pull_request() {
     assert_eq!(app.review_tab(), Some(Description));
     // Moving in the list goes back to the description.
     review_diff(&mut app);
-    assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+    assert_eq!((app.review_tab(), app.main_focused()), (Some(Diff), true));
     assert!(app.main.selection.is_some());
     key(&mut app, "<esc>");
-    assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), false));
+    assert_eq!((app.review_tab(), app.main_focused()), (Some(Diff), false));
     key(&mut app, "j");
     assert_eq!(app.review_tab(), Some(Description));
 
     key(&mut app, "0");
     assert_eq!(
-        (app.review_tab(), app.main_focused),
+        (app.review_tab(), app.main_focused()),
         (Some(Description), true)
     );
     key(&mut app, "t");
@@ -1344,7 +1344,7 @@ fn switches_between_the_tabs_of_a_pull_request() {
     key(&mut app, "[");
     assert_eq!(app.review_tab(), Some(Description));
     key(&mut app, "<esc>");
-    assert!(!app.main_focused);
+    assert!(!app.main_focused());
     key(&mut app, "[");
     assert_eq!(app.review_tab(), None, "the side panel's tabs");
 }
@@ -1419,7 +1419,7 @@ fn goes_from_the_comments_tab_to_their_lines() {
     key(&mut app, "<");
     key(&mut app, "j");
     key(&mut app, "<enter>");
-    assert_eq!((app.review_tab(), app.main_focused), (Some(Diff), true));
+    assert_eq!((app.review_tab(), app.main_focused()), (Some(Diff), true));
     assert_eq!(
         selected(&app, PaneId::Main),
         Some((row..row + 1, selection::Mode::Line))
@@ -1541,7 +1541,7 @@ fn reads_the_threads_of_the_diff() {
     assert_eq!(reading(&app), (2, long, 0));
     key(&mut app, "<esc>");
     assert_eq!(app.popups.shown(), None);
-    assert!(app.main_focused);
+    assert!(app.main_focused());
 }
 
 #[test]

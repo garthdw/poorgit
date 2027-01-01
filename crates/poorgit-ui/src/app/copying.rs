@@ -186,7 +186,7 @@ impl App {
 
     fn diff_lines_to_copy(&self) -> Result<Effect, String> {
         const NOTHING: &str = "Nothing in the selection could be found in the diff";
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err(NOTHING.into());
         };

@@ -21,8 +21,8 @@ use ratatui::layout::{Direction, Rect};
 use super::comparing::between;
 use super::keys::ViewKey;
 use super::{
-    Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Move, NO_ENTITY, SENDING_COMMENT,
-    STILL_READING, TerminalUser, View,
+    Action, App, Effect, FINDING_AGENTS, FINDING_CONSUMERS, Focus, Move, NO_ENTITY,
+    SENDING_COMMENT, STILL_READING, TerminalUser, View,
 };
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
@@ -115,8 +115,7 @@ impl App {
             effects.extend(self.finish_jump(pane));
         }
         effects.extend(self.carry_on_after_staging(pane));
-        if self.main_focused
-            && self.focused_pane == pane
+        if self.focused_pane() == Some(pane)
             && self.carry_on.is_none()
             && let Some(done) = self.pane(pane).shown.as_ref().map(|shown| shown.done)
         {
@@ -214,15 +213,17 @@ impl App {
         if !self.shows(other) {
             return Some(section);
         }
-        if self.screen_mode == ScreenMode::Full && self.main_focused {
-            return (pane == self.focused_pane).then_some(section);
+        if self.screen_mode == ScreenMode::Full
+            && let Some(focused) = self.focused_pane()
+        {
+            return (pane == focused).then_some(section);
         }
         let [main, secondary] = if self.side_by_side() {
             layout::split(section, Direction::Horizontal, [Size::Weight(1); 2])
         } else {
             let gui = &self.config.gui;
             let weights = PaneId::ALL.map(|pane| {
-                if gui.expand_focused_main_pane && self.main_focused && self.focused_pane == pane {
+                if gui.expand_focused_main_pane && self.focused_pane() == Some(pane) {
                     gui.expanded_main_pane_weight.max(1)
                 } else {
                     1
@@ -307,9 +308,9 @@ impl App {
     /// The name of the entity of the unit or entity selected in `pane`, if it has focus.
     pub(super) fn selected_breadcrumb(&self, pane: PaneId) -> Option<String> {
         let shown = self.pane(pane);
-        let selection = shown.selection.filter(|selection| {
-            self.main_focused && self.focused_pane == pane && selection.selects_blocks()
-        })?;
+        let selection = shown
+            .selection
+            .filter(|selection| self.focused_pane() == Some(pane) && selection.selects_blocks())?;
         let headed = shown.shown.as_ref()?.headed_at(selection.cursor)?;
         Some(headed.breadcrumb.clone())
     }
@@ -321,9 +322,12 @@ impl App {
     }
 
     pub(super) fn switch_pane(&mut self) {
-        let other = self.focused_pane.other();
+        let Some(focused) = self.focused_pane() else {
+            return;
+        };
+        let other = focused.other();
         if self.shows(other) {
-            let user_blocks = match self.pane(self.focused_pane).selection {
+            let user_blocks = match self.pane(focused).selection {
                 Some(Selection {
                     mode:
                         selection::Mode::Hunk {
@@ -334,7 +338,7 @@ impl App {
                 }) => Some(blocks),
                 _ => None,
             };
-            self.focused_pane = other;
+            self.focus = Focus::Pane(other);
             self.establish_selection(other);
             let pane = self.pane_mut(other);
             if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
@@ -373,11 +377,11 @@ impl App {
     /// `git.focusedDiffRenderer` as the diff panes take focus.
     pub(super) fn focus_pane(&mut self, pane: PaneId) -> Vec<Effect> {
         self.leave_command_log();
-        self.focused_pane = pane;
-        let effects = if self.main_focused {
+        let was_focused = self.main_focused();
+        self.focus = Focus::Pane(pane);
+        let effects = if was_focused {
             vec![]
         } else {
-            self.main_focused = true;
             self.switch_to_focused_renderer();
             self.show_selected_diff()
         };
@@ -432,7 +436,7 @@ impl App {
     /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
     /// block too tall for the pane has been scrolled through.
     fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let page = self.page(id);
         let pane = self.pane_mut(id);
         if pane.read_through_block(page, down) {
@@ -455,7 +459,7 @@ impl App {
         change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
         select: impl FnOnce(&mut DiffPane, Selection, usize) -> Vec<Effect>,
     ) -> Vec<Effect> {
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let page = self.page(id);
         let pane = self.pane_mut(id);
         let Some(selection) = pane.selection else {
@@ -477,7 +481,7 @@ impl App {
         if self.carry_on.is_some() || !self.diffs_files() {
             return vec![];
         }
-        let selection = self.pane(self.focused_pane).selection;
+        let selection = self.pane(self.current_pane()).selection;
         if let Some(blocks) = selection
             .filter(Selection::selects_blocks)
             .map(|selection| selection.blocks())
@@ -505,7 +509,7 @@ impl App {
     /// Discards the lines the focused pane has selected, from the working tree or the commit whose
     /// diff it is, or in the staged pane unstages what it has, which loses nothing.
     pub(super) fn discard_lines(&mut self) -> Vec<Effect> {
-        if self.focused_pane == PaneId::Secondary {
+        if self.current_pane() == PaneId::Secondary {
             return self.stage();
         }
         if let Some(source) = self.patch_source(PaneId::Main) {
@@ -580,7 +584,7 @@ impl App {
     }
 
     fn comment_on(&self) -> Result<DiffSelection, String> {
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return Err("There are no lines of a file to comment on".into());
         };
@@ -636,14 +640,14 @@ impl App {
 
     /// The renderer that drew the focused pane, if `can` says it can act.
     fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
-        let shown = self.pane(self.focused_pane).shown.as_ref()?;
+        let shown = self.pane(self.current_pane()).shown.as_ref()?;
         let index = shown.diff.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
         can(renderer).then_some(index)
     }
 
     fn consumers_request(&self) -> Result<ConsumersRequest, &'static str> {
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         let renderer = self
             .acting_renderer(|renderer| !renderer.consumers_command.trim().is_empty())
             .ok_or("The diff renderer has no consumersCommand")?;
@@ -714,7 +718,7 @@ impl App {
 
     /// The change lines the focused pane has selected, by file.
     fn selected_lines(&self) -> Result<Vec<SelectedLines>, String> {
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let pane = self.pane(id);
         let (Some(selection), Some(shown), Some(node)) =
             (pane.selection, &pane.shown, self.selected_node())
@@ -730,7 +734,7 @@ impl App {
     /// The entities, or `by_unit` the change units, of the focused pane's selected rows, as the
     /// renderer that drew them says, with that renderer's command to stage them.
     fn entity_stage(&self, by_unit: bool) -> Result<EntityStage, String> {
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let pane = self.pane(id);
         let renderer = self
             .acting_renderer(DiffRenderer::stages_entities)
@@ -767,7 +771,7 @@ impl App {
     /// Remembers the place among the changes of the row `from`, or else of the first one
     /// selected, for the selection to carry on there once the changes selected are gone.
     pub(super) fn carry_on_from(&mut self, from: Option<usize>) {
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         self.carry_on = pane.selection.map(|selection| {
             let mode = selection.carried_mode();
             let from = from.unwrap_or(selection.rows().start);
@@ -795,7 +799,7 @@ impl App {
             PaneId::Secondary => 1,
         };
         let page = self.page(pane);
-        let focused = self.main_focused && self.focused_pane == pane;
+        let focused = self.focused_pane() == Some(pane);
         let current = self.pane(pane);
         let Some(rendering) = current
             .shown
@@ -837,7 +841,7 @@ impl App {
         if let Move::Match(to) = to {
             return self.go_to_match_in_pane(to);
         }
-        let before = self.pane(self.focused_pane).selection;
+        let before = self.pane(self.current_pane()).selection;
         let mut effects = match to {
             _ if before.is_none() => self.scroll_unselectable(to),
             Move::PrevPage => self.page_selection(false),
@@ -862,7 +866,7 @@ impl App {
                 _ => selection,
             }),
         };
-        let pane = self.pane_mut(self.focused_pane);
+        let pane = self.pane_mut(self.current_pane());
         let reading = pane.shown.as_ref().is_some_and(|shown| !shown.done);
         // As the fork's `navigate`: going down to what isn't found yet reads the rest of the
         // diff and looks again, rather than concluding there is none.
@@ -881,8 +885,8 @@ impl App {
     /// Moves the view over the focused pane's diff, which has nothing to select, as `to` would
     /// move the selection.
     fn scroll_unselectable(&mut self, to: Move) -> Vec<Effect> {
-        let page = self.page(self.focused_pane);
-        let pane = self.pane_mut(self.focused_pane);
+        let page = self.page(self.current_pane());
+        let pane = self.pane_mut(self.current_pane());
         pane.once_read = None;
         let height = pane.shown.as_ref().map_or(0, Rendering::height);
         let last = height.saturating_sub(page);
@@ -901,8 +905,8 @@ impl App {
 
     /// Moves the selection by a page, through a line taller than the pane before going on from it.
     fn page_selection(&mut self, down: bool) -> Vec<Effect> {
-        let page = self.page(self.focused_pane);
-        let pane = self.pane_mut(self.focused_pane);
+        let page = self.page(self.current_pane());
+        let pane = self.pane_mut(self.current_pane());
         let Some(before) = pane.selection else {
             return vec![];
         };
@@ -915,7 +919,7 @@ impl App {
         let by = pane.rows_paged(before.cursor, page, down);
         let effects = self.move_selection(|selection, rows| selection::page(selection, rows, by));
         // Up to a tall line, its end comes first.
-        let pane = self.pane_mut(self.focused_pane);
+        let pane = self.pane_mut(self.current_pane());
         if !down && let Some(paged) = pane.offset_paged(offset, page, down) {
             pane.offset = paged;
         }
@@ -925,8 +929,8 @@ impl App {
     /// Selects the start of the file after or before the selected one, as the fork's `nextFile`
     /// and `prevFile`, bringing the file to the top unless it is in view already.
     fn go_to_file(&mut self, forward: bool) -> Vec<Effect> {
-        let page = self.page(self.focused_pane);
-        let pane = self.pane_mut(self.focused_pane);
+        let page = self.page(self.current_pane());
+        let pane = self.pane_mut(self.current_pane());
         let Some(selection) = pane.selection else {
             return vec![];
         };
@@ -947,13 +951,10 @@ impl App {
         pane.select(selection, page)
     }
 
-    /// The pane the scroll keys scroll: the focused one, or the upper one shown from a side panel.
-    fn scrolled_pane(&self) -> PaneId {
-        if self.main_focused {
-            self.focused_pane
-        } else {
-            self.main_view_pane()
-        }
+    /// The pane that what acts on a diff acts on: the focused one, or the upper one shown from a
+    /// side panel.
+    pub(super) fn current_pane(&self) -> PaneId {
+        self.focused_pane().unwrap_or_else(|| self.main_view_pane())
     }
 
     pub(super) fn scroll(&mut self, pane: PaneId, scroll: Scroll) -> Vec<Effect> {
@@ -994,10 +995,10 @@ impl App {
 
     /// Takes the focus from the main pane, returning whether it had it.
     pub(super) fn release_main(&mut self) -> bool {
-        if !self.main_focused {
+        if !self.main_focused() {
             return false;
         }
-        self.main_focused = false;
+        self.focus = Focus::SidePanel;
         self.reviews.going_to = None;
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
@@ -1053,7 +1054,7 @@ impl App {
 
     pub(super) fn renderer_probed(&mut self, renderer: usize, speaks: bool) -> Vec<Effect> {
         self.renderer.speaks_osc1717.insert(renderer, speaks);
-        if !self.main_focused {
+        if !self.main_focused() {
             return vec![];
         }
         self.switch_to_focused_renderer();
@@ -1082,7 +1083,7 @@ impl App {
     /// focus and the picked one can't be acted on.
     pub(super) fn rendering_renderer(&self) -> Option<usize> {
         if self.config.git.diff_renderers.is_empty()
-            || (self.main_focused && !self.can_be_acted_on(self.renderer.picked))
+            || (self.main_focused() && !self.can_be_acted_on(self.renderer.picked))
         {
             None
         } else {
@@ -1104,12 +1105,12 @@ impl App {
 
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
     pub(super) fn edit_line(&self) -> Vec<Effect> {
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
             return vec![];
         };
         match poorgit_diff::line_to_edit(&shown.diff_lines(), selection.cursor) {
-            Some((path, line)) => self.edit_file_of_diff(self.focused_pane, path, line),
+            Some((path, line)) => self.edit_file_of_diff(self.current_pane(), path, line),
             None => vec![],
         }
     }
@@ -1438,15 +1439,15 @@ impl App {
     /// Until a diff pane has a line to select, its items are its lines. A diff with nothing to
     /// select is scrolled instead.
     pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
-        match self.pane(self.focused_pane).selection {
+        match self.pane(self.current_pane()).selection {
             Some(_) => self.step_through_diff(down),
-            None if down => self.scroll(self.focused_pane, Scroll::Down(1)),
-            None => self.scroll(self.focused_pane, Scroll::Up(1)),
+            None if down => self.scroll(self.current_pane(), Scroll::Down(1)),
+            None => self.scroll(self.current_pane(), Scroll::Up(1)),
         }
     }
 
     pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
-        let pane = self.pane_mut(self.focused_pane);
+        let pane = self.pane_mut(self.current_pane());
         let Some(selection) = pane.selection.and_then(selection::escape) else {
             return self.leave_main();
         };
@@ -1509,7 +1510,7 @@ impl App {
         } else {
             Scroll::Up(rows)
         };
-        self.scroll(self.scrolled_pane(), scroll)
+        self.scroll(self.current_pane(), scroll)
     }
 
     pub(super) fn consumers_found(
@@ -1579,7 +1580,7 @@ impl App {
     pub(super) fn pane_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
-        let pane = self.pane(self.focused_pane);
+        let pane = self.pane(self.current_pane());
         let selects = pane.selection.is_some();
         let of_files = self.diffs_files();
         let of_patch = self.patch_source(PaneId::Main).is_some();
@@ -1656,7 +1657,7 @@ impl App {
         }
         if of_files || of_patch || of_commits {
             // In the staged pane it does what staging's key does.
-            let discards = self.focused_pane == PaneId::Main;
+            let discards = self.current_pane() == PaneId::Main;
             pane_keys.push((
                 &universal.remove,
                 Action::DiscardLines,
@@ -1728,8 +1729,8 @@ impl App {
     /// does, or where the renderer states entities, which of its three ways the selection is
     /// made.
     fn select_mode_hint(&self) -> Option<&'static str> {
-        let pane = self.pane(self.focused_pane);
-        let mode = pane.selection.filter(|_| self.main_focused)?.mode;
+        let pane = self.pane(self.current_pane());
+        let mode = pane.selection.filter(|_| self.main_focused())?.mode;
         Some(match mode {
             _ if !pane.has_entities() => match mode {
                 selection::Mode::Hunk { .. } => "Select line-by-line",

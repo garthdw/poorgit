@@ -8,7 +8,7 @@ use poorgit_filetree::Layout;
 use poorgit_git::{File, ignore_refusal};
 
 use super::committing::rebase_command;
-use super::{Action, App, Mode, Move, NO_COMMENTS, View, abort_title};
+use super::{Action, App, Focus, Mode, Move, NO_COMMENTS, View, abort_title};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -120,10 +120,10 @@ impl App {
     /// The keys what has focus takes, those the options bar names first, in the order it names
     /// them.
     fn focused_keys(&self) -> Vec<ViewKey<'_>> {
-        let mut focused = if self.command_log.focused {
+        let mut focused = if self.focus == Focus::CommandLog {
             let universal = &self.config.keybinding.universal;
             vec![(&universal.return_, Action::LeaveCommandLog, None)]
-        } else if !self.main_focused {
+        } else if !self.main_focused() {
             self.view_keys(self.view(self.focused))
         } else if let Some(tab) = self.review_page() {
             self.review_page_keys(tab)
@@ -147,7 +147,7 @@ impl App {
 
     /// What the keybindings menu calls `action` where focus is now.
     pub(super) fn describe(&self, action: Action) -> Option<&'static str> {
-        let staged = self.focused_pane == PaneId::Secondary;
+        let staged = self.focused_pane() == Some(PaneId::Secondary);
         match action {
             Action::Return
             | Action::CloseRemote
@@ -228,11 +228,11 @@ impl App {
     /// The options bar's names for the keys of what has focus, with their bindings, left out where
     /// they wouldn't do anything, as lazygit leaves out disabled ones.
     pub fn focused_hints(&self) -> Vec<(&'static str, &Keybinding)> {
-        if self.command_log.focused {
+        if self.focus == Focus::CommandLog {
             return Vec::new();
         }
-        let selects_nothing = !self.main_focused && self.list_len(self.focused) == 0;
-        let names_escape = !self.main_focused || self.shown_merge().is_none();
+        let selects_nothing = !self.main_focused() && self.list_len(self.focused) == 0;
+        let names_escape = !self.main_focused() || self.shown_merge().is_none();
         self.focused_keys()
             .into_iter()
             .filter_map(|(binding, action, hint)| Some((hint?, binding, action)))
@@ -250,8 +250,8 @@ impl App {
     /// What escape does in the focused side panel or diff pane, as lazygit's `EscapeDescription`.
     pub(super) fn escape_hint(&self) -> Option<&'static str> {
         const DISMISS_RANGE: &str = "Dismiss range select";
-        if self.main_focused {
-            let selection = self.pane(self.focused_pane).selection;
+        if let Some(pane) = self.focused_pane() {
+            let selection = self.pane(pane).selection;
             let selection = selection.filter(|_| self.review_page().is_none());
             return Some(match selection.map(|selection| selection.mode) {
                 Some(selection::Mode::Range { .. }) => DISMISS_RANGE,
@@ -288,8 +288,7 @@ impl App {
         let searched = Searched::View(view);
         view.is_subview()
             && self.focused == panel
-            && !self.main_focused
-            && !self.command_log.focused
+            && self.focus == Focus::SidePanel
             && self.list(panel).is_none_or(|list| list.range.is_none())
             && self.filter(searched).is_none()
             && self.search(searched).is_none()
@@ -408,7 +407,7 @@ impl App {
                 View::LocalBranches | View::PullRequests
             );
         if acts_on_one
-            && !self.main_focused
+            && !self.main_focused()
             && self
                 .list(self.focused)
                 .is_some_and(ListState::selects_several)
@@ -950,14 +949,14 @@ mod tests {
             let bindings = keys.map(|(binding, action, _)| (binding, action)).collect();
             tables.push(keybindings_table(heading, bindings));
         }
-        app.main_focused = true;
+        app.focus = Focus::Pane(PaneId::Main);
         let mut commits = app_over_a_pull_requests_diff();
-        commits.main_focused = true;
+        commits.focus = Focus::Pane(PaneId::Main);
         let mut reviewing = app_reviewing(&[7]);
         reviewing.reviews.tab = reviews::Tab::Diff;
-        reviewing.main_focused = true;
+        reviewing.focus = Focus::Pane(PaneId::Main);
         let mut reviewing_files = app_with_review_files(&UNVIEWED);
-        reviewing_files.main_focused = true;
+        reviewing_files.focus = Focus::Pane(PaneId::Main);
         let diff = [&app, &commits, &reviewing, &reviewing_files]
             .into_iter()
             .flat_map(|app| app.bindings().0);
@@ -966,7 +965,7 @@ mod tests {
         let comments = reviewing.bindings().0;
         tables.push(keybindings_table("Comments of a pull request", comments));
         let mut merging = merging_app();
-        merging.main_focused = true;
+        merging.focus = Focus::Pane(PaneId::Main);
         let conflicts = merging.bindings().0.into_iter();
         tables.push(keybindings_table(
             "Merge conflicts",
@@ -1128,7 +1127,7 @@ mod tests {
         }
 
         app.focused = Panel::Files;
-        app.main_focused = true;
+        app.focus = Focus::Pane(PaneId::Main);
         key(&mut app, "t");
         assert_eq!(app.notice.as_deref(), Some("Agents are disabled"));
         key(&mut app, "i");

@@ -2707,7 +2707,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
             });
         }
     }
-    app.main_focused = true;
+    app.focus = Focus::Pane(PaneId::Main);
     app.main.offset = 10;
     let line = poorgit_diff::selection::Selection::line;
     let scenarios = [

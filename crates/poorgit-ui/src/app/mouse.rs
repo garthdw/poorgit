@@ -74,7 +74,7 @@ impl App {
                 .is_some_and(|area| area.contains(position))
         }) {
             return match kind {
-                Mouse::Click if self.review_page().is_some() && self.main_focused => vec![],
+                Mouse::Click if self.review_page().is_some() && self.main_focused() => vec![],
                 Mouse::Click if self.review_page().is_some() => self.focus_pane(pane),
                 Mouse::Click => match self.link_at(pane, position).map(str::to_owned) {
                     Some(link) => self.open_link(pane, &link),
@@ -151,7 +151,7 @@ impl App {
 
     /// Focuses `pane` with the row clicked selected, or the hunk it is in.
     fn click_pane(&mut self, pane: PaneId, position: Position) -> Vec<Effect> {
-        let was_focused = self.main_focused && self.focused_pane == pane;
+        let was_focused = self.focused_pane() == Some(pane);
         let effects = if was_focused {
             vec![]
         } else {
@@ -342,10 +342,10 @@ mod tests {
         assert_eq!(app.focused, Panel::Commits);
         let main = app.areas().main;
         mouse(&mut app, Mouse::Click, main.x + 2, main.y + 2);
-        assert!(app.main_focused);
+        assert!(app.main_focused());
         let (column, row) = files_row(&app, 0);
         mouse(&mut app, Mouse::Click, column, row);
-        assert!(!app.main_focused);
+        assert!(!app.main_focused());
         assert_eq!(app.focused, Panel::Files);
     }
 
@@ -384,7 +384,7 @@ mod tests {
                 "{link}"
             );
             assert!(
-                !app.main_focused,
+                !app.main_focused(),
                 "a link opens without focusing the main pane"
             );
         }
@@ -545,6 +545,6 @@ mod tests {
             "the possible caller at its one site, past the INCOMPLETE heading"
         );
         assert_eq!(app.popups.shown(), None);
-        assert!(app.main_focused);
+        assert!(app.main_focused());
     }
 }

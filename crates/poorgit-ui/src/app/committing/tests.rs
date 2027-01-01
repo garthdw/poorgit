@@ -491,7 +491,7 @@ fn a_commit_finishing_leaves_an_amend_under_way() {
 fn commits_from_the_diff_too() {
     let (mut app, _) = app_with(vec![file(b"M ", "a")]);
     key(&mut app, "0");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(
         key(&mut app, "C"),
         [Effect::Core(Command::Change(Change::Commit(
@@ -594,7 +594,7 @@ fn neither_stages_nor_commits_from_a_commits_patch() {
     let mut app = app_with_commits(3, Some(300));
     key(&mut app, "4");
     key(&mut app, "0");
-    assert!(app.main_focused);
+    assert!(app.main_focused());
     assert_eq!(key(&mut app, "<space>"), []);
     assert_eq!(key(&mut app, "c"), []);
     assert_eq!(app.popups.shown(), None);

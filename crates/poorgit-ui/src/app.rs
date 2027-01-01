@@ -75,6 +75,15 @@ use patching::FilesFor;
 
 pub use poorgit_core::DiffRequest;
 
+/// What the keys are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    /// The one in `App::focused`.
+    SidePanel,
+    Pane(PaneId),
+    CommandLog,
+}
+
 /// What a side panel shows: one of its tabs, or a subview opened from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
@@ -1100,11 +1109,10 @@ pub struct App {
     pub parent_repos: Vec<PathBuf>,
     /// The fetches, pulls and pushes under way or queued, oldest first.
     syncing: Vec<Syncing>,
+    /// The side panel last focused, which the main pane shows what is selected in.
     pub focused: Panel,
-    /// A diff pane has focus, over the side panel in `focused`.
-    pub main_focused: bool,
-    /// The diff pane with focus while `main_focused`.
-    pub focused_pane: PaneId,
+    /// What the keys are for.
+    pub focus: Focus,
     /// How much of the screen the focused side panel or diff takes.
     pub screen_mode: ScreenMode,
     /// The main window's width when the diff was last asked for.
@@ -1233,8 +1241,7 @@ impl App {
             parent_repos: Vec::new(),
             syncing: Vec::new(),
             focused: Panel::Files,
-            main_focused: false,
-            focused_pane: PaneId::Main,
+            focus: Focus::SidePanel,
             carry_on: None,
             renderer: RendererChoice::default(),
             background,
@@ -1288,7 +1295,7 @@ impl App {
     /// Handles `message`, giving the effects to run, each labelled in the command log with the
     /// action it is for, as lazygit's `LogAction` labels the commands that follow.
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
-        let focused_pane = self.main_focused.then_some(self.focused_pane);
+        let focused_pane = self.focused_pane();
         let side_view = (self.focused, self.view(self.focused));
         let panel_heights = self.panel_heights();
         let typed = matches!(
@@ -1346,7 +1353,7 @@ impl App {
             effects.extend(self.show_selected_diff());
         }
         // As lazygit, a view left for another goes back to the start of its lines.
-        if self.main_focused.then_some(self.focused_pane) != focused_pane {
+        if self.focused_pane() != focused_pane {
             self.main.left = 0;
             self.secondary.left = 0;
             if let Some(merge) = self.conflicts.shown_mut() {
@@ -1360,7 +1367,7 @@ impl App {
         }
         // As lazygit, a diff's search ends once it loses focus.
         for id in PaneId::ALL {
-            if !self.main_focused || self.focused_pane != id {
+            if self.focused_pane() != Some(id) {
                 self.pane_mut(id).search = None;
             }
         }
@@ -1463,7 +1470,10 @@ impl App {
             Message::EditorFound(command) => return vec![Effect::GiveTerminal(TerminalUser::Editor(command))],
             Message::Core(Event::CommandLogged(logged)) => self.command_log.log(logged),
             Message::Core(Event::HookStarted) => self.command_log.hook_started(),
-            Message::Core(Event::HookFinished { failed }) => self.command_log.hook_finished(failed),
+            Message::Core(Event::HookFinished { failed }) => {
+                let is_focused = self.focus == Focus::CommandLog;
+                self.command_log.hook_finished(failed, is_focused);
+            }
             Message::RecheckReviews => return self.recheck_reviews(),
             Message::Core(Event::FetchedInBackground) => return self.recheck_reviews_listed(),
             Message::PopupRead(popup) => self.popups.read(popup),
@@ -1767,7 +1777,7 @@ impl App {
             carry_on.swaps.get_or_insert(swaps);
         }
         // A diff that staging left as it was isn't rendered again.
-        effects.extend(self.carry_on_after_staging(self.focused_pane));
+        effects.extend(self.carry_on_after_staging(self.current_pane()));
         effects.extend(ordering.map(Effect::Core));
         let height = self.panel_height(Panel::Files);
         self.files_list.clamp(self.files.tree.row_count(), height);
@@ -1844,7 +1854,7 @@ impl App {
         if resolves && self.open_unmarked_menu() {
             return vec![];
         }
-        if self.command_log.focused {
+        if self.focus == Focus::CommandLog {
             let height = usize::from(self.command_log_height());
             if let Some(scroll) = action.scroll(height) {
                 self.command_log.scroll(scroll, height);
@@ -1871,19 +1881,19 @@ impl App {
                 return vec![Effect::GiveTerminal(TerminalUser::StartingShell)];
             }
             Action::PrevItem | Action::NextItem | Action::Select(Move::Top | Move::Bottom)
-                if self.main_focused && self.review_page() == Some(reviews::Tab::Comments) =>
+                if self.main_focused() && self.review_page() == Some(reviews::Tab::Comments) =>
             {
                 self.step_through_review(action)
             }
             Action::PrevItem | Action::NextItem | Action::Select(_)
-                if self.main_focused && self.review_page().is_some() =>
+                if self.main_focused() && self.review_page().is_some() =>
             {
                 return self.scroll_review_page(action);
             }
-            Action::PrevItem | Action::NextItem if self.main_focused => {
+            Action::PrevItem | Action::NextItem if self.main_focused() => {
                 return self.step_in_pane(action == Action::NextItem);
             }
-            Action::Select(to) if !self.main_focused => return self.select_in_panel(to),
+            Action::Select(to) if !self.main_focused() => return self.select_in_panel(to),
             Action::Select(to) => return self.select_in_pane(to),
             Action::Stage => return self.stage(),
             Action::ToggleStaged => return self.toggle_staged(&self.selected_nodes()),
@@ -1910,7 +1920,7 @@ impl App {
             // As lazygit, only from the panel itself: from the main view, it goes back to it.
             Action::JumpToBlock(panel)
                 if panel == self.focused
-                    && !self.main_focused
+                    && !self.main_focused()
                     && self.config.gui.switch_tabs_with_panel_jump_keys
                     && self.view(panel).switches_tabs() =>
             {
@@ -1926,7 +1936,7 @@ impl App {
             Action::TogglePanel => self.switch_pane(),
             // As lazygit, escape ends a range before it leaves.
             Action::Return | Action::CloseBranchCommits | Action::CloseFiles
-                if !self.main_focused
+                if !self.main_focused()
                     && self
                         .list(self.focused)
                         .is_some_and(|list| list.range.is_some()) =>
@@ -1949,10 +1959,10 @@ impl App {
             Action::StartSearch => return self.start_search(),
             Action::Merge(key) => return self.merge_act(key),
             Action::KeybindingsMenu => self.open_keybindings_menu(),
-            Action::Return if !self.main_focused && self.mode().is_some() => {
+            Action::Return if !self.main_focused() && self.mode().is_some() => {
                 return self.reset_mode();
             }
-            Action::Return if !self.main_focused => return self.return_to_parent(),
+            Action::Return if !self.main_focused() => return self.return_to_parent(),
             Action::Return if self.review_page().is_some() => return self.leave_main(),
             Action::Return => return self.leave_selection(),
             Action::CycleDiffRenderers => return self.cycle_renderers(1),
@@ -2142,7 +2152,7 @@ impl App {
     }
 
     fn switch_tab(&mut self, forward: bool) -> Vec<Effect> {
-        if self.main_focused {
+        if self.main_focused() {
             let tab = cycle(&reviews::Tab::ALL, self.reviews.tab, forward);
             self.reviews.show_tab(tab);
             return vec![];
@@ -2190,10 +2200,10 @@ impl App {
     /// Scrolls the focused view a third of its width sideways, moving its first column with
     /// `scroll`, unless it wraps its lines.
     fn scroll_sideways(&mut self, scroll: impl FnOnce(usize, usize) -> usize) {
-        if self.command_log.focused {
+        if self.focus == Focus::CommandLog {
             return;
         }
-        if !self.main_focused {
+        if !self.main_focused() {
             if self.list(self.focused).is_some() {
                 let panel = layout::inner(self.areas().panel(self.focused));
                 self.side_left = scroll(self.side_left, usize::from(panel.width) / 3);
@@ -2204,7 +2214,7 @@ impl App {
         if self.review_page().is_some() {
             return;
         }
-        let id = self.focused_pane;
+        let id = self.current_pane();
         let columns = self
             .diff_area(id)
             .map_or(0, |area| usize::from(area.width) / 3);
@@ -2260,6 +2270,18 @@ impl App {
             effects.extend(self.load_all_commits(self.view(panel), selected));
         }
         effects
+    }
+
+    /// The diff pane with focus, if one has it.
+    pub fn focused_pane(&self) -> Option<PaneId> {
+        match self.focus {
+            Focus::Pane(pane) => Some(pane),
+            Focus::SidePanel | Focus::CommandLog => None,
+        }
+    }
+
+    pub fn main_focused(&self) -> bool {
+        self.focused_pane().is_some()
     }
 
     /// The rebase, merge or the like under way.
@@ -2434,9 +2456,9 @@ impl App {
             .filter(|&pane| self.workable(pane))
             .collect();
         if let [pane] = workable[..]
-            && self.main_focused
+            && self.main_focused()
         {
-            self.focused_pane = pane;
+            self.focus = Focus::Pane(pane);
         }
     }
 
@@ -2449,12 +2471,15 @@ impl App {
         layout::areas(
             Rect::new(0, 0, self.width, self.height),
             &self.side_panels(),
-            self.main_focused || self.command_log.focused,
+            self.focus != Focus::SidePanel,
             self.screen_mode,
             &self.config.gui,
             self.side_by_side(),
-            self.command_log
-                .window_height(self.height, self.config.gui.command_log_size),
+            self.command_log.window_height(
+                self.height,
+                self.config.gui.command_log_size,
+                self.focus == Focus::CommandLog,
+            ),
         )
     }
 
@@ -2495,8 +2520,8 @@ impl App {
     /// Gives up the command log's focus, following its last row again, as lazygit's
     /// `CommandLogController` does once it loses focus.
     fn leave_command_log(&mut self) {
-        if self.command_log.focused {
-            self.command_log.focused = false;
+        if self.focus == Focus::CommandLog {
+            self.focus = Focus::SidePanel;
             self.command_log.follow();
         }
     }
