@@ -562,7 +562,7 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     }
     if app.review_page().is_some() {
         let rows = review_page_rows(app).len();
-        draw_scrollbar(frame, area, rows, app.reviews.offset, border);
+        draw_scrollbar(frame, area, rows, app.reviews.offset(), border);
         return;
     }
     let pane = app.pane(id);
@@ -1478,7 +1478,7 @@ pub fn link_at(app: &App, position: Position) -> Option<String> {
 /// The tab shown in place of a pull request's diff, in the pane at `area`.
 fn review_page_text(app: &App, area: Rect) -> ScrollingText {
     let text = popup_text_area(area);
-    ScrollingText::new(text, review_page_rows(app), app.reviews.offset)
+    ScrollingText::new(text, review_page_rows(app), app.reviews.offset())
 }
 
 /// Which rows of the comments tab its item `index` takes.

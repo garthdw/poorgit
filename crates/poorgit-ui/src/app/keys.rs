@@ -1081,7 +1081,7 @@ mod tests {
         let mut commits = app_over_a_pull_requests_diff();
         commits.focus = Focus::Pane(PaneId::Main);
         let mut reviewing = app_reviewing(&[7]);
-        reviewing.reviews.tab = reviews::Tab::Diff;
+        reviewing.reviews.show_tab(reviews::Tab::Diff);
         reviewing.focus = Focus::Pane(PaneId::Main);
         let mut reviewing_files = app_with_review_files(&UNVIEWED);
         reviewing_files.focus = Focus::Pane(PaneId::Main);
@@ -1089,7 +1089,7 @@ mod tests {
             .into_iter()
             .flat_map(|app| app.bindings().0);
         tables.push(keybindings_table("Diff", diff.collect()));
-        reviewing.reviews.tab = reviews::Tab::Comments;
+        reviewing.reviews.show_tab(reviews::Tab::Comments);
         let comments = reviewing.bindings().0;
         tables.push(keybindings_table("Comments of a pull request", comments));
         let mut merging = merging_app();

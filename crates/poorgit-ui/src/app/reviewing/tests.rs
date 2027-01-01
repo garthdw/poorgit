@@ -1441,7 +1441,7 @@ fn scrolls_a_long_description() {
     // The title, who it is by and a blank row come first.
     let last = 203 - app.page(PaneId::Main);
     key(&mut app, "J");
-    assert_eq!(app.reviews.offset, app.config.gui.scroll_height);
+    assert_eq!(app.reviews.offset(), app.config.gui.scroll_height);
     key(&mut app, "0");
     for (label, offset) in [
         (">", last),
@@ -1453,7 +1453,7 @@ fn scrolls_a_long_description() {
         (",", 1),
     ] {
         key(&mut app, label);
-        assert_eq!(app.reviews.offset, offset, "{label}");
+        assert_eq!(app.reviews.offset(), offset, "{label}");
     }
 }
 

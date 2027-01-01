@@ -5,6 +5,7 @@ mod command_log;
 mod commits;
 mod consumers;
 mod diffstat;
+mod drafts;
 mod emoji;
 mod file_icons;
 mod icons;

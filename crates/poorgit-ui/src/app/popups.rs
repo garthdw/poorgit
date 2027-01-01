@@ -675,7 +675,7 @@ impl App {
                 }))]
             }
             Chosen::CopyComment(comment) => {
-                self.forget_draft(&comment);
+                self.drafts.forget(&comment);
                 vec![Effect::Copy {
                     text: comment.message(),
                     what: "Comment".into(),
@@ -811,9 +811,7 @@ impl App {
             self.popups
                 .show(merge_question(title, pull_request.clone(), merge.clone()));
         }
-        if !text_box.input.text().trim().is_empty() {
-            self.unsent = Some(text_box);
-        }
+        self.drafts.keep(text_box);
     }
 
     /// Sends what was typed in `text_box`.
@@ -865,7 +863,7 @@ impl App {
             pull_request: pull_request.clone(),
             change,
         };
-        self.sending_reviews.push((request.clone(), text_box));
+        self.drafts.sending(request.clone(), text_box);
         self.send_review(request)
     }
 

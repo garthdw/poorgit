@@ -2,6 +2,7 @@
 //! (`docs/contributing/internals/pull-requests.md`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 
 pub use poorgit_core::reviews::{Commits, Loaded, Mark, Rechecks, rows_of};
 use poorgit_core::{Command, DiffRange, FetchedCommits, GraphedCommits, Review, ReviewCommand};
@@ -15,6 +16,7 @@ use poorgit_hosting::pull_request::{Reviewable, Thread, Threads};
 
 use crate::commits::CommitList;
 use crate::list::{ListState, Listed, rebuild_tree};
+use crate::scrolling::{self, Scroll};
 
 /// What the main pane shows of the pull request selected.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -121,24 +123,24 @@ impl Known {
 #[derive(Debug, Default)]
 pub struct Reviews {
     pub list: Listed<Reviewable>,
-    pub tab: Tab,
+    tab: Tab,
     /// The first row shown of a tab other than the diff, which scrolls in its pane.
-    pub offset: usize,
+    offset: usize,
     /// Those of the pull request opened last.
     files: Option<Files>,
     /// The index of the item selected in the comments tab.
     item: usize,
     /// The thread whose lines to go to once the diff has been read as far.
-    pub going_to: Option<Thread>,
+    going_to: Option<Thread>,
     /// The ID of the pull request that `tab` is of.
     tab_of: String,
     /// What `asked` was as the pull requests being loaded were asked for.
     loading: Option<u64>,
     /// Whether they are being loaded only to bring the list up to date, which nobody asked for.
-    pub loading_for_list: bool,
+    loading_for_list: bool,
     /// Whether there was no remote to list those of, which loading them again would only say, or
     /// ask about, again.
-    pub lacks_remote: bool,
+    lacks_remote: bool,
     /// By ID, those of the list.
     known: HashMap<String, Known>,
     /// Whether a pull request's commits are being fetched, or its conflicts found: only one at a
@@ -149,6 +151,8 @@ pub struct Reviews {
     rechecks: Rechecks,
     /// What `asked` was as the threads being loaded were asked for, one pull request's at a time.
     loading_threads: Option<u64>,
+    /// Whether the key being held marks files as viewed, or as not, once it has marked any.
+    held_mark: Option<bool>,
 }
 
 impl Reviews {
@@ -167,6 +171,22 @@ impl Reviews {
         }
         self.loading = Some(self.asked);
         true
+    }
+
+    /// Takes note that the list is being loaded only to bring it up to date.
+    pub fn only_for_list(&mut self) {
+        self.loading_for_list = true;
+    }
+
+    /// Takes in an answer to loading the pull requests, which `lacks_remote` to list those of or
+    /// not, and says whether it was only to bring the list up to date.
+    pub fn answered(&mut self, lacks_remote: bool) -> bool {
+        self.lacks_remote = lacks_remote;
+        std::mem::take(&mut self.loading_for_list)
+    }
+
+    pub fn lacks_remote(&self) -> bool {
+        self.lacks_remote
     }
 
     /// Waits for those that go into the branches of the pull requests `merged` with
@@ -215,6 +235,38 @@ impl Reviews {
         }
         self.list
             .set_keeping(loaded.pull_requests, height, |it| it.summary.number);
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// The first row shown of a tab other than the diff.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// Scrolls the tab, of `rows` rows in pages of `page`.
+    pub fn scroll(&mut self, scroll: Scroll, page: usize, rows: usize) {
+        self.offset = scroll.apply(self.offset, page, rows);
+    }
+
+    /// Brings `rows` of the tab into view.
+    pub fn scroll_into_view(&mut self, page: usize, rows: Range<usize>) {
+        self.offset = scrolling::scroll_into_view(self.offset, page, rows);
+    }
+
+    /// Takes note of the thread whose lines to go to, once the diff has been read as far.
+    pub fn go_to(&mut self, thread: Thread) {
+        self.going_to = Some(thread);
+    }
+
+    pub fn take_going_to(&mut self) -> Option<Thread> {
+        self.going_to.take()
+    }
+
+    pub fn stop_going(&mut self) {
+        self.going_to = None;
     }
 
     pub fn show_tab(&mut self, tab: Tab) {
@@ -334,6 +386,34 @@ impl Reviews {
 
     pub fn files_mut(&mut self) -> Option<&mut Files> {
         self.files.as_mut().filter(|files| files.is_open)
+    }
+
+    /// Marks the files that `pick` picks as viewed, and selects the next with `select_next`, or
+    /// marks them as not. While the key is held it goes on doing the one, or it would take the mark
+    /// off the last file as soon as it is made.
+    pub fn toggle_viewed<T>(
+        &mut self,
+        pick: impl FnOnce(&Files) -> Vec<&File>,
+        select_next: impl FnOnce(&mut Files, &Review) -> T,
+    ) -> Result<Option<(Command, Option<T>)>, String> {
+        let held = self.held_mark;
+        let Some((files, review)) = self.files_in_review() else {
+            return Ok(None);
+        };
+        let picked = pick(files);
+        let is_viewed = review.toggles_to_viewed(&picked);
+        if held.is_some_and(|held| held != is_viewed) {
+            return Ok(None);
+        }
+        let mark = review.mark(picked, is_viewed)?;
+        let next = is_viewed.then(|| select_next(files, review));
+        self.held_mark = Some(is_viewed);
+        Ok(Some((mark, next)))
+    }
+
+    /// Lets the next key mark files as viewed or not, whatever the last did.
+    pub fn key_released(&mut self) {
+        self.held_mark = None;
     }
 
     /// The files open, with the review of their pull request.
