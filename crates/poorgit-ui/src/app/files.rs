@@ -8,8 +8,8 @@ use poorgit_core::{
 use poorgit_filetree::{FileTree, Layout, Node, Options, StatusFilter};
 use poorgit_git::bstr::BString;
 use poorgit_git::{
-    ConflictPicker, DiscardLoss, File, IgnoreIn, MergeStrategy, Pick, Reset, ResetMode, Resolution,
-    StashKind, Worktree,
+    DiscardLoss, File, IgnoreIn, MergeStrategy, Pick, Reset, ResetMode, Resolution, StashKind,
+    Worktree,
 };
 
 use super::changes::{discard_status, stash_status};
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree, rebuild_tree_in_view};
-use crate::merge_conflicts::{Conflicts, MergeView};
+use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, Prompted, radio_label};
 use crate::status;
@@ -225,7 +225,7 @@ impl App {
             Ok(_) => {}
             Err(error) => {
                 self.notice = Some(error);
-                self.carry_on = None;
+                self.diffs.stop_carrying_on();
             }
         }
         vec![]
@@ -265,7 +265,7 @@ impl App {
                 return vec![];
             }
             Err(LossFailure::Failed(error)) => {
-                self.carry_on = None;
+                self.diffs.stop_carrying_on();
                 self.alert(error);
             }
         }
@@ -348,7 +348,7 @@ impl App {
 
     /// The merge conflicts view, while the main pane shows it in place of the files' diff.
     pub fn shown_merge(&self) -> Option<&MergeView> {
-        self.conflicts.shown().filter(|_| self.diffs_files())
+        self.diffs.merge().filter(|_| self.diffs_files())
     }
 
     /// Shows the conflicts read from `path`, if it is still selected, or its diff once it has
@@ -369,19 +369,9 @@ impl App {
             (Err(error), _) => return self.refuse(&error),
         };
         let page = self.page(PaneId::Main);
-        let mut merge = match std::mem::take(&mut self.conflicts) {
-            Conflicts::Shown(mut merge) if merge.picker.path == path => {
-                merge.picker.reload(content);
-                merge
-            }
-            _ => MergeView::new(ConflictPicker::new(path.clone(), content, marker_size)),
-        };
-        if merge.picker.has_conflicts() {
-            merge.scroll_to_selection(page);
-            self.conflicts = Conflicts::Shown(merge);
+        if (self.diffs).conflicts_read(path, content, marker_size, page) {
             return vec![];
         }
-        self.conflicts = Conflicts::Unmarked(path);
         self.show_selected_diff()
     }
 
@@ -389,7 +379,7 @@ impl App {
     pub(super) fn merge_act(&mut self, key: MergeKey) -> Vec<Effect> {
         let page = self.page(PaneId::Main);
         let diffs_files = self.diffs_files();
-        let Some(merge) = self.conflicts.shown_mut().filter(|_| diffs_files) else {
+        let Some(merge) = self.diffs.merge_mut().filter(|_| diffs_files) else {
             return vec![];
         };
         let path = merge.picker.path.clone();
@@ -528,7 +518,7 @@ impl App {
     /// Takes in what a refresh says of the conflicts: an offer to continue is withdrawn once
     /// the operation has moved on or has conflicts again.
     pub(super) fn conflicts_refreshed(&mut self, snapshot: &Snapshot) {
-        self.conflicts.forget_unmarked();
+        self.diffs.forget_unmarked();
         let had_conflicts = self.has_conflicts();
         let conflicted = snapshot.files.iter().any(File::has_merge_conflicts);
         let conflicts_again = conflicted && !had_conflicts;
@@ -685,7 +675,7 @@ impl App {
         if let DiscardOp::Lines { ask, .. } = &op
             && (!ask || !accepted.is_empty())
         {
-            self.carry_on_from(None);
+            self.diffs.carry_on_from(self.current_pane(), None);
         }
         self.send_change(Change::Discard { op, accepted })
     }

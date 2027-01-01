@@ -2,7 +2,7 @@
 
 use poorgit_git::ConflictPicker;
 
-use crate::scrolling::scroll_into_view;
+use crate::scrolling::{Scroll, scroll_into_view};
 
 /// What is known of the conflicts in the selected file.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -31,6 +31,26 @@ impl Conflicts {
         }
     }
 
+    /// Takes in the `content` of the file at `path`, showing its conflicts in a view `page` rows
+    /// tall where it has any left, and says whether it has.
+    pub fn read(&mut self, path: String, content: String, marker_size: usize, page: usize) -> bool {
+        let mut merge = match std::mem::take(self) {
+            Self::Shown(mut merge) if merge.picker.path == path => {
+                merge.picker.reload(content);
+                merge
+            }
+            _ => MergeView::new(ConflictPicker::new(path.clone(), content, marker_size)),
+        };
+        let has_conflicts = merge.picker.has_conflicts();
+        *self = if has_conflicts {
+            merge.scroll_to_selection(page);
+            Self::Shown(merge)
+        } else {
+            Self::Unmarked(path)
+        };
+        has_conflicts
+    }
+
     pub fn is_unmarked(&self, path: &str) -> bool {
         matches!(self, Self::Unmarked(unmarked) if unmarked == path)
     }
@@ -54,9 +74,9 @@ impl Conflicts {
 pub struct MergeView {
     pub picker: ConflictPicker,
     /// The first line shown.
-    pub offset: usize,
+    offset: usize,
     /// How many columns the view is scrolled sideways, while it has focus.
-    pub left: usize,
+    left: usize,
 }
 
 impl MergeView {
@@ -66,6 +86,28 @@ impl MergeView {
             offset: 0,
             left: 0,
         }
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
+    /// Scrolls a view `page` rows tall.
+    pub fn scroll(&mut self, scroll: Scroll, page: usize) {
+        self.offset = scroll.apply(self.offset, page, self.picker.lines().len());
+    }
+
+    /// Scrolls sideways to what `scroll` makes of the columns scrolled by.
+    pub fn scroll_sideways(&mut self, scroll: impl FnOnce(usize) -> usize) {
+        self.left = scroll(self.left);
+    }
+
+    pub fn scroll_to_start_of_lines(&mut self) {
+        self.left = 0;
     }
 
     /// Scrolls so that the selected hunk is in a view `height` rows tall.

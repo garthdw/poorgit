@@ -1,6 +1,6 @@
 //! The diff panes: what they show, selecting in them, and what is done with the selection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use poorgit_agents::{Agent, Agents, Comment as AgentComment, Delivery, Via};
@@ -28,11 +28,11 @@ use super::{
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
-use crate::pane::{DiffPane, PaneId, Rendering};
+use crate::pane::{DiffPane, PaneId};
 use crate::popup::{Chosen, MenuItem, Popup, Written};
 use crate::scrolling::Scroll;
 use crate::text::shorten;
-use crate::{diffstat, status, view};
+use crate::{status, view};
 
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
 /// selection carries on from.
@@ -41,54 +41,8 @@ struct EntityStage {
     from: usize,
 }
 
-/// Where the selection carries on once what it covered has been staged: at the change in its
-/// place, as the diff renders again.
-#[derive(Debug)]
-pub(super) struct CarryOn {
-    ordinal: usize,
-    mode: selection::Mode,
-    /// Each pane's swaps once the refresh after staging has asked for its re-render; `None`
-    /// until then.
-    pub(super) swaps: Option<[u64; 2]>,
-}
-
-/// Which sides of a diff have changes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Sides {
-    unstaged: bool,
-    staged: bool,
-}
-
-/// The log of all branches, which the status panel shows once asked to until another panel has
-/// focus.
-#[derive(Debug, Default)]
-pub(super) struct AllBranchesLog {
-    /// Which of the commands shows it.
-    index: usize,
-    is_asked_for: bool,
-}
-
-impl AllBranchesLog {
-    /// Goes back to what the status panel shows without being asked.
-    pub(super) fn leave(&mut self) {
-        self.is_asked_for = false;
-    }
-}
-
 /// The menu section of agents that may have nothing to do with the repository.
 pub(super) const ELSEWHERE: &str = "Elsewhere";
-
-/// Which of `git.diffRenderers` draws the diffs.
-#[derive(Default)]
-pub(super) struct RendererChoice {
-    /// The one that `|` has picked.
-    picked: usize,
-    /// The one to go back to when the main pane loses focus, after taking focus switched to
-    /// `git.focusedDiffRenderer`; `None` once the user cycles.
-    browsing: Option<usize>,
-    /// What each one's probe found.
-    speaks_osc1717: HashMap<usize, bool>,
-}
 
 /// What a key does to the diff shown, or to how it is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,37 +146,29 @@ impl App {
             Ok(update) => update,
             Err(error) => {
                 self.notice = Some(error);
-                self.pane_mut(pane).render_failed(request);
+                self.diffs.pane_mut(pane).render_failed(request);
                 return vec![];
             }
         };
         let page = self.page(pane);
-        let mut effects = self.pane_mut(pane).rendered(request, update, page);
-        if self
-            .pane(pane)
-            .shown
-            .as_ref()
-            .is_some_and(|shown| shown.done)
-        {
+        let mut effects = self.diffs.pane_mut(pane).rendered(request, update, page);
+        if self.pane(pane).shown().is_some_and(|shown| shown.done) {
             effects.extend(self.finish_jump(pane));
         }
         effects.extend(self.carry_on_after_staging(pane));
         if self.focused_pane() == Some(pane)
-            && self.carry_on.is_none()
-            && let Some(done) = self.pane(pane).shown.as_ref().map(|shown| shown.done)
+            && !self.diffs.is_carrying_on()
+            && let Some(done) = self.pane(pane).shown().map(|shown| shown.done)
         {
-            let once_read = self.pane_mut(pane).once_read.take();
-            if self.pane(pane).selection.is_none() {
+            let once_read = self.diffs.pane_mut(pane).take_awaited_move();
+            if self.pane(pane).selection().is_none() {
                 self.establish_selection(pane);
             }
             effects.extend(self.go_to_thread());
             match once_read {
                 Some(to) if done => effects.extend(self.select_in_pane(to)),
-                Some(_) => {
-                    self.pane_mut(pane).once_read = once_read;
-                    // A refresh's render replaces the one asked to read this far.
-                    effects.push(self.pane_mut(pane).read_all());
-                }
+                // A refresh's render replaces the one asked to read this far.
+                Some(to) => effects.push(self.diffs.pane_mut(pane).move_once_read(to)),
                 None => {}
             }
         }
@@ -237,23 +183,13 @@ impl App {
             .into_iter()
             .flat_map(|pane| {
                 let page = self.page(pane);
-                self.pane_mut(pane).read_more(page)
+                self.diffs.pane_mut(pane).read_more(page)
             })
             .collect()
     }
 
     pub fn pane(&self, pane: PaneId) -> &DiffPane {
-        match pane {
-            PaneId::Main => &self.main,
-            PaneId::Secondary => &self.secondary,
-        }
-    }
-
-    pub(super) fn pane_mut(&mut self, pane: PaneId) -> &mut DiffPane {
-        match pane {
-            PaneId::Main => &mut self.main,
-            PaneId::Secondary => &mut self.secondary,
-        }
+        self.diffs.pane(pane)
     }
 
     /// The pane `universal.focusMainView` focuses: the main one, or the staged one while it is
@@ -273,20 +209,16 @@ impl App {
             return pane == PaneId::Main;
         }
         let always = self.config.gui.split_diff == SplitDiff::Always;
-        let staged = self.sides.staged || always;
+        let staged = self.diffs.has_changes(PaneId::Secondary) || always;
         match pane {
-            PaneId::Main => self.sides.unstaged || always || !staged,
+            PaneId::Main => self.diffs.has_changes(PaneId::Main) || always || !staged,
             PaneId::Secondary => staged,
         }
     }
 
     /// Whether `pane` is shown with changes to act on.
     pub(super) fn workable(&self, pane: PaneId) -> bool {
-        self.shows(pane)
-            && match pane {
-                PaneId::Main => self.sides.unstaged,
-                PaneId::Secondary => self.sides.staged,
-            }
+        self.shows(pane) && self.diffs.has_changes(pane)
     }
 
     /// Where `pane` is drawn, if it is shown. A pane shown alone takes the whole main window, as
@@ -324,9 +256,8 @@ impl App {
             // Until a rendering is shown, or while it has rows left to read, how tall it is
             // isn't known, and the pane takes its share.
             let fitted = self
-                .secondary
-                .shown
-                .as_ref()
+                .pane(PaneId::Secondary)
+                .shown()
                 .filter(|shown| shown.done)
                 .and_then(|shown| u16::try_from(shown.height().max(1) + 2).ok());
             layout::stacked_panes(section, weights, fitted)
@@ -359,8 +290,7 @@ impl App {
         }
         if let Some(Source::CommitRange { first, last, .. }) = self
             .pane(pane)
-            .shown
-            .as_ref()
+            .shown()
             .map(|shown| &shown.diff.request.source)
             .filter(|_| !self.diffs_files())
         {
@@ -373,7 +303,7 @@ impl App {
         if self.shows_all_branches_log() {
             return match self.all_branches_logs().len() {
                 1 => "Log".to_owned(),
-                logs => format!("Log {} of {logs}", self.all_branches_log.index + 1),
+                logs => format!("Log {} of {logs}", self.diffs.all_branches_log.index() + 1),
             };
         }
         let title = match pane {
@@ -401,9 +331,9 @@ impl App {
     pub(super) fn selected_breadcrumb(&self, pane: PaneId) -> Option<String> {
         let shown = self.pane(pane);
         let selection = shown
-            .selection
+            .selection()
             .filter(|selection| self.focused_pane() == Some(pane) && selection.selects_blocks())?;
-        let headed = shown.shown.as_ref()?.headed_at(selection.cursor)?;
+        let headed = shown.shown()?.headed_at(selection.cursor)?;
         Some(headed.breadcrumb.clone())
     }
 
@@ -419,7 +349,7 @@ impl App {
         };
         let other = focused.other();
         if self.shows(other) {
-            let user_blocks = match self.pane(focused).selection {
+            let user_blocks = match self.pane(focused).selection() {
                 Some(Selection {
                     mode:
                         selection::Mode::Hunk {
@@ -432,13 +362,8 @@ impl App {
             };
             self.focus = Focus::Pane(other);
             self.establish_selection(other);
-            let pane = self.pane_mut(other);
-            if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
-                pane.selection = Some(selection::carry_hunk_mode(
-                    selection,
-                    &pane.select_rows(),
-                    blocks,
-                ));
+            if let Some(blocks) = user_blocks {
+                self.diffs.pane_mut(other).carry_hunk_mode(blocks);
             }
         }
     }
@@ -455,7 +380,7 @@ impl App {
     /// Where `pane`'s diff is drawn, beside the gutter if it has one.
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
         let mut area = layout::inner(self.pane_area(pane)?);
-        if let Some(shown) = &self.pane(pane).shown {
+        if let Some(shown) = self.pane(pane).shown() {
             let gutter = self
                 .gutter_width(&shown.diff.request.source)
                 .min(area.width);
@@ -483,20 +408,14 @@ impl App {
 
     /// Whether a selection in `pane` starts as a hunk.
     pub(super) fn hunk_mode(&self, pane: PaneId, rows: &[SelectRow]) -> bool {
-        let complete = self
-            .pane(pane)
-            .shown
-            .as_ref()
-            .is_some_and(|shown| shown.done);
+        let complete = self.pane(pane).shown().is_some_and(|shown| shown.done);
         selection::hunk_mode_applies(rows, self.config.gui.use_hunk_mode_in_diff_view, complete)
     }
 
     /// Starts the selection of `pane` on what it shows, as it takes focus.
     pub(super) fn establish_selection(&mut self, pane: PaneId) {
         let selection = self.initial_selection(pane);
-        let pane = self.pane_mut(pane);
-        pane.once_read = None;
-        pane.selection = selection;
+        self.diffs.pane_mut(pane).start_selection(selection);
     }
 
     pub(super) fn initial_selection(&self, pane: PaneId) -> Option<Selection> {
@@ -504,62 +423,6 @@ impl App {
         let hunks = self.hunk_mode(pane, &rows);
         let visible = self.pane(pane).visible_rows(self.page(pane));
         selection::establish(&rows, visible, hunks)
-    }
-
-    /// Changes the focused pane's selection, if it has one, and brings it into view.
-    pub(super) fn move_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-    ) -> Vec<Effect> {
-        self.change_selection(change, DiffPane::select)
-    }
-
-    /// Changes the focused pane's selection, if it has one, by a step, and scrolls with it.
-    fn step_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-    ) -> Vec<Effect> {
-        let scroll_off = self.config.gui.scroll_off();
-        self.change_selection(change, |pane, selection, page| {
-            pane.step(selection, page, scroll_off)
-        })
-    }
-
-    /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
-    /// block too tall for the pane has been scrolled through.
-    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
-        let id = self.current_pane();
-        let page = self.page(id);
-        let pane = self.pane_mut(id);
-        if pane.read_through_block(page, down) {
-            pane.once_read = None;
-            return pane.read_more(page);
-        }
-        let before = pane.selection;
-        let by = if down { 1 } else { -1 };
-        let effects = self.step_selection(|selection, rows| selection::step(selection, rows, by));
-        let pane = self.pane_mut(id);
-        if !down && pane.selection != before {
-            pane.show_end_of_tall_block(page);
-        }
-        effects
-    }
-
-    /// Has the focused pane `select` its selection as `change` leaves it, if it has one.
-    fn change_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-        select: impl FnOnce(&mut DiffPane, Selection, usize) -> Vec<Effect>,
-    ) -> Vec<Effect> {
-        let id = self.current_pane();
-        let page = self.page(id);
-        let pane = self.pane_mut(id);
-        let Some(selection) = pane.selection else {
-            return vec![];
-        };
-        let selection = change(selection, &pane.select_rows());
-        pane.once_read = None;
-        select(pane, selection, page)
     }
 
     /// Stages what the focused pane has selected, or unstages it in the staged pane. Whole units
@@ -570,10 +433,10 @@ impl App {
             return self.toggle_patch_lines(source);
         }
         // The last one is still to land; acting before it has would act on the diff as it was.
-        if self.carry_on.is_some() || !self.diffs_files() {
+        if self.diffs.is_carrying_on() || !self.diffs_files() {
             return vec![];
         }
-        let selection = self.pane(self.current_pane()).selection;
+        let selection = self.pane(self.current_pane()).selection();
         if let Some(blocks) = selection
             .filter(Selection::selects_blocks)
             .map(|selection| selection.blocks())
@@ -588,7 +451,7 @@ impl App {
         match self.selected_lines() {
             Ok(files) if files.is_empty() => vec![],
             Ok(files) => {
-                self.carry_on_from(None);
+                self.diffs.carry_on_from(self.current_pane(), None);
                 self.send_change(Change::Stage(files))
             }
             Err(error) => {
@@ -611,7 +474,7 @@ impl App {
             self.confirm_discarding_commit_lines(source);
             return vec![];
         }
-        if self.carry_on.is_some() {
+        if self.diffs.is_carrying_on() {
             return vec![];
         }
         if self.config.git.diff_context_size == 0 {
@@ -630,7 +493,7 @@ impl App {
     /// `stageEntity` and `stageChangeUnit`: stages the entities, or the change units, of the
     /// selected rows, or unstages them in the staged pane.
     pub(super) fn stage_by_entity(&mut self, by_unit: bool) -> Vec<Effect> {
-        if self.carry_on.is_some() || !self.diffs_files() {
+        if self.diffs.is_carrying_on() || !self.diffs_files() {
             return vec![];
         }
         match self.entity_stage(by_unit) {
@@ -677,7 +540,7 @@ impl App {
 
     fn comment_on(&self) -> Result<DiffSelection, String> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return Err("There are no lines of a file to comment on".into());
         };
         let files = FileLines::of(shown.selected_lines(selection));
@@ -726,7 +589,7 @@ impl App {
 
     /// The renderer that drew the focused pane, if `can` says it can act.
     fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
-        let shown = self.pane(self.current_pane()).shown.as_ref()?;
+        let shown = self.pane(self.current_pane()).shown()?;
         let index = shown.diff.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
         can(renderer).then_some(index)
@@ -737,7 +600,7 @@ impl App {
         let renderer = self
             .acting_renderer(|renderer| !renderer.consumers_command.trim().is_empty())
             .ok_or("The diff renderer has no consumersCommand")?;
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return Err(NO_ENTITY);
         };
         let lines = shown.diff_lines();
@@ -780,7 +643,7 @@ impl App {
         let id = self.current_pane();
         let pane = self.pane(id);
         let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection, &pane.shown, self.selected_node())
+            (pane.selection(), pane.shown(), self.selected_node())
         else {
             return Ok(Vec::new());
         };
@@ -799,7 +662,7 @@ impl App {
             .acting_renderer(DiffRenderer::stages_entities)
             .ok_or("The diff renderer has no entityStageCommand or entityPatchCommand")?;
         let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection, &pane.shown, self.selected_node())
+            (pane.selection(), pane.shown(), self.selected_node())
         else {
             return Err(NO_ENTITY.into());
         };
@@ -823,191 +686,27 @@ impl App {
     }
 
     fn start_staging_entities(&mut self, stage: EntityStage) -> Vec<Effect> {
-        self.carry_on_from(Some(stage.from));
+        self.diffs
+            .carry_on_from(self.current_pane(), Some(stage.from));
         vec![stage.effect]
     }
 
-    /// Remembers the place among the changes of the row `from`, or else of the first one
-    /// selected, for the selection to carry on there once the changes selected are gone.
-    pub(super) fn carry_on_from(&mut self, from: Option<usize>) {
-        let pane = self.pane(self.current_pane());
-        self.carry_on = pane.selection.map(|selection| {
-            let mode = selection.carried_mode();
-            let from = from.unwrap_or(selection.rows().start);
-            CarryOn {
-                ordinal: selection::change_ordinal(&pane.select_rows(), from, mode),
-                mode,
-                swaps: None,
-            }
-        });
-    }
-
-    /// Once `pane` shows the diff as staging left it, and has focus, puts the selection on the
-    /// change that took the place of the one staged.
+    /// Has the selection carry on after staging in `pane`, if it has focus.
     pub(super) fn carry_on_after_staging(&mut self, pane: PaneId) -> Vec<Effect> {
-        let Some(CarryOn {
-            ordinal,
-            mode,
-            swaps: Some(swaps),
-        }) = self.carry_on
-        else {
+        if self.focused_pane() != Some(pane) {
             return vec![];
-        };
-        let index = match pane {
-            PaneId::Main => 0,
-            PaneId::Secondary => 1,
-        };
-        let page = self.page(pane);
-        let focused = self.focused_pane() == Some(pane);
-        let current = self.pane(pane);
-        let Some(rendering) = current
-            .shown
-            .as_ref()
-            .filter(|_| focused && current.swaps > swaps[index])
-        else {
-            return vec![];
-        };
-        let rows = current.select_rows();
-        if !selection::is_change_read(&rows, ordinal, mode, rendering.done) {
-            let rows = 2 * rendering.height().max(page);
-            return vec![Effect::ReadRender { pane, rows }];
         }
-        self.carry_on = None;
-        self.select_change(pane, &rows, ordinal, mode)
-    }
-
-    /// Selects the change of `pane` with `ordinal` among `rows`, its selectable rows, or the
-    /// last, and brings it into view.
-    pub(super) fn select_change(
-        &mut self,
-        pane: PaneId,
-        rows: &[selection::Row],
-        ordinal: usize,
-        mode: selection::Mode,
-    ) -> Vec<Effect> {
         let page = self.page(pane);
-        let shown = self.pane_mut(pane);
-        match selection::at_change(rows, ordinal, mode) {
-            Some(selection) => shown.select(selection, page),
-            None => {
-                shown.selection = None;
-                shown.read_more(page)
-            }
-        }
+        self.diffs.carry_on_in(pane, page)
     }
 
     pub(super) fn select_in_pane(&mut self, to: Move) -> Vec<Effect> {
         if let Move::Match(to) = to {
             return self.go_to_match_in_pane(to);
         }
-        let before = self.pane(self.current_pane()).selection;
-        let mut effects = match to {
-            _ if before.is_none() => self.scroll_unselectable(to),
-            Move::PrevPage => self.page_selection(false),
-            Move::NextPage => self.page_selection(true),
-            Move::PrevFile => self.go_to_file(false),
-            Move::NextFile => self.go_to_file(true),
-            Move::ExtendUp | Move::ExtendDown => {
-                let by = if to == Move::ExtendDown { 1 } else { -1 };
-                self.step_selection(|selection, rows| selection::extend(selection, rows, by))
-            }
-            Move::PrevHunk | Move::NextHunk => {
-                let forward = to == Move::NextHunk;
-                self.step_selection(|selection, rows| {
-                    selection::next_hunk(selection, rows, forward)
-                })
-            }
-            _ => self.move_selection(|selection, rows| match to {
-                Move::ToggleHunk => selection::toggle_hunk(selection, rows),
-                Move::ToggleRange => selection::toggle_range(selection),
-                Move::Top => selection::jump(selection, rows, false),
-                Move::Bottom => selection::jump(selection, rows, true),
-                _ => selection,
-            }),
-        };
-        let pane = self.pane_mut(self.current_pane());
-        let reading = pane.shown.as_ref().is_some_and(|shown| !shown.done);
-        // As the fork's `navigate`: going down to what isn't found yet reads the rest of the
-        // diff and looks again, rather than concluding there is none.
-        let waits = match to {
-            Move::Bottom => true,
-            Move::NextHunk | Move::NextFile => before.is_some() && pane.selection == before,
-            _ => false,
-        };
-        if waits && reading {
-            pane.once_read = Some(to);
-            effects.push(pane.read_all());
-        }
-        effects
-    }
-
-    /// Moves the view over the focused pane's diff, which has nothing to select, as `to` would
-    /// move the selection.
-    fn scroll_unselectable(&mut self, to: Move) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        pane.once_read = None;
-        let height = pane.shown.as_ref().map_or(0, Rendering::height);
-        let last = height.saturating_sub(page);
-        match to {
-            Move::PrevPage => pane.scroll_up((page - 1).max(1)),
-            Move::NextPage if pane.offset < last => {
-                pane.offset = (pane.offset + (page - 1).max(1)).min(last);
-                return pane.read_more(page);
-            }
-            Move::Top => pane.offset = 0,
-            Move::Bottom => pane.offset = last,
-            _ => {}
-        }
-        vec![]
-    }
-
-    /// Moves the selection by a page, through a line taller than the pane before going on from it.
-    fn page_selection(&mut self, down: bool) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        let Some(before) = pane.selection else {
-            return vec![];
-        };
-        let offset = pane.offset;
-        if let Some(paged) = pane.offset_paged(offset, page, down) {
-            pane.offset = paged;
-            pane.once_read = None;
-            return pane.read_more(page);
-        }
-        let by = pane.rows_paged(before.cursor, page, down);
-        let effects = self.move_selection(|selection, rows| selection::page(selection, rows, by));
-        // Up to a tall line, its end comes first.
-        let pane = self.pane_mut(self.current_pane());
-        if !down && let Some(paged) = pane.offset_paged(offset, page, down) {
-            pane.offset = paged;
-        }
-        effects
-    }
-
-    /// Selects the start of the file after or before the selected one, as the fork's `nextFile`
-    /// and `prevFile`, bringing the file to the top unless it is in view already.
-    fn go_to_file(&mut self, forward: bool) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        let Some(selection) = pane.selection else {
-            return vec![];
-        };
-        let rows = pane.select_rows();
-        let Some(start) = selection::file_start(&rows, selection.cursor, forward) else {
-            return vec![];
-        };
-        if let Some(shown) = &pane.shown {
-            let top = shown.top(start);
-            if !(pane.offset..pane.offset + page).contains(&top) {
-                pane.offset = top.min(shown.height().saturating_sub(page));
-            }
-        }
-        pane.left = 0;
-        let selection = selection::at_file(selection, &rows, start);
-        pane.once_read = None;
-        // In hunk mode the file's first change may be further down than the page.
-        pane.select(selection, page)
+        let id = self.current_pane();
+        let (page, scroll_off) = (self.page(id), self.config.gui.scroll_off());
+        self.diffs.pane_mut(id).navigate(to, page, scroll_off)
     }
 
     /// The pane that what acts on a diff acts on: the focused one, or the upper one shown from a
@@ -1025,21 +724,12 @@ impl App {
         }
         if pane == PaneId::Main
             && self.diffs_files()
-            && let Some(merge) = self.conflicts.shown_mut()
+            && let Some(merge) = self.diffs.merge_mut()
         {
-            let rows = merge.picker.lines().len();
-            merge.offset = scroll.apply(merge.offset, page, rows);
+            merge.scroll(scroll, page);
             return vec![];
         }
-        let pane = self.pane_mut(pane);
-        pane.once_read = None;
-        match scroll {
-            Scroll::Up(rows) => {
-                pane.scroll_up(rows);
-                vec![]
-            }
-            Scroll::Down(rows) => pane.scroll_down(rows, page),
-        }
+        self.diffs.pane_mut(pane).scroll(scroll, page)
     }
 
     /// Gives the focus back to the side panel, and the renderer back to the one being browsed
@@ -1061,27 +751,25 @@ impl App {
         self.reviews.stop_going();
         // The diff of a commit as it was isn't rendered again, so it wouldn't be taken up.
         if !self.diffs_files() {
-            self.carry_on = None;
+            self.diffs.stop_carrying_on();
         }
-        if let Some(browsing) = self.renderer.browsing.take() {
-            self.renderer.picked = browsing;
-        }
+        self.diffs.renderer.switch_back();
         true
     }
 
     /// As the main pane takes focus with a renderer that can't be acted on, switches to
     /// `git.focusedDiffRenderer` if that one can.
     pub(super) fn switch_to_focused_renderer(&mut self) {
-        if self.renderer.browsing.is_some() || self.can_be_acted_on(self.renderer.picked) {
+        let renderer = &self.diffs.renderer;
+        if renderer.is_switched() || self.can_be_acted_on(renderer.picked()) {
             return;
         }
         let focused_name = &self.config.git.focused_diff_renderer;
         let focused = self.config.git.diff_renderers.iter().position(|renderer| {
             !focused_name.is_empty() && renderer.display_name() == focused_name
         });
-        if let Some(focused) = focused.filter(|&focused| self.speaks(focused)) {
-            self.renderer.browsing = Some(self.renderer.picked);
-            self.renderer.picked = focused;
+        if let Some(focused) = focused.filter(|&focused| renderer.speaks_osc1717(focused)) {
+            self.diffs.renderer.switch_to(focused);
         }
     }
 
@@ -1091,11 +779,11 @@ impl App {
             let toast = "No other diff renderers configured".into();
             return vec![self.toast(toast, status::Kind::ErrorToast)];
         }
-        self.renderer.picked = (self.renderer.picked + step) % renderers.len();
-        self.renderer.browsing = None;
+        self.diffs.renderer.cycle(step, renderers.len());
+        let picked = self.diffs.renderer.picked();
         let name =
             renderers
-                .get(self.renderer.picked)
+                .get(picked)
                 .map_or("(default)", |renderer| match renderer.display_name() {
                     "" if renderer.kind == DiffRendererKind::ExtDiff => "(external diff)",
                     "" => "(default)",
@@ -1103,7 +791,7 @@ impl App {
                 });
         let toast = format!(
             "Diff renderer: {name} ({} of {})",
-            self.renderer.picked + 1,
+            picked + 1,
             renderers.len()
         );
         let mut effects = vec![self.toast(toast, status::Kind::Toast)];
@@ -1112,16 +800,12 @@ impl App {
     }
 
     pub(super) fn renderer_probed(&mut self, renderer: usize, speaks: bool) -> Vec<Effect> {
-        self.renderer.speaks_osc1717.insert(renderer, speaks);
+        self.diffs.renderer.probed(renderer, speaks);
         if !self.main_focused() {
             return vec![];
         }
         self.switch_to_focused_renderer();
         self.show_selected_diff()
-    }
-
-    fn speaks(&self, renderer: usize) -> bool {
-        self.renderer.speaks_osc1717.get(&renderer) == Some(&true)
     }
 
     /// Whether the rows the renderer draws can be traced back to the diff: git's own diff
@@ -1134,7 +818,7 @@ impl App {
                 args,
                 ..
             }) if args.is_empty() => true,
-            Some(_) => self.speaks(renderer),
+            Some(_) => self.diffs.renderer.speaks_osc1717(renderer),
         }
     }
 
@@ -1142,11 +826,11 @@ impl App {
     /// focus and the picked one can't be acted on.
     pub(super) fn rendering_renderer(&self) -> Option<usize> {
         if self.config.git.diff_renderers.is_empty()
-            || (self.main_focused() && !self.can_be_acted_on(self.renderer.picked))
+            || (self.main_focused() && !self.can_be_acted_on(self.diffs.renderer.picked()))
         {
             None
         } else {
-            Some(self.renderer.picked)
+            Some(self.diffs.renderer.picked())
         }
     }
 
@@ -1154,18 +838,16 @@ impl App {
     /// read to its end: the diffstat is on screen only at the top of the diff, so the file is
     /// nearly always further down than has been read.
     pub(super) fn jump_to_file(&mut self, pane: PaneId, entry: &str) -> Vec<Effect> {
-        let shown = self.pane_mut(pane);
-        shown.jump_to = Some(entry.to_owned());
-        if shown.shown.as_ref().is_some_and(|shown| shown.done) {
-            return self.finish_jump(pane);
+        match self.diffs.pane_mut(pane).jump_once_read(entry) {
+            Some(reading) => vec![reading],
+            None => self.finish_jump(pane),
         }
-        vec![self.pane_mut(pane).read_all()]
     }
 
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
     pub(super) fn edit_line(&self) -> Vec<Effect> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return vec![];
         };
         match poorgit_diff::line_to_edit(&shown.diff_lines(), selection.cursor) {
@@ -1181,7 +863,7 @@ impl App {
         path: &str,
         line: Option<u32>,
     ) -> Vec<Effect> {
-        let Some(shown) = &self.pane(pane).shown else {
+        let Some(shown) = self.pane(pane).shown() else {
             return vec![];
         };
         let version = match &shown.diff.request.source {
@@ -1203,7 +885,7 @@ impl App {
     /// Opens the diff of what is selected in the user's diff tool, the unstaged changes of a file
     /// that has staged ones too.
     pub(super) fn open_diff_tool(&mut self) -> Vec<Effect> {
-        let pane = if self.sides.unstaged {
+        let pane = if self.diffs.has_changes(PaneId::Main) {
             PaneId::Main
         } else {
             PaneId::Secondary
@@ -1221,26 +903,9 @@ impl App {
     }
 
     fn finish_jump(&mut self, pane: PaneId) -> Vec<Effect> {
-        let Some(entry) = self.pane_mut(pane).jump_to.take() else {
-            return vec![];
-        };
-        let Some(shown) = &self.pane(pane).shown else {
-            return vec![];
-        };
-        let lines = shown.diff_lines();
-        let mut seen = HashSet::new();
-        let (paths, rows): (Vec<&str>, Vec<usize>) = lines
-            .iter()
-            .enumerate()
-            .flat_map(|(row, lines)| lines.iter().map(move |line| (line.path.as_str(), row)))
-            .filter(|(path, _)| seen.insert(*path))
-            .unzip();
-        match diffstat::file_named(&entry, &paths).and_then(|index| rows.get(index)) {
-            Some(&row) => {
-                self.pane_mut(pane).scroll_to(row);
-                vec![]
-            }
-            None => {
+        match self.diffs.pane_mut(pane).finish_jump() {
+            Ok(()) => vec![],
+            Err(entry) => {
                 let toast = format!("This diff has no file named '{entry}'");
                 vec![self.toast(toast, status::Kind::ErrorToast)]
             }
@@ -1250,7 +915,7 @@ impl App {
     /// Renders the selected node's unstaged changes in the main pane and its staged ones in the
     /// secondary pane, those that are shown and aren't being rendered already.
     pub(super) fn show_selected_diff(&mut self) -> Vec<Effect> {
-        self.diff_width = self.areas().main.width;
+        self.diffs.lay_out_to(self.areas().main.width);
         if let Some((from, to)) = self.compared_range() {
             let source = between(from, to);
             let renderer = self.rendering_renderer();
@@ -1281,7 +946,7 @@ impl App {
             View::Worktrees | View::Submodules => return self.show_in_main(None, None),
             View::Status if self.shows_all_branches_log() => {
                 let commands = self.all_branches_logs();
-                let command = commands.get(self.all_branches_log.index).copied();
+                let command = commands.get(self.diffs.all_branches_log.index()).copied();
                 let shown = command.map(|command| {
                     let source = Source::AllBranchesLog(command.map(str::to_owned));
                     (BString::default(), Vec::new(), source)
@@ -1297,36 +962,23 @@ impl App {
             .and_then(|node| node.file.as_ref())
             .filter(|file| file.has_inline_merge_conflicts())
             .map(|file| file.path.to_string())
-            .filter(|path| !self.conflicts.is_unmarked(path));
+            .filter(|path| !self.diffs.is_unmarked(path));
         if let Some(path) = conflicted {
-            if (self.conflicts.shown()).is_some_and(|merge| merge.picker.path != path) {
-                self.conflicts.stop_showing();
-            }
-            self.sides = Sides {
-                unstaged: true,
-                staged: false,
-            };
-            let mut effects = self.main.clear();
-            effects.extend(self.secondary.clear());
+            let mut effects = self.diffs.await_conflicts(&path);
             effects.push(Effect::Core(Command::LoadConflicts(path)));
             return effects;
         }
-        self.conflicts.stop_showing();
         let Some(node) = self.selected_node() else {
-            self.sides = Sides::default();
-            let mut effects = self.main.clear();
-            effects.extend(self.secondary.clear());
-            return effects;
+            self.diffs.show_sides(false, false);
+            return self.diffs.clear();
         };
         let path = node.path().to_owned();
         let paths: Arc<[BString]> = self.files.tree.diff_paths(node).into();
         let version = self.files.tree.version(path.as_ref());
         let unstaged = node.unstaged_side();
-        let sides = Sides {
-            unstaged: node.files().any(File::has_unstaged_changes),
-            staged: node.files().any(File::has_staged_changes),
-        };
-        self.sides = sides;
+        let has_unstaged = node.files().any(File::has_unstaged_changes);
+        let has_staged = node.files().any(File::has_staged_changes);
+        self.diffs.show_sides(has_unstaged, has_staged);
         // Set once the sides are known, which decide whether the panes are side by side.
         let section = layout::inner(self.areas().main);
         let request = |side, pane| DiffRequest {
@@ -1355,9 +1007,9 @@ impl App {
         for (pane, request) in PaneId::ALL.into_iter().zip(requests) {
             let page = self.page(pane);
             effects.extend(if self.shows(pane) {
-                self.pane_mut(pane).render(request, page)
+                self.diffs.pane_mut(pane).render(request, page)
             } else {
-                self.pane_mut(pane).clear()
+                self.diffs.pane_mut(pane).clear()
             });
         }
         effects
@@ -1383,7 +1035,7 @@ impl App {
     /// Whether the status panel has focus and shows the log of all branches.
     pub(super) fn shows_all_branches_log(&self) -> bool {
         self.focused == Panel::Status
-            && (self.all_branches_log.is_asked_for
+            && (self.diffs.all_branches_log.is_asked_for()
                 || self.config.gui.status_panel_view == StatusPanelView::AllBranchesLog)
     }
 
@@ -1391,25 +1043,21 @@ impl App {
     pub(super) fn show_all_branches_log(&mut self, backward: bool) -> Vec<Effect> {
         if self.shows_all_branches_log() {
             let count = self.all_branches_logs().len();
-            let step = if backward { count - 1 } else { 1 };
-            self.all_branches_log.index = (self.all_branches_log.index + step) % count;
+            self.diffs.all_branches_log.cycle(backward, count);
         }
-        self.all_branches_log.is_asked_for = true;
+        self.diffs.all_branches_log.ask_for();
         self.show_selected_diff()
     }
 
     /// Shows the changes to generated files in the diff between commits that the main pane has, or
     /// leaves them out again.
     pub(super) fn toggle_generated(&mut self) -> Vec<Effect> {
-        let Some(range) = (self.main.latest_request()).and_then(|request| request.source.range())
-        else {
+        if !self.diffs.toggle_generated() {
             return self.refuse(
                 "Generated files are only left out of the diffs of pull requests, ranges of \
                  commits and the files of a commit",
             );
-        };
-        self.generated_shown =
-            Some(range).filter(|range| self.generated_shown.as_ref() != Some(range));
+        }
         self.show_selected_diff()
     }
 
@@ -1454,23 +1102,19 @@ impl App {
         renderer: Option<usize>,
     ) -> Vec<Effect> {
         let section = layout::inner(self.areas().main);
-        self.sides = Sides {
-            unstaged: true,
-            staged: false,
-        };
-        let mut effects = self.secondary.clear();
+        let mut effects = self.diffs.show_main_only();
         let Some((path, paths, source)) = shown else {
-            effects.extend(self.main.clear());
+            effects.extend(self.diffs.main_mut().clear());
             return effects;
         };
         let gutter = self.gutter_width(&source);
-        let generated = (source.range())
-            .filter(|range| self.generated_shown.as_ref() != Some(range))
-            .map_or(poorgit_core::GeneratedFiles::Show, |_| {
-                poorgit_core::GeneratedFiles::Hide {
-                    hint: self.how_to_show_generated(),
-                }
-            });
+        let generated = if self.diffs.hides_generated(&source) {
+            poorgit_core::GeneratedFiles::Hide {
+                hint: self.how_to_show_generated(),
+            }
+        } else {
+            poorgit_core::GeneratedFiles::Show
+        };
         // Not a commit's in its panel, where moving through them would ask for the order of each.
         let is_whole_review = paths.is_empty()
             && matches!(
@@ -1489,29 +1133,28 @@ impl App {
             generated,
             version: None,
         };
-        effects.extend(self.line_counts.want(&request).map(Effect::Core));
         let page = self.page(PaneId::Main);
-        effects.extend(self.main.render(request, page));
+        effects.extend(self.diffs.render_in_main(request, page));
         effects
     }
 
     /// Until a diff pane has a line to select, its items are its lines. A diff with nothing to
     /// select is scrolled instead.
     pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
-        match self.pane(self.current_pane()).selection {
-            Some(_) => self.step_through_diff(down),
-            None if down => self.scroll(self.current_pane(), Scroll::Down(1)),
-            None => self.scroll(self.current_pane(), Scroll::Up(1)),
+        let id = self.current_pane();
+        if self.pane(id).selection().is_some() {
+            let (page, scroll_off) = (self.page(id), self.config.gui.scroll_off());
+            return self.diffs.pane_mut(id).step_through(down, page, scroll_off);
         }
+        self.scroll(id, if down { Scroll::Down(1) } else { Scroll::Up(1) })
     }
 
     pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
-        let pane = self.pane_mut(self.current_pane());
-        let Some(selection) = pane.selection.and_then(selection::escape) else {
-            return self.leave_main();
-        };
-        pane.selection = Some(selection);
-        vec![]
+        if self.diffs.pane_mut(self.current_pane()).leave_selection() {
+            vec![]
+        } else {
+            self.leave_main()
+        }
     }
 
     /// As the fork's `ContextLinesController`, the diffs render again, keeping their places.
@@ -1637,13 +1280,13 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let pane = self.pane(self.current_pane());
-        let selects = pane.selection.is_some();
+        let selects = pane.selection().is_some();
         let of_files = self.diffs_files();
         let of_patch = self.patch_source(PaneId::Main).is_some();
         let of_commits = self.shows_commit_diff();
         let has_entities = pane.has_entities();
         let has_consumers = has_entities
-            && (pane.shown.as_ref())
+            && (pane.shown())
                 .and_then(|shown| shown.diff.request.renderer)
                 .and_then(|renderer| self.config.git.diff_renderers.get(renderer))
                 .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
@@ -1804,7 +1447,7 @@ impl App {
     /// made.
     fn select_mode_hint(&self) -> Option<&'static str> {
         let pane = self.pane(self.current_pane());
-        let mode = pane.selection.filter(|_| self.main_focused())?.mode;
+        let mode = pane.selection().filter(|_| self.main_focused())?.mode;
         Some(match mode {
             _ if !pane.has_entities() => match mode {
                 selection::Mode::Hunk { .. } => "Select line-by-line",

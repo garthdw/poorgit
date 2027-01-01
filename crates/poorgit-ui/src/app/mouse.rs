@@ -1,6 +1,5 @@
 //! The mouse: clicking, dragging and the wheel.
 
-use poorgit_diff::selection;
 use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr;
 
@@ -164,19 +163,12 @@ impl App {
         let page = self.page(pane);
         let rows = self.pane(pane).select_rows();
         let hunks = self.hunk_mode(pane, &rows);
-        let shown = self.pane_mut(pane);
-        if shown.selection.is_some() {
-            let prior = shown.selection.filter(|_| was_focused);
-            shown.selection = Some(selection::click(prior, &rows, row, hunks));
+        if (self.diffs.pane_mut(pane)).click(row, hunks, was_focused, page) {
             self.drag = Some(Drag::Pane(PaneDrag {
                 pane,
                 from: row,
                 autoscroll: Autoscroll::default(),
             }));
-        }
-        let shown = self.pane_mut(pane);
-        if shown.pinned_heading(page) == Some(row) {
-            shown.scroll_to(row);
         }
         effects
     }
@@ -200,20 +192,12 @@ impl App {
         tick.map(Effect::Autoscroll).into_iter().collect()
     }
 
-    /// Selects from where `drag` started to the row `pointer` rows below its pane's top, kept to
-    /// the rows in view, as the pointer can be well past them.
+    /// Selects from where `drag` started to the row `pointer` rows below its pane's top.
     fn select_dragged(&mut self, drag: &PaneDrag, pointer: isize) {
         let page = self.page(drag.pane);
-        let shown = self.pane_mut(drag.pane);
-        let in_view = pointer.clamp(0, isize::try_from(page).unwrap_or(isize::MAX) - 1);
-        let visible = shown.visible_rows(page);
-        let row = shown
-            .row_at(in_view.unsigned_abs(), page)
-            .map(|row| row.max(visible.start))
-            .or(visible.last());
-        if let Some(row) = row.filter(|_| shown.selection.is_some()) {
-            shown.selection = Some(selection::drag(drag.from, row));
-        }
+        self.diffs
+            .pane_mut(drag.pane)
+            .drag(drag.from, pointer, page);
     }
 
     /// Scrolls the dragged pane a row for its autoscroll tick `generation`, extending the range
@@ -225,7 +209,7 @@ impl App {
         };
         let mut effects = Vec::new();
         if let Some(direction) = drag.autoscroll.direction(generation) {
-            let before = self.pane(drag.pane).offset;
+            let before = self.pane(drag.pane).offset();
             effects = self.scroll(
                 drag.pane,
                 if direction < 0 {
@@ -236,10 +220,9 @@ impl App {
             );
             let reading = self
                 .pane(drag.pane)
-                .shown
-                .as_ref()
+                .shown()
                 .is_some_and(|shown| !shown.done);
-            if self.pane(drag.pane).offset == before && !(direction > 0 && reading) {
+            if self.pane(drag.pane).offset() == before && !(direction > 0 && reading) {
                 drag.autoscroll.cancel();
             } else {
                 self.select_dragged(&drag, drag.autoscroll.pointer());
@@ -267,7 +250,7 @@ impl App {
             .filter(|area| area.contains(position))?;
         let (row, line) =
             (self.pane(pane)).line_at((position.y - area.y).into(), self.page(pane))?;
-        let mut columns = self.pane(pane).left + usize::from(position.x - area.x);
+        let mut columns = self.pane(pane).left() + usize::from(position.x - area.x);
         let (_, format) = row.line(line).find(|(text, _)| {
             let width = text.width();
             let found = columns < width;
@@ -470,9 +453,9 @@ mod tests {
         rendered(&mut app, &render_request(&effects), 0, rows(200, "a"), true);
         let main = app.areas().main;
         mouse(&mut app, Mouse::ScrollDown, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset, 2);
+        assert_eq!(app.diffs.main().offset(), 2);
         mouse(&mut app, Mouse::ScrollUp, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset, 0);
+        assert_eq!(app.diffs.main().offset(), 0);
         let (column, row) = files_row(&app, 0);
         for _ in 0..10 {
             mouse(&mut app, Mouse::ScrollDown, column, row);

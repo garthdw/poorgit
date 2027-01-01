@@ -4,7 +4,7 @@ use poorgit_core::{
     Change, Command, DiffRange, DiscardOp, PatchDirection, PatchOp, RebaseOp, Source, TextToCopy,
     amended, choices,
 };
-use poorgit_diff::{CustomPatch, FileLines, ToggledFile, selection};
+use poorgit_diff::{CustomPatch, FileLines, ToggledFile};
 use poorgit_filetree::{FileTree, Node};
 use poorgit_git::bstr::BString;
 use poorgit_git::{CommitChanges, File, StashKind, short_hash};
@@ -276,7 +276,7 @@ impl App {
     /// the fork's `CommitDiffActions.DiscardSelection`.
     pub(super) fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return;
         };
         if pane.selects_unread() {
@@ -321,7 +321,7 @@ impl App {
         if pane != PaneId::Main {
             return None;
         }
-        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.diff.request.source)?;
+        let commit = self.patch_commit(&self.pane(pane).shown()?.diff.request.source)?;
         Some(PatchSource {
             commit: commit.to_owned(),
             can_rebase,
@@ -347,7 +347,7 @@ impl App {
     /// Whether each of `rows` of `pane`'s rendering shows a change line in the custom patch, or
     /// `None` when the pane has no gutter for it.
     pub fn patch_marks(&self, pane: PaneId, rows: std::ops::Range<usize>) -> Option<Vec<bool>> {
-        let shown = self.pane(pane).shown.as_ref()?;
+        let shown = self.pane(pane).shown()?;
         let patch = self.marked_patch(&shown.diff.request.source)?;
         let lines = shown.diff_lines();
         Some(
@@ -370,7 +370,7 @@ impl App {
             return self.refuse_without_context("Creating custom patches");
         }
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return vec![];
         };
         if pane.selects_unread() {
@@ -415,13 +415,9 @@ impl App {
         }
         let mut effects = Vec::new();
         // As lazygit's, the selection moves on past the lines toggled, which are still there.
-        if toggle.files.iter().any(|file| file.lines.is_some())
-            && let Some(selection) = self.main.selection
-        {
-            let mode = selection.carried_mode();
-            let rows = self.main.select_rows();
-            let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
-            effects = self.select_change(PaneId::Main, &rows, ordinal, mode);
+        if toggle.files.iter().any(|file| file.lines.is_some()) {
+            let page = self.page(PaneId::Main);
+            effects = self.diffs.main_mut().select_past_selection(page);
         }
         // The diff makes room for the patch's marks as it starts, and gives it back as it ends.
         effects.extend(self.show_selected_diff());
@@ -781,7 +777,7 @@ mod tests {
                 rows: usize::MAX
             }]
         );
-        assert_eq!(app.main.offset, 0, "not yet read to b.rs");
+        assert_eq!(app.diffs.main().offset(), 0, "not yet read to b.rs");
         rendered(
             &mut app,
             &request,
@@ -789,7 +785,7 @@ mod tests {
             text_rows(&lines[page * 2..].join("\n")),
             true,
         );
-        assert_eq!(app.main.offset, b_starts);
+        assert_eq!(app.diffs.main().offset(), b_starts);
     }
 
     #[test]
@@ -1170,7 +1166,7 @@ mod tests {
         let mut linked = text_rows(FILE1_DIFF);
         linked[0].link(0..4, "https://example.com");
         rendered(&mut app, &request, 0, linked, true);
-        app.main.offset = 0;
+        app.diffs.main_mut().set_offset(0);
         let main = layout::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(1, false), (2, true), (5, true), (6, false)] {
@@ -1423,9 +1419,9 @@ mod tests {
             assert_eq!(key(&mut app, "<enter>"), [rebasing(op.clone())]);
             app.update(Message::Core(Event::Rebased { op, result: Ok(()) }));
             assert_eq!(app.patch, None);
-            assert!(app.carry_on.is_some(), "at the change in their place");
+            assert!(app.diffs.is_carrying_on(), "at the change in their place");
             key(&mut app, "<esc>");
-            assert!(app.carry_on.is_none(), "nothing is to be staged there");
+            assert!(!app.diffs.is_carrying_on(), "nothing is to be staged there");
         }
     }
 

@@ -4,7 +4,6 @@ use crate::app::tests::{empty_app, empty_snapshot, file, from_start, screen};
 use crate::app::{CommitFiles, Effect, Message, Mouse, RemoteBranches};
 use crate::keybindings::Key;
 use crate::list::{RangeStart, StashEntry};
-use crate::merge_conflicts::Conflicts;
 use crate::popup::{Confirmed, MenuItem, Purpose, merge_order};
 use crate::reviews::Loaded;
 use poorgit_config::ScreenMode;
@@ -1049,7 +1048,7 @@ fn shows_a_thread_with_who_wrote_each_comment() -> Result<(), Box<dyn std::error
         threads: vec![thread.clone(), thread],
         shown: 1,
         offset: 0,
-        before: app.main.place(),
+        before: app.diffs.main().place(),
     }));
     let shown: Vec<_> = screen(&app)
         .iter()
@@ -1125,7 +1124,7 @@ fn borders_a_resolved_thread_in_the_colour_of_its_mark() -> Result<(), Box<dyn s
             threads: vec![thread],
             shown: 0,
             offset: 0,
-            before: app.main.place(),
+            before: app.diffs.main().place(),
         }));
         let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
         terminal.draw(|frame| draw(frame, &app))?;
@@ -1785,11 +1784,11 @@ fn draws_a_scrollbar_on_a_diff_past_its_pane() -> Result<(), Box<dyn std::error:
     assert!(border.ends_with('│'), "{border}");
 
     let page = usize::from(inner(main).height);
-    app.main.offset = 100 - page - 1;
+    app.diffs.main_mut().set_offset(100 - page - 1);
     let border = right_border(&screen(&app), main);
     assert!(border.ends_with('│'), "a row is left: {border}");
     for offset in [100 - page, 99] {
-        app.main.offset = offset;
+        app.diffs.main_mut().set_offset(offset);
         let border = right_border(&screen(&app), main);
         assert!(border.ends_with('▐'), "the last row is in view: {border}");
     }
@@ -1824,15 +1823,16 @@ fn lays_a_conflicted_files_tabs_out_every_tab_width_columns()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_with_file(*b"UU", 120, 40);
     app.config.gui.tab_width = 2;
-    app.conflicts = Conflicts::Shown(MergeView::new(poorgit_git::ConflictPicker::new(
+    let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+    app.diffs.conflicts_read(
         "file".into(),
         "<<<<<<< HEAD\n\tours\n=======\na\ttheirs\n>>>>>>> b\n".into(),
         poorgit_git::MARKER_SIZE,
-    )));
-    let main = inner(app.pane_area(PaneId::Main).ok_or("the main pane")?);
+        main.height.into(),
+    );
     for (left, ours, theirs) in [(0, "  ours", "a theirs"), (3, "urs", "heirs")] {
-        if let Some(merge) = app.conflicts.shown_mut() {
-            merge.left = left;
+        if let Some(merge) = app.diffs.merge_mut() {
+            merge.scroll_sideways(|_| left);
         }
         let rows = screen(&app);
         let content = |row: u16| -> String {
@@ -2708,7 +2708,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
         }
     }
     app.focus = Focus::Pane(PaneId::Main);
-    app.main.offset = 10;
+    app.diffs.main_mut().set_offset(10);
     let line = poorgit_diff::selection::Selection::line;
     let scenarios = [
         ("the heading", 0, Some(0..1)),
@@ -2716,7 +2716,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
         ("the row below it", 11, Some(1..2)),
     ];
     for (name, row, expected) in scenarios {
-        app.main.selection = Some(line(row));
+        app.diffs.main_mut().start_selection(Some(line(row)));
         let selected = selected_in_view(&app, PaneId::Main, 20);
         assert_eq!(selected.first().cloned(), expected, "{name}");
     }

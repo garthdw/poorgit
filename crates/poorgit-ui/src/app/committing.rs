@@ -339,7 +339,7 @@ impl App {
                         }
                     )
                 {
-                    self.carry_on_from(None);
+                    self.diffs.carry_on_from(self.current_pane(), None);
                 }
                 // As lazygit, pasted commits are no longer marked once the paste lands;
                 // one that stopped for conflicts leaves them, to paste again if aborted.
