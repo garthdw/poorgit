@@ -6,7 +6,7 @@ use std::sync::Arc;
 use poorgit_agents::{Agent, Agents, Comment as AgentComment, Delivery, Via};
 use poorgit_config::{DiffRenderer, DiffRendererKind, ScreenMode, SplitDiff, StatusPanelView};
 use poorgit_core::{
-    AgentCommand, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp,
+    AgentCommand, AgentEvent, Change, Command, DiffRequest, DiffSelection, DiffSettings, DiscardOp,
     EntityStaging, FileVersion, OfDiff, SelectedLines, Source,
 };
 use poorgit_diff::FileLines;
@@ -144,6 +144,22 @@ impl DiffAction {
 }
 
 impl App {
+    pub(super) fn agent_event(&mut self, event: AgentEvent) -> Vec<Effect> {
+        match event {
+            AgentEvent::CommentWritten(Ok(comment)) => {
+                return vec![self.find_agents(comment)];
+            }
+            AgentEvent::CommentWritten(Err(error)) => self.comment_not_written(error),
+            AgentEvent::AgentsFound(found) => self.agents_found(found),
+            AgentEvent::CommentSent {
+                comment,
+                to,
+                result,
+            } => return self.comment_sent(comment, &to, result),
+        }
+        vec![]
+    }
+
     pub(super) fn act_on_diff(&mut self, action: DiffAction) -> Vec<Effect> {
         match action {
             DiffAction::OpenTool => self.open_diff_tool(),

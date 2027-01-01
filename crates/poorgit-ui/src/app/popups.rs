@@ -365,9 +365,25 @@ impl App {
         }
     }
 
+    /// Opens the menu that `plan` worked out, or says why it couldn't.
+    pub(super) fn planned<T>(
+        &mut self,
+        plan: Command,
+        worked_out: Result<T, String>,
+        open: impl FnOnce(&mut Self, T),
+    ) {
+        if !self.may_open_planned(Effect::Core(plan)) {
+            return;
+        }
+        match worked_out {
+            Ok(worked_out) => open(self, worked_out),
+            Err(error) => self.alert(error),
+        }
+    }
+
     /// Whether the menu that `plan` worked out can open now. Otherwise it is worked out again once
     /// the popup in use is closed, if that isn't the same menu.
-    pub(super) fn may_open_planned(&mut self, plan: Effect) -> bool {
+    fn may_open_planned(&mut self, plan: Effect) -> bool {
         if !self.in_use() {
             self.planned = Some(plan);
             return true;

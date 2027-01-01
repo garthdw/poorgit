@@ -26,8 +26,8 @@ use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
-    AgentEvent, Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange,
-    Event, OfDiff, ReviewCommand, ReviewEvent, Snapshot, Source, Unfinished, WorkingTreeFiles,
+    Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange, Event, OfDiff,
+    ReviewCommand, Snapshot, Source, Unfinished, WorkingTreeFiles,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
@@ -1101,10 +1101,7 @@ impl App {
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
-            Message::Core(Event::Asked { question, event }) => {
-                self.popups.ask(question);
-                return self.handle(Message::Core(*event));
-            }
+            Message::Core(event) => return self.happened(event),
             Message::Key(key) | Message::KeyRepeat(key) => return self.key(&key),
             Message::Resize { width, height } => {
                 self.width = width;
@@ -1112,28 +1109,9 @@ impl App {
                 return self.show_selected_diff();
             }
             Message::Refresh => return vec![Effect::Core(Command::Refresh)],
-            Message::Core(Event::ConflictsResolved(stop)) => self.offer_to_continue(stop),
-            Message::Core(Event::LeftStashed(message)) => self.alert(format!(
-                "Moving the patch didn't finish, so your uncommitted changes weren't put back. They \
-                 are in the stash, as '{message}'."
-            )),
             Message::Mouse { kind, column, row } => {
                 self.notice = None;
                 return self.mouse(kind, Position::new(column, row));
-            }
-            Message::Core(Event::Refreshed(Ok(snapshot))) => return self.refreshed(*snapshot),
-            Message::Core(Event::Refreshed(Err(error))) => {
-                self.notice = Some(error);
-                self.carry_on = None;
-            }
-            Message::Core(Event::Staged(result)) => return self.staged(result),
-            Message::Core(Event::ConflictResolved(result)) => {
-                return self.staged(result.map(|()| Vec::new()));
-            }
-            Message::Core(Event::FileWritten(result)) => {
-                if let Err(error) = result {
-                    self.notice = Some(error);
-                }
             }
             Message::Rendered {
                 pane,
@@ -1146,116 +1124,17 @@ impl App {
                 let initial = self.initial_selection(pane);
                 return self.pane_mut(pane).order_ready(initial, page);
             }
-            Message::Core(Event::RendererProbed { renderer, speaks }) => {
-                return self.renderer_probed(renderer, speaks);
-            }
-            Message::Core(Event::ConsumersFound { request, report }) => {
-                self.consumers_found(request, report)
-            }
-            Message::Core(Event::Agent(AgentEvent::CommentWritten(Ok(comment)))) => {
-                return vec![self.find_agents(comment)];
-            }
-            Message::Core(Event::Agent(AgentEvent::CommentWritten(Err(error)))) => {
-                self.comment_not_written(error)
-            }
-            Message::Core(Event::Agent(AgentEvent::AgentsFound(found))) => self.agents_found(found),
-            Message::Core(Event::Agent(AgentEvent::CommentSent {
-                comment,
-                to,
-                result,
-            })) => return self.comment_sent(comment, &to, result),
             Message::Notice(notice) => self.notice = Some(notice),
             Message::RecentRepositoriesFound(Ok(found)) => {
                 self.open_recent_repositories_menu(found);
             }
             Message::RecentRepositoriesFound(Err(error)) => self.notice = Some(error),
-            Message::EditorFound(command) => return vec![Effect::GiveTerminal(TerminalUser::Editor(command))],
-            Message::Core(Event::CommandLogged(logged)) => self.command_log.log(logged),
-            Message::Core(Event::HookStarted) => self.command_log.hook_started(),
-            Message::Core(Event::HookFinished { failed }) => {
-                let is_focused = self.focus == Focus::CommandLog;
-                self.command_log.hook_finished(failed, is_focused);
+            Message::EditorFound(command) => {
+                return vec![Effect::GiveTerminal(TerminalUser::Editor(command))];
             }
             Message::RecheckReviews => return self.recheck_reviews(),
-            Message::Core(Event::FetchedInBackground) => return self.recheck_reviews_listed(),
             Message::PopupRead(popup) => self.popups.read(popup),
-            Message::Core(Event::Started(action)) => self.command_log.action(action),
-            Message::Core(Event::QueueChanged(unfinished)) => self.queue_changed(unfinished),
-            Message::Core(Event::Cancelled(cancelled)) => self.cancelled(&cancelled),
-            Message::Core(Event::PullRequestsFound(Ok(pull_requests))) => {
-                self.pull_requests = pull_requests;
-                return self.show_pull_request_header();
-            }
-            Message::Core(Event::PullRequestsFound(Err(error))) => {
-                self.command_log.log(Logged::Command(format!(
-                    "Error fetching pull requests: {error}"
-                )));
-            }
-            Message::Core(Event::BaseRemoteNeeded(remotes)) => {
-                self.ask_for_base_remote(remotes);
-            }
-            Message::Core(Event::Review(ReviewEvent::BaseRemotesFound(found))) => {
-                self.base_remotes_found(found);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewsCached(cached))) => {
-                return self.reviews_cached(cached);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewsLoaded(result))) => {
-                return self.reviews_loaded(result);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewThreadsLoaded { id, threads })) => {
-                return self.review_threads_loaded(&id, threads);
-            }
-            Message::Core(Event::Review(ReviewEvent::CommentDeleted { result, .. })) => {
-                return self.comment_deleted(result);
-            }
-            Message::Core(Event::Review(ReviewEvent::Reviewed { request, result })) => {
-                return self.reviewed(&request, result);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewCommitsFetched {
-                commits,
-                fetched,
-            })) => {
-                return self.review_commits_fetched(&commits, &fetched);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewConflictsLoaded { tips, files })) => {
-                return self.review_conflicts_loaded(&tips, files);
-            }
-            Message::Core(Event::Review(ReviewEvent::MergesLoaded {
-                pull_request,
-                merges,
-            })) => return self.merges_loaded(*pull_request, merges),
-            Message::Core(Event::Review(ReviewEvent::StackLinkLoaded { pull_request, link })) => {
-                self.stack_link_loaded(*pull_request, link);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewFilesLoaded { range, files })) => {
-                return self.review_files_loaded(range, files);
-            }
-            Message::Core(Event::Review(ReviewEvent::ReviewStartFound {
-                id,
-                commits,
-                since,
-                start,
-            })) => return self.review_start_found(&id, &commits, &since, start),
-            Message::Core(Event::FilesOrdered { from, to, paths }) => {
-                return self.files_ordered((from, to), paths);
-            }
-            Message::Core(Event::Review(ReviewEvent::ViewedFilesLoaded { id, viewed })) => {
-                return self.viewed_files_loaded(&id, viewed);
-            }
-            Message::Core(Event::Review(ReviewEvent::ImageLoaded { url, image })) => {
-                self.pictures.loaded(url, image)
-            }
             Message::PictureFitted { fit, image } => self.pictures.fitted(fit, image),
-            Message::Core(Event::Review(ReviewEvent::MarkedViewed { id, marks, result })) => {
-                return self.marked_viewed(&id, marks, result);
-            }
-            Message::Core(Event::BaseRemoteSet(result)) => {
-                if let Err(error) = result {
-                    self.alert(error);
-                }
-                return self.reload_reviews_shown();
-            }
             Message::Copied { what, result } => match result {
                 Ok(()) => {
                     let toast = format!("{what} copied to clipboard");
@@ -1274,126 +1153,184 @@ impl App {
             }
             Message::Paste(_) if !self.popups.is_read() => {}
             Message::Paste(text) => return self.paste(&text),
-            Message::Core(Event::StagedAll(result)) => return self.staged_all(result),
-            Message::Core(Event::UnstagedFound { stop, .. })
+        }
+        vec![]
+    }
+
+    fn happened(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            Event::Asked { question, event } => {
+                self.popups.ask(question);
+                return self.happened(*event);
+            }
+            Event::ConflictsResolved(stop) => self.offer_to_continue(stop),
+            Event::LeftStashed(message) => self.alert(format!(
+                "Moving the patch didn't finish, so your uncommitted changes weren't put back. \
+                 They are in the stash, as '{message}'."
+            )),
+            Event::Refreshed(Ok(snapshot)) => return self.refreshed(*snapshot),
+            Event::Refreshed(Err(error)) => {
+                self.notice = Some(error);
+                self.carry_on = None;
+            }
+            Event::Staged(result) => return self.staged(result),
+            Event::ConflictResolved(result) => {
+                return self.staged(result.map(|()| Vec::new()));
+            }
+            Event::FileWritten(result) => {
+                if let Err(error) = result {
+                    self.notice = Some(error);
+                }
+            }
+            Event::RendererProbed { renderer, speaks } => {
+                return self.renderer_probed(renderer, speaks);
+            }
+            Event::ConsumersFound { request, report } => self.consumers_found(request, report),
+            Event::CommandLogged(logged) => self.command_log.log(logged),
+            Event::HookStarted => self.command_log.hook_started(),
+            Event::HookFinished { failed } => {
+                let is_focused = self.focus == Focus::CommandLog;
+                self.command_log.hook_finished(failed, is_focused);
+            }
+            Event::FetchedInBackground => return self.recheck_reviews_listed(),
+            Event::Started(action) => self.command_log.action(action),
+            Event::QueueChanged(unfinished) => self.queue_changed(unfinished),
+            Event::Cancelled(cancelled) => self.cancelled(&cancelled),
+            Event::PullRequestsFound(Ok(pull_requests)) => {
+                self.pull_requests = pull_requests;
+                return self.show_pull_request_header();
+            }
+            Event::PullRequestsFound(Err(error)) => {
+                self.command_log.log(Logged::Command(format!(
+                    "Error fetching pull requests: {error}"
+                )));
+            }
+            Event::BaseRemoteNeeded(remotes) => {
+                self.ask_for_base_remote(remotes);
+            }
+            Event::FilesOrdered { from, to, paths } => {
+                return self.files_ordered((from, to), paths);
+            }
+            Event::BaseRemoteSet(result) => {
+                if let Err(error) = result {
+                    self.alert(error);
+                }
+                return self.reload_reviews_shown();
+            }
+            Event::StagedAll(result) => return self.staged_all(result),
+            Event::UnstagedFound { stop, .. }
                 if self.stop.as_ref() != Some(&stop) || self.has_conflicts() => {}
-            Message::Core(Event::UnstagedFound { stop, result }) => {
+            Event::UnstagedFound { stop, result } => {
                 return self.unstaged_found(stop, result);
             }
-            Message::Core(Event::CredentialRequested(credential)) => {
+            Event::CredentialRequested(credential) => {
                 return self.credential_requested(credential);
             }
-            Message::Core(Event::Synced { op, result }) => return self.synced(op, result),
-            Message::Core(Event::SubmoduleDone { op, result }) => {
+            Event::Synced { op, result } => return self.synced(op, result),
+            Event::SubmoduleDone { op, result } => {
                 self.submodule_changed(op, result);
             }
-            Message::Core(Event::RemoteDone { op, result }) => return self.remote_done(op, result),
-            Message::Core(Event::WorktreeAdded { path, result }) => {
+            Event::RemoteDone { op, result } => return self.remote_done(op, result),
+            Event::WorktreeAdded { path, result } => {
                 return self.worktree_added(path, result);
             }
-            Message::Core(Event::Undone { direction, result }) => {
+            Event::Undone { direction, result } => {
                 self.statuses.stop(undo_status(direction.is_redo()));
                 if let Err(error) = result {
                     self.alert(error);
                 }
             }
-            Message::Core(Event::Discarded { op, result }) => return self.discarded(op, result),
-            Message::Core(Event::TagDone { op, result }) => {
+            Event::Discarded { op, result } => return self.discarded(op, result),
+            Event::TagDone { op, result } => {
                 self.stop_status(tag_status(&op));
                 if let Err(error) = result {
                     self.alert(error);
                 }
             }
-            Message::Core(Event::FilteredCommitsLoaded {
+            Event::FilteredCommitsLoaded {
                 filter,
                 limit,
                 result,
-            }) => return self.filtered_commits_loaded(&filter, limit, result),
-            Message::Core(Event::BranchCommitsLoaded {
+            } => return self.filtered_commits_loaded(&filter, limit, result),
+            Event::BranchCommitsLoaded {
                 of,
                 limit,
                 reload,
                 result,
-            }) => return self.branch_commits_loaded(of, limit, reload, result),
-            Message::Core(Event::MergePlanned { branch, .. })
-                if !self.may_open_planned(Effect::Core(Command::PlanMerge(branch.clone()))) => {}
-            Message::Core(Event::RebasePlanned { branch, name, .. })
-                if !self.may_open_planned(Effect::Core(Command::PlanRebase {
-                    branch: branch.clone(),
-                    name: name.clone(),
-                })) => {}
-            Message::Core(Event::BaseBranchFound { branch, .. })
-                if !self
-                    .may_open_planned(Effect::Core(Command::FindBaseBranch(branch.clone()))) => {}
-            Message::Core(Event::MoveCommitsPlanned { branch, .. })
-                if !self
-                    .may_open_planned(Effect::Core(Command::PlanMoveCommits(branch.clone()))) => {}
-            Message::Core(Event::MoveCommitsPlanned {
+            } => return self.branch_commits_loaded(of, limit, reload, result),
+            Event::MoveCommitsPlanned {
                 branch,
                 base_branch,
-            }) => match base_branch {
-                Ok(base_branch) => self.open_move_commits_menu(&branch, base_branch),
-                Err(error) => self.alert(error),
-            },
-            Message::Core(Event::MergePlanned { branch, plan }) => match plan {
-                Ok(plan) => self.open_merge_menu(&branch, plan),
-                Err(error) => self.alert(error),
-            },
-            Message::Core(Event::RebasePlanned {
+            } => self.planned(
+                Command::PlanMoveCommits(branch.clone()),
+                base_branch,
+                |app, base_branch| app.open_move_commits_menu(&branch, base_branch),
+            ),
+            Event::MergePlanned { branch, plan } => {
+                self.planned(Command::PlanMerge(branch.clone()), plan, |app, plan| {
+                    app.open_merge_menu(&branch, plan)
+                })
+            }
+            Event::RebasePlanned {
                 branch,
                 name,
                 base_branch,
-            }) => match base_branch {
-                Ok(base_branch) => self.open_rebase_menu(&branch, &name, base_branch),
-                Err(error) => self.alert(error),
-            },
-            Message::Core(Event::BaseBranchFound { branch, result }) => match result {
-                Ok(base_branch) => self.open_upstream_options(&branch, base_branch),
-                Err(error) => self.alert(error),
-            },
-            Message::Core(Event::StashDone { op, result }) => return self.stash_done(op, result),
-            Message::Core(Event::BranchDone { op, result }) => return self.branch_done(op, result),
-            Message::Core(Event::CommitFilesLoaded { id, hash, result }) => {
+            } => self.planned(
+                Command::PlanRebase {
+                    branch: branch.clone(),
+                    name: name.clone(),
+                },
+                base_branch,
+                |app, base_branch| app.open_rebase_menu(&branch, &name, base_branch),
+            ),
+            Event::BaseBranchFound { branch, result } => self.planned(
+                Command::FindBaseBranch(branch.clone()),
+                result,
+                |app, base_branch| app.open_upstream_options(&branch, base_branch),
+            ),
+            Event::StashDone { op, result } => return self.stash_done(op, result),
+            Event::BranchDone { op, result } => return self.branch_done(op, result),
+            Event::CommitFilesLoaded { id, hash, result } => {
                 return self.commit_files_loaded(id, hash, result);
             }
-            Message::Core(Event::CommitNamed { name, result }) => {
+            Event::CommitNamed { name, result } => {
                 return self.commit_named(&name, result);
             }
-            Message::Core(Event::LinesCounted { diff, result }) => match result {
+            Event::LinesCounted { diff, result } => match result {
                 Ok(counts) => self.line_counts.counted(&diff, counts),
                 Err(error) => self.notice = Some(error),
             },
-            Message::Core(Event::Bisected { op, result }) => return self.bisected(&op, result),
-            Message::Core(Event::Rebased { op, result }) => return self.rebased(op, result),
-            Message::Core(Event::MarkedBaseChecked { hash, in_branch }) => match in_branch {
+            Event::Bisected { op, result } => return self.bisected(&op, result),
+            Event::Rebased { op, result } => return self.rebased(op, result),
+            Event::MarkedBaseChecked { hash, in_branch } => match in_branch {
                 Ok(true) => {}
                 Ok(false) => {
                     self.marked_base.take_if(|marked| *marked == hash);
                 }
                 Err(error) => self.notice = Some(error),
             },
-            Message::Core(Event::ConflictsLoaded { path, result }) => {
+            Event::ConflictsLoaded { path, result } => {
                 return self.conflicts_loaded(path, result);
             }
-            Message::Core(Event::CommitMessageLoaded { id, hash, result }) => {
+            Event::CommitMessageLoaded { id, hash, result } => {
                 self.commit_message_loaded(id, hash, result);
             }
             // The event loop answers these itself, as messages of its own.
-            Message::Core(
-                Event::TerminalRequested(_)
-                | Event::TextRead { .. }
-                | Event::Rendered { .. }
-                | Event::RenderNotice(_)
-                | Event::OrderReady { .. },
-            ) => {}
-            Message::Core(Event::UncommittedFilesOrdered(paths)) => {
+            Event::TerminalRequested(_)
+            | Event::TextRead { .. }
+            | Event::Rendered { .. }
+            | Event::RenderNotice(_)
+            | Event::OrderReady { .. } => {}
+            Event::UncommittedFilesOrdered(paths) => {
                 return self.uncommitted_files_ordered(paths);
             }
             // It shows a branch's log rather than its changes, and its commit files no line counts,
             // so it never asks for either.
-            Message::Core(Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. }) => {}
-            Message::Core(Event::FixupBaseFound(found)) => return self.fixup_base_found(found),
-            Message::Core(Event::Committed { op, result }) => self.committed(&op, result),
+            Event::CommitLineCountsLoaded { .. } | Event::BranchCompared { .. } => {}
+            Event::FixupBaseFound(found) => return self.fixup_base_found(found),
+            Event::Committed { op, result } => self.committed(&op, result),
+            Event::Review(event) => return self.review_event(event),
+            Event::Agent(event) => return self.agent_event(event),
         }
         vec![]
     }

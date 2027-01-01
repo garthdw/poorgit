@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use poorgit_core::{
     AgentCommand, Changes, Command, DiffRange, DiffSelection, FetchedCommits, Review,
-    ReviewCommand, Source, merging,
+    ReviewCommand, ReviewEvent, Source, merging,
 };
 use poorgit_diff::FileLines;
 use poorgit_diff::selection::{self, Selection};
@@ -69,6 +69,59 @@ impl ReviewAction {
 }
 
 impl App {
+    pub(super) fn review_event(&mut self, event: ReviewEvent) -> Vec<Effect> {
+        match event {
+            ReviewEvent::BaseRemotesFound(found) => {
+                self.base_remotes_found(found);
+            }
+            ReviewEvent::ReviewsCached(cached) => {
+                return self.reviews_cached(cached);
+            }
+            ReviewEvent::ReviewsLoaded(result) => {
+                return self.reviews_loaded(result);
+            }
+            ReviewEvent::ReviewThreadsLoaded { id, threads } => {
+                return self.review_threads_loaded(&id, threads);
+            }
+            ReviewEvent::CommentDeleted { result, .. } => {
+                return self.comment_deleted(result);
+            }
+            ReviewEvent::Reviewed { request, result } => {
+                return self.reviewed(&request, result);
+            }
+            ReviewEvent::ReviewCommitsFetched { commits, fetched } => {
+                return self.review_commits_fetched(&commits, &fetched);
+            }
+            ReviewEvent::ReviewConflictsLoaded { tips, files } => {
+                return self.review_conflicts_loaded(&tips, files);
+            }
+            ReviewEvent::MergesLoaded {
+                pull_request,
+                merges,
+            } => return self.merges_loaded(*pull_request, merges),
+            ReviewEvent::StackLinkLoaded { pull_request, link } => {
+                self.stack_link_loaded(*pull_request, link);
+            }
+            ReviewEvent::ReviewFilesLoaded { range, files } => {
+                return self.review_files_loaded(range, files);
+            }
+            ReviewEvent::ReviewStartFound {
+                id,
+                commits,
+                since,
+                start,
+            } => return self.review_start_found(&id, &commits, &since, start),
+            ReviewEvent::ViewedFilesLoaded { id, viewed } => {
+                return self.viewed_files_loaded(&id, viewed);
+            }
+            ReviewEvent::ImageLoaded { url, image } => self.pictures.loaded(url, image),
+            ReviewEvent::MarkedViewed { id, marks, result } => {
+                return self.marked_viewed(&id, marks, result);
+            }
+        }
+        vec![]
+    }
+
     pub(super) fn act_on_review(&mut self, action: ReviewAction) -> Vec<Effect> {
         match action {
             ReviewAction::ReadComments => return self.read_threads(),
