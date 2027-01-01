@@ -1015,8 +1015,8 @@ impl App {
         }
         // As lazygit, a view left for another goes back to the start of its lines.
         if self.focused_pane() != focused_pane {
-            self.main.left = 0;
-            self.secondary.left = 0;
+            self.main.scroll_to_start_of_lines();
+            self.secondary.scroll_to_start_of_lines();
             if let Some(merge) = self.conflicts.shown_mut() {
                 merge.left = 0;
             }
@@ -1029,7 +1029,7 @@ impl App {
         // As lazygit, a diff's search ends once it loses focus.
         for id in PaneId::ALL {
             if self.focused_pane() != Some(id) {
-                self.pane_mut(id).search = None;
+                self.pane_mut(id).end_search();
             }
         }
         if self.pictures.cell.is_some() {

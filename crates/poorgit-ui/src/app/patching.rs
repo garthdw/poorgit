@@ -421,7 +421,8 @@ impl App {
             let mode = selection.carried_mode();
             let rows = self.main.select_rows();
             let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
-            effects = self.select_change(PaneId::Main, &rows, ordinal, mode);
+            let page = self.page(PaneId::Main);
+            effects = self.main.select_change(ordinal, mode, page);
         }
         // The diff makes room for the patch's marks as it starts, and gives it back as it ends.
         effects.extend(self.show_selected_diff());

@@ -225,14 +225,7 @@ impl App {
         let page = self.page(id);
         let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
         let columns = self.diff_area(id).map(|area| usize::from(area.width));
-        let pane = self.pane_mut(id);
-        if !pane.is_read() {
-            pane.once_read = Some(Move::Match(to));
-            return vec![pane.read_all()];
-        }
-        let wraps = (pane.shown.as_ref()).is_some_and(|shown| shown.diff.request.wraps(wrap_diffs));
-        pane.once_read = None;
-        pane.go_to_match(to, page, columns.filter(|_| !wraps))
+        self.pane_mut(id).go_to_match(to, page, columns, wrap_diffs)
     }
 }
 

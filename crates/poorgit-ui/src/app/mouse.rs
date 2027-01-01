@@ -1,6 +1,5 @@
 //! The mouse: clicking, dragging and the wheel.
 
-use poorgit_diff::selection;
 use ratatui::layout::Position;
 use unicode_width::UnicodeWidthStr;
 
@@ -164,19 +163,12 @@ impl App {
         let page = self.page(pane);
         let rows = self.pane(pane).select_rows();
         let hunks = self.hunk_mode(pane, &rows);
-        let shown = self.pane_mut(pane);
-        if shown.selection.is_some() {
-            let prior = shown.selection.filter(|_| was_focused);
-            shown.selection = Some(selection::click(prior, &rows, row, hunks));
+        if (self.pane_mut(pane)).click(row, hunks, was_focused, page) {
             self.drag = Some(Drag::Pane(PaneDrag {
                 pane,
                 from: row,
                 autoscroll: Autoscroll::default(),
             }));
-        }
-        let shown = self.pane_mut(pane);
-        if shown.pinned_heading(page) == Some(row) {
-            shown.scroll_to(row);
         }
         effects
     }
@@ -200,20 +192,10 @@ impl App {
         tick.map(Effect::Autoscroll).into_iter().collect()
     }
 
-    /// Selects from where `drag` started to the row `pointer` rows below its pane's top, kept to
-    /// the rows in view, as the pointer can be well past them.
+    /// Selects from where `drag` started to the row `pointer` rows below its pane's top.
     fn select_dragged(&mut self, drag: &PaneDrag, pointer: isize) {
         let page = self.page(drag.pane);
-        let shown = self.pane_mut(drag.pane);
-        let in_view = pointer.clamp(0, isize::try_from(page).unwrap_or(isize::MAX) - 1);
-        let visible = shown.visible_rows(page);
-        let row = shown
-            .row_at(in_view.unsigned_abs(), page)
-            .map(|row| row.max(visible.start))
-            .or(visible.last());
-        if let Some(row) = row.filter(|_| shown.selection.is_some()) {
-            shown.selection = Some(selection::drag(drag.from, row));
-        }
+        self.pane_mut(drag.pane).drag(drag.from, pointer, page);
     }
 
     /// Scrolls the dragged pane a row for its autoscroll tick `generation`, extending the range

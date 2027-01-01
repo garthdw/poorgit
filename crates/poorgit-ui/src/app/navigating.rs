@@ -327,15 +327,8 @@ impl App {
             return;
         }
         let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
-        let pane = self.pane_mut(id);
-        if pane
-            .shown
-            .as_ref()
-            .is_some_and(|shown| !shown.diff.request.wraps(wrap_diffs))
-        {
-            pane.left = scroll(pane.left, columns);
-            pane.clamp_left();
-        }
+        self.pane_mut(id)
+            .scroll_sideways(wrap_diffs, |left| scroll(left, columns));
     }
 
     fn change_screen_mode(&mut self, forward: bool) -> Vec<Effect> {

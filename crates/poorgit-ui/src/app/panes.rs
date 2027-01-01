@@ -28,11 +28,11 @@ use super::{
 use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
-use crate::pane::{DiffPane, PaneId, Rendering};
+use crate::pane::{DiffPane, PaneId};
 use crate::popup::{Chosen, MenuItem, Popup, Written};
 use crate::scrolling::Scroll;
 use crate::text::shorten;
-use crate::{diffstat, status, view};
+use crate::{status, view};
 
 /// Staging of entities to start, and the row it goes from, whose place among the changes the
 /// selection carries on from.
@@ -211,18 +211,15 @@ impl App {
             && self.carry_on.is_none()
             && let Some(done) = self.pane(pane).shown.as_ref().map(|shown| shown.done)
         {
-            let once_read = self.pane_mut(pane).once_read.take();
+            let once_read = self.pane_mut(pane).take_awaited_move();
             if self.pane(pane).selection.is_none() {
                 self.establish_selection(pane);
             }
             effects.extend(self.go_to_thread());
             match once_read {
                 Some(to) if done => effects.extend(self.select_in_pane(to)),
-                Some(_) => {
-                    self.pane_mut(pane).once_read = once_read;
-                    // A refresh's render replaces the one asked to read this far.
-                    effects.push(self.pane_mut(pane).read_all());
-                }
+                // A refresh's render replaces the one asked to read this far.
+                Some(to) => effects.push(self.pane_mut(pane).move_once_read(to)),
                 None => {}
             }
         }
@@ -432,13 +429,8 @@ impl App {
             };
             self.focus = Focus::Pane(other);
             self.establish_selection(other);
-            let pane = self.pane_mut(other);
-            if let (Some(blocks), Some(selection)) = (user_blocks, pane.selection) {
-                pane.selection = Some(selection::carry_hunk_mode(
-                    selection,
-                    &pane.select_rows(),
-                    blocks,
-                ));
+            if let Some(blocks) = user_blocks {
+                self.pane_mut(other).carry_hunk_mode(blocks);
             }
         }
     }
@@ -494,9 +486,7 @@ impl App {
     /// Starts the selection of `pane` on what it shows, as it takes focus.
     pub(super) fn establish_selection(&mut self, pane: PaneId) {
         let selection = self.initial_selection(pane);
-        let pane = self.pane_mut(pane);
-        pane.once_read = None;
-        pane.selection = selection;
+        self.pane_mut(pane).start_selection(selection);
     }
 
     pub(super) fn initial_selection(&self, pane: PaneId) -> Option<Selection> {
@@ -504,62 +494,6 @@ impl App {
         let hunks = self.hunk_mode(pane, &rows);
         let visible = self.pane(pane).visible_rows(self.page(pane));
         selection::establish(&rows, visible, hunks)
-    }
-
-    /// Changes the focused pane's selection, if it has one, and brings it into view.
-    pub(super) fn move_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-    ) -> Vec<Effect> {
-        self.change_selection(change, DiffPane::select)
-    }
-
-    /// Changes the focused pane's selection, if it has one, by a step, and scrolls with it.
-    fn step_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-    ) -> Vec<Effect> {
-        let scroll_off = self.config.gui.scroll_off();
-        self.change_selection(change, |pane, selection, page| {
-            pane.step(selection, page, scroll_off)
-        })
-    }
-
-    /// Steps to the next line or block of the focused pane, or the one before, once the rest of a
-    /// block too tall for the pane has been scrolled through.
-    fn step_through_diff(&mut self, down: bool) -> Vec<Effect> {
-        let id = self.current_pane();
-        let page = self.page(id);
-        let pane = self.pane_mut(id);
-        if pane.read_through_block(page, down) {
-            pane.once_read = None;
-            return pane.read_more(page);
-        }
-        let before = pane.selection;
-        let by = if down { 1 } else { -1 };
-        let effects = self.step_selection(|selection, rows| selection::step(selection, rows, by));
-        let pane = self.pane_mut(id);
-        if !down && pane.selection != before {
-            pane.show_end_of_tall_block(page);
-        }
-        effects
-    }
-
-    /// Has the focused pane `select` its selection as `change` leaves it, if it has one.
-    fn change_selection(
-        &mut self,
-        change: impl FnOnce(Selection, &[SelectRow]) -> Selection,
-        select: impl FnOnce(&mut DiffPane, Selection, usize) -> Vec<Effect>,
-    ) -> Vec<Effect> {
-        let id = self.current_pane();
-        let page = self.page(id);
-        let pane = self.pane_mut(id);
-        let Some(selection) = pane.selection else {
-            return vec![];
-        };
-        let selection = change(selection, &pane.select_rows());
-        pane.once_read = None;
-        select(pane, selection, page)
     }
 
     /// Stages what the focused pane has selected, or unstages it in the staged pane. Whole units
@@ -873,141 +807,16 @@ impl App {
             return vec![Effect::ReadRender { pane, rows }];
         }
         self.carry_on = None;
-        self.select_change(pane, &rows, ordinal, mode)
-    }
-
-    /// Selects the change of `pane` with `ordinal` among `rows`, its selectable rows, or the
-    /// last, and brings it into view.
-    pub(super) fn select_change(
-        &mut self,
-        pane: PaneId,
-        rows: &[selection::Row],
-        ordinal: usize,
-        mode: selection::Mode,
-    ) -> Vec<Effect> {
-        let page = self.page(pane);
-        let shown = self.pane_mut(pane);
-        match selection::at_change(rows, ordinal, mode) {
-            Some(selection) => shown.select(selection, page),
-            None => {
-                shown.selection = None;
-                shown.read_more(page)
-            }
-        }
+        self.pane_mut(pane).select_change(ordinal, mode, page)
     }
 
     pub(super) fn select_in_pane(&mut self, to: Move) -> Vec<Effect> {
         if let Move::Match(to) = to {
             return self.go_to_match_in_pane(to);
         }
-        let before = self.pane(self.current_pane()).selection;
-        let mut effects = match to {
-            _ if before.is_none() => self.scroll_unselectable(to),
-            Move::PrevPage => self.page_selection(false),
-            Move::NextPage => self.page_selection(true),
-            Move::PrevFile => self.go_to_file(false),
-            Move::NextFile => self.go_to_file(true),
-            Move::ExtendUp | Move::ExtendDown => {
-                let by = if to == Move::ExtendDown { 1 } else { -1 };
-                self.step_selection(|selection, rows| selection::extend(selection, rows, by))
-            }
-            Move::PrevHunk | Move::NextHunk => {
-                let forward = to == Move::NextHunk;
-                self.step_selection(|selection, rows| {
-                    selection::next_hunk(selection, rows, forward)
-                })
-            }
-            _ => self.move_selection(|selection, rows| match to {
-                Move::ToggleHunk => selection::toggle_hunk(selection, rows),
-                Move::ToggleRange => selection::toggle_range(selection),
-                Move::Top => selection::jump(selection, rows, false),
-                Move::Bottom => selection::jump(selection, rows, true),
-                _ => selection,
-            }),
-        };
-        let pane = self.pane_mut(self.current_pane());
-        let reading = pane.shown.as_ref().is_some_and(|shown| !shown.done);
-        // As the fork's `navigate`: going down to what isn't found yet reads the rest of the
-        // diff and looks again, rather than concluding there is none.
-        let waits = match to {
-            Move::Bottom => true,
-            Move::NextHunk | Move::NextFile => before.is_some() && pane.selection == before,
-            _ => false,
-        };
-        if waits && reading {
-            pane.once_read = Some(to);
-            effects.push(pane.read_all());
-        }
-        effects
-    }
-
-    /// Moves the view over the focused pane's diff, which has nothing to select, as `to` would
-    /// move the selection.
-    fn scroll_unselectable(&mut self, to: Move) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        pane.once_read = None;
-        let height = pane.shown.as_ref().map_or(0, Rendering::height);
-        let last = height.saturating_sub(page);
-        match to {
-            Move::PrevPage => pane.scroll_up((page - 1).max(1)),
-            Move::NextPage if pane.offset < last => {
-                pane.offset = (pane.offset + (page - 1).max(1)).min(last);
-                return pane.read_more(page);
-            }
-            Move::Top => pane.offset = 0,
-            Move::Bottom => pane.offset = last,
-            _ => {}
-        }
-        vec![]
-    }
-
-    /// Moves the selection by a page, through a line taller than the pane before going on from it.
-    fn page_selection(&mut self, down: bool) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        let Some(before) = pane.selection else {
-            return vec![];
-        };
-        let offset = pane.offset;
-        if let Some(paged) = pane.offset_paged(offset, page, down) {
-            pane.offset = paged;
-            pane.once_read = None;
-            return pane.read_more(page);
-        }
-        let by = pane.rows_paged(before.cursor, page, down);
-        let effects = self.move_selection(|selection, rows| selection::page(selection, rows, by));
-        // Up to a tall line, its end comes first.
-        let pane = self.pane_mut(self.current_pane());
-        if !down && let Some(paged) = pane.offset_paged(offset, page, down) {
-            pane.offset = paged;
-        }
-        effects
-    }
-
-    /// Selects the start of the file after or before the selected one, as the fork's `nextFile`
-    /// and `prevFile`, bringing the file to the top unless it is in view already.
-    fn go_to_file(&mut self, forward: bool) -> Vec<Effect> {
-        let page = self.page(self.current_pane());
-        let pane = self.pane_mut(self.current_pane());
-        let Some(selection) = pane.selection else {
-            return vec![];
-        };
-        let rows = pane.select_rows();
-        let Some(start) = selection::file_start(&rows, selection.cursor, forward) else {
-            return vec![];
-        };
-        if let Some(shown) = &pane.shown {
-            let top = shown.top(start);
-            if !(pane.offset..pane.offset + page).contains(&top) {
-                pane.offset = top.min(shown.height().saturating_sub(page));
-            }
-        }
-        pane.left = 0;
-        let selection = selection::at_file(selection, &rows, start);
-        pane.once_read = None;
-        // In hunk mode the file's first change may be further down than the page.
-        pane.select(selection, page)
+        let id = self.current_pane();
+        let (page, scroll_off) = (self.page(id), self.config.gui.scroll_off());
+        self.pane_mut(id).navigate(to, page, scroll_off)
     }
 
     /// The pane that what acts on a diff acts on: the focused one, or the upper one shown from a
@@ -1031,15 +840,7 @@ impl App {
             merge.offset = scroll.apply(merge.offset, page, rows);
             return vec![];
         }
-        let pane = self.pane_mut(pane);
-        pane.once_read = None;
-        match scroll {
-            Scroll::Up(rows) => {
-                pane.scroll_up(rows);
-                vec![]
-            }
-            Scroll::Down(rows) => pane.scroll_down(rows, page),
-        }
+        self.pane_mut(pane).scroll(scroll, page)
     }
 
     /// Gives the focus back to the side panel, and the renderer back to the one being browsed
@@ -1154,12 +955,10 @@ impl App {
     /// read to its end: the diffstat is on screen only at the top of the diff, so the file is
     /// nearly always further down than has been read.
     pub(super) fn jump_to_file(&mut self, pane: PaneId, entry: &str) -> Vec<Effect> {
-        let shown = self.pane_mut(pane);
-        shown.jump_to = Some(entry.to_owned());
-        if shown.shown.as_ref().is_some_and(|shown| shown.done) {
-            return self.finish_jump(pane);
+        match self.pane_mut(pane).jump_once_read(entry) {
+            Some(reading) => vec![reading],
+            None => self.finish_jump(pane),
         }
-        vec![self.pane_mut(pane).read_all()]
     }
 
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
@@ -1221,26 +1020,9 @@ impl App {
     }
 
     fn finish_jump(&mut self, pane: PaneId) -> Vec<Effect> {
-        let Some(entry) = self.pane_mut(pane).jump_to.take() else {
-            return vec![];
-        };
-        let Some(shown) = &self.pane(pane).shown else {
-            return vec![];
-        };
-        let lines = shown.diff_lines();
-        let mut seen = HashSet::new();
-        let (paths, rows): (Vec<&str>, Vec<usize>) = lines
-            .iter()
-            .enumerate()
-            .flat_map(|(row, lines)| lines.iter().map(move |line| (line.path.as_str(), row)))
-            .filter(|(path, _)| seen.insert(*path))
-            .unzip();
-        match diffstat::file_named(&entry, &paths).and_then(|index| rows.get(index)) {
-            Some(&row) => {
-                self.pane_mut(pane).scroll_to(row);
-                vec![]
-            }
-            None => {
+        match self.pane_mut(pane).finish_jump() {
+            Ok(()) => vec![],
+            Err(entry) => {
                 let toast = format!("This diff has no file named '{entry}'");
                 vec![self.toast(toast, status::Kind::ErrorToast)]
             }
@@ -1498,20 +1280,20 @@ impl App {
     /// Until a diff pane has a line to select, its items are its lines. A diff with nothing to
     /// select is scrolled instead.
     pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
-        match self.pane(self.current_pane()).selection {
-            Some(_) => self.step_through_diff(down),
-            None if down => self.scroll(self.current_pane(), Scroll::Down(1)),
-            None => self.scroll(self.current_pane(), Scroll::Up(1)),
+        let id = self.current_pane();
+        if self.pane(id).selection.is_some() {
+            let (page, scroll_off) = (self.page(id), self.config.gui.scroll_off());
+            return self.pane_mut(id).step_through(down, page, scroll_off);
         }
+        self.scroll(id, if down { Scroll::Down(1) } else { Scroll::Up(1) })
     }
 
     pub(super) fn leave_selection(&mut self) -> Vec<Effect> {
-        let pane = self.pane_mut(self.current_pane());
-        let Some(selection) = pane.selection.and_then(selection::escape) else {
-            return self.leave_main();
-        };
-        pane.selection = Some(selection);
-        vec![]
+        if self.pane_mut(self.current_pane()).leave_selection() {
+            vec![]
+        } else {
+            self.leave_main()
+        }
     }
 
     /// As the fork's `ContextLinesController`, the diffs render again, keeping their places.

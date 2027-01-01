@@ -772,7 +772,9 @@ impl App {
         else {
             return vec![];
         };
-        self.move_selection(|_, _| {
+        let id = self.current_pane();
+        let page = self.page(id);
+        self.pane_mut(id).move_selection(page, |_, _| {
             if rows.len() == 1 {
                 Selection::line(rows.start)
             } else {
@@ -1035,7 +1037,9 @@ impl App {
             if let Some(error) = review.merge_base_error() {
                 self.notice = Some(error.to_owned());
             }
-            self.main.loading |= review.awaits_changes();
+            if review.awaits_changes() {
+                self.main.say_loading();
+            }
         }
         effects.extend(self.reviews.find_start().map(Effect::Core));
         effects.extend(self.fetch_for_review());
