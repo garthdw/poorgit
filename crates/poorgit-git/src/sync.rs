@@ -179,7 +179,7 @@ impl Push {
 }
 
 /// lazygit's prompts, matched against what has been printed since the last line break.
-static PROMPTS: LazyLock<Vec<(Option<Regex>, Credential)>> = LazyLock::new(|| {
+static PROMPTS: LazyLock<Vec<(Regex, Credential)>> = LazyLock::new(|| {
     [
         (r"Password:", Credential::Password),
         (r".+'s password:", Credential::Password),
@@ -194,7 +194,10 @@ static PROMPTS: LazyLock<Vec<(Option<Regex>, Credential)>> = LazyLock::new(|| {
         (r".*2FA Token.*", Credential::Token),
     ]
     .into_iter()
-    .map(|(pattern, credential)| (Regex::new(pattern).ok(), credential))
+    .map(|(pattern, credential)| {
+        let pattern = Regex::new(pattern).expect("the pattern is valid");
+        (pattern, credential)
+    })
     .collect()
 });
 
@@ -207,12 +210,10 @@ struct PromptWatcher {
 impl PromptWatcher {
     fn read(&mut self, output: &str) -> Option<Credential> {
         self.line.push_str(output);
-        let asked = PROMPTS.iter().find_map(|(pattern, credential)| {
-            pattern
-                .as_ref()
-                .filter(|pattern| pattern.is_match(&self.line))
-                .map(|_| *credential)
-        });
+        let asked = PROMPTS
+            .iter()
+            .find(|(pattern, _)| pattern.is_match(&self.line))
+            .map(|(_, credential)| *credential);
         if asked.is_some() {
             self.line.clear();
         } else if let Some(newline) = self.line.rfind('\n') {

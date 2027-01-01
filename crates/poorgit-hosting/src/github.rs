@@ -143,8 +143,9 @@ impl Gh {
     /// at an address made for whoever asks, and any other site's comes through GitHub, so that the
     /// site doesn't learn who reads the text.
     fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
-        static SOURCE: LazyLock<Option<Regex>> =
-            LazyLock::new(|| Regex::new(r#"<img src="(https://[^"]+)""#).ok());
+        static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"<img src="(https://[^"]+)""#).expect("the pattern is valid")
+        });
         ensure!(
             (url.starts_with("https://") || url.starts_with("http://"))
                 && !url.contains(['<', '>', '\\', ')'])
@@ -160,8 +161,8 @@ impl Gh {
             .arg("-f")
             .arg(format!("text=![](<{url}>)"));
         let html = String::from_utf8(output_within(command, self.timeout)?)?;
-        let source = SOURCE.as_ref().and_then(|source| source.captures(&html));
-        let (_, [source]) = source
+        let (_, [source]) = SOURCE
+            .captures(&html)
             .with_context(|| format!("GitHub shows no image for {url}"))?
             .extract();
         ensure!(
