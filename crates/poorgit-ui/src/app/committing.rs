@@ -417,7 +417,7 @@ impl App {
         match amended::marked_base(
             &self.all_commits().listed.items,
             &self.reflog.items,
-            self.operation,
+            self.operation(),
             marked,
         ) {
             MarkedBase::Stays => None,
@@ -513,7 +513,7 @@ impl App {
     /// The branches of the stack below the checked-out one at each commit, which a rebase moves:
     /// none unless `rebase.updateRefs` is set, nor while something is under way.
     pub fn update_ref_branches(&self) -> Vec<Vec<String>> {
-        if !self.updates_refs || self.operation.is_some() {
+        if !self.updates_refs || self.operation().is_some() {
             return Vec::new();
         }
         poorgit_git::update_ref_branches(
@@ -584,7 +584,7 @@ impl App {
     }
 
     pub(super) fn commit_rules(&self) -> CommitRules<'_> {
-        CommitRules::new(&self.commits.listed.items, self.operation)
+        CommitRules::new(&self.commits.listed.items, self.operation())
             .filtered_from(&self.all_commits().listed.items)
     }
 
@@ -620,7 +620,7 @@ impl App {
         } else if !self.copied.shown().is_empty() {
             Some(Mode::Copied)
         } else {
-            self.operation
+            self.operation()
                 .filter(|_| !self.is_rebasing())
                 .map(Mode::Stopped)
                 .or(self.bisect.as_ref().map(|_| Mode::Bisecting))
@@ -923,7 +923,7 @@ impl App {
         let Some(commits) = self.commits.listed.items.get(range.clone()) else {
             return false;
         };
-        let movable = if self.operation.is_some() {
+        let movable = if self.operation().is_some() {
             self.commit_rules().move_commits(&range).is_none()
         } else {
             commits.iter().all(|commit| !commit.hash.is_empty())
@@ -961,7 +961,7 @@ impl App {
             index,
             refs_above: 0,
         };
-        if self.operation.is_none() {
+        if self.operation().is_none() {
             return (at(0), at(items.len()));
         }
         let movable = |index: &usize| rules::is_movable_todo(&items[*index]);
@@ -1345,7 +1345,7 @@ impl App {
     }
 
     pub(super) fn open_rebase_options(&mut self) -> Vec<Effect> {
-        let Some(operation) = self.operation else {
+        let Some(operation) = self.operation() else {
             return self.refuse("You are currently neither rebasing nor merging");
         };
         let steps = [
@@ -1785,7 +1785,7 @@ impl App {
             ),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
-        if self.operation.is_some() {
+        if self.operation().is_some() {
             view_keys.push((&keys.commits.pick_commit, Action::PickCommit, None));
         }
         view_keys

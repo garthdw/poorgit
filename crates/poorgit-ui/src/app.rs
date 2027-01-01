@@ -1077,9 +1077,7 @@ pub struct App {
     unaddressed: Option<AgentComment>,
     /// The boxes of reviews being sent, to open again with the error if sending fails.
     sending_reviews: Vec<(ReviewRequest, TextBox)>,
-    /// The rebase, merge or the like under way.
-    pub operation: Option<Operation>,
-    /// Where it has stopped.
+    /// Where the rebase, merge or the like under way has stopped.
     stop: Option<Stop>,
     pub rebased_branch: Option<String>,
     pub bisect: Option<Bisect>,
@@ -1225,7 +1223,6 @@ impl App {
             unsent: None,
             unaddressed: None,
             sending_reviews: Vec::new(),
-            operation: None,
             stop: None,
             rebased_branch: None,
             bisect: None,
@@ -1741,7 +1738,6 @@ impl App {
         self.remotes.set(snapshot.remotes, branches_height);
         self.pushes_to_current = snapshot.pushes_to_current;
         self.updates_refs = snapshot.updates_refs;
-        self.operation = snapshot.stop.as_ref().map(|stop| stop.operation);
         self.stop = snapshot.stop;
         self.rebased_branch = snapshot.rebased_branch;
         self.aborted_merge = snapshot.aborted_merge;
@@ -2270,6 +2266,11 @@ impl App {
             effects.extend(self.load_all_commits(self.view(panel), selected));
         }
         effects
+    }
+
+    /// The rebase, merge or the like under way.
+    pub fn operation(&self) -> Option<Operation> {
+        self.stop.as_ref().map(|stop| stop.operation)
     }
 
     /// What `panel` shows.

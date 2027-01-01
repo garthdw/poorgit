@@ -2325,7 +2325,7 @@ fn says_why_a_pull_request_cant_be_merged() {
 #[test]
 fn leaves_the_merge_key_to_a_rebase_under_way() {
     let mut app = app_reviewing(&[7]);
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     key(&mut app, "m");
     assert_eq!(menu_title(&app), Some("Rebase options"));
 }

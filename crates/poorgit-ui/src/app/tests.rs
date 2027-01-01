@@ -178,6 +178,15 @@ pub(super) fn render_request(effects: &[Effect]) -> DiffRequest {
 }
 
 impl App {
+    /// Has `operation` under way.
+    pub(crate) fn stop_in(&mut self, operation: Operation) {
+        self.stop = Some(Stop {
+            operation,
+            rebase: None,
+            at: String::new(),
+        });
+    }
+
     /// The status shown on `item`.
     pub(super) fn operation_on(&self, item: &Item) -> Option<&str> {
         self.statuses.shown_on(item, std::time::Instant::now())
@@ -2187,7 +2196,7 @@ pub(super) fn rebasing_app() -> App {
             ..git_commit("", &[])
         },
     );
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     app
 }
 

@@ -142,7 +142,7 @@ impl App {
     /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges
     /// a pull request is for the options of that.
     fn offers(&self, action: Action) -> bool {
-        action != Action::MergePullRequest || self.operation.is_none()
+        action != Action::MergePullRequest || self.operation().is_none()
     }
 
     /// What the keybindings menu calls `action` where focus is now.
@@ -496,7 +496,7 @@ impl App {
             Action::RebaseOntoBranch => {
                 let is_local = self.view(self.focused) == View::LocalBranches;
                 let branch = self.branches.selected().filter(|_| is_local);
-                rules::rebase_onto_refusal(self.operation, branch)
+                rules::rebase_onto_refusal(self.operation(), branch)
             }
             Action::ReadComments => self
                 .threads_under_review()
@@ -578,7 +578,7 @@ mod tests {
             "Exit back to side panel",
         ];
         assert_eq!(hint_names(&app), at_rest);
-        app.operation = Some(Operation::Rebase);
+        app.stop_in(Operation::Rebase);
         assert!(!hint_names(&app).contains(&"Merge"));
     }
 

@@ -381,7 +381,7 @@ fn status_line(app: &App) -> Line<'static> {
         (None, _) => String::new(),
     };
     let mut spans = Vec::new();
-    if let Some(operation) = app.operation {
+    if let Some(operation) = app.operation() {
         spans.push(Span::styled(
             format!("({}) ", wording::operation_status(operation).to_lowercase()),
             Style::new().fg(app.theme.palette.yellow),

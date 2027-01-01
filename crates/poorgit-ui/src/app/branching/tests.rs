@@ -1306,7 +1306,7 @@ fn refuses_upstream_options_that_need_an_upstream() {
         }
         assert_eq!(!pick_upstream_option(&mut app, "u").is_empty(), unsets);
         app.branches.items[1].upstream = tracking(0, 0);
-        app.operation = Some(Operation::Merge);
+        app.stop_in(Operation::Merge);
         assert_eq!(pick_upstream_option(&mut app, "r"), []);
         assert_eq!(
             app.notice.as_deref(),
@@ -1443,7 +1443,7 @@ fn refuses_to_rebase_onto_a_branch_while_rebasing_or_merging() {
             .any(|(hint, _)| *hint == "Rebase")
     };
     assert!(hinted(&app));
-    app.operation = Some(Operation::Merge);
+    app.stop_in(Operation::Merge);
     assert_eq!(key(&mut app, "r"), []);
     assert_eq!(
         app.notice.as_deref(),
@@ -2580,7 +2580,7 @@ fn undoes_and_redoes_through_the_reflog_and_not_mid_rebase() {
         result: Ok(()),
     }));
     assert_eq!(shown_status(&app), None);
-    app.operation = Some(Operation::Rebase);
+    app.stop_in(Operation::Rebase);
     assert_eq!(key(&mut app, "z"), []);
     assert_eq!(app.notice.as_deref(), Some("Can't undo while rebasing"));
 }

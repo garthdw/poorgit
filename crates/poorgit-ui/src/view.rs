@@ -356,7 +356,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
             &keys.universal.create_patch_options_menu,
             palette.yellow,
         )),
-        app.operation.map(|operation| {
+        app.operation().map(|operation| {
             let (_, view) = options_titles(operation);
             (
                 view,

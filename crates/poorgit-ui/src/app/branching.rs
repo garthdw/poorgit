@@ -884,7 +884,7 @@ impl App {
             (
                 format!("Rebase '{current}' onto {upstream_name}"),
                 Some('r'),
-                match rules::rebase_onto_refusal(self.operation, None) {
+                match rules::rebase_onto_refusal(self.operation(), None) {
                     Some(refused) => Chosen::Refused(refused.into()),
                     None => {
                         with_upstream(&|name, reference| Chosen::RebaseOnto { name, reference })
