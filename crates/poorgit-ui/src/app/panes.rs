@@ -29,7 +29,7 @@ use crate::consumers::{self, ConsumersPopup, ConsumersRequest};
 use crate::keybindings::{Key, KeyCode};
 use crate::layout::{self, Panel, Size};
 use crate::pane::{DiffPane, PaneId, Rendering};
-use crate::popup::{Chosen, MenuItem, Popup, TextBox, Written};
+use crate::popup::{Chosen, MenuItem, Popup, Written};
 use crate::scrolling::Scroll;
 use crate::text::shorten;
 use crate::{diffstat, status, view};
@@ -690,15 +690,9 @@ impl App {
         }
     }
 
-    /// Forgets the draft if it is `comment`, and not one typed since.
-    pub(super) fn forget_draft(&mut self, comment: &AgentComment) {
-        self.unsent
-            .take_if(|unsent| unsent.for_agent.as_ref() == Some(&comment.text));
-    }
-
     pub(super) fn find_agents(&mut self, comment: AgentComment) -> Effect {
         self.statuses.start(FINDING_AGENTS);
-        self.unaddressed = Some(comment);
+        self.drafts.address(comment);
         Effect::Core(Command::Agent(AgentCommand::FindAgents))
     }
 
@@ -1597,11 +1591,8 @@ impl App {
     }
 
     pub(super) fn comment_not_written(&mut self, error: String) {
-        match self.unsent.take_if(|unsent| unsent.for_agent.is_some()) {
-            Some(text_box) => self.open(Popup::TextBox(TextBox {
-                failed: Some(error),
-                ..text_box
-            })),
+        match self.drafts.take_unwritten(&error) {
+            Some(text_box) => self.open(Popup::TextBox(text_box)),
             None => self.alert(error),
         }
     }
@@ -1609,7 +1600,7 @@ impl App {
     pub(super) fn agents_found(&mut self, found: Agents) {
         self.statuses.stop(FINDING_AGENTS);
         let problems = found.problems.join("; ");
-        if let Some(comment) = self.unaddressed.take() {
+        if let Some(comment) = self.drafts.take_unaddressed() {
             self.open_agents_menu(comment, found);
         }
         if !problems.is_empty() {
@@ -1625,7 +1616,7 @@ impl App {
     ) -> Vec<Effect> {
         self.statuses.stop(SENDING_COMMENT);
         if result.is_ok() {
-            self.forget_draft(&comment);
+            self.drafts.forget(&comment);
         }
         let toast = match result {
             Ok(Delivery::Sent) => format!("Comment sent to {to}"),

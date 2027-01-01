@@ -22,7 +22,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use poorgit_agents::Comment as AgentComment;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
@@ -39,7 +38,6 @@ use poorgit_git::{
 };
 use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
-use poorgit_hosting::pull_request::ReviewRequest;
 use poorgit_renderer::Update;
 use poorgit_term::Image;
 use ratatui::layout::{Position, Rect};
@@ -60,6 +58,7 @@ use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
 use crate::command_log::CommandLog;
 use crate::commits::CommitList;
+use crate::drafts::Drafts;
 use crate::icons::Icons;
 use crate::keybindings::Key;
 use crate::layout::{self, Fitted, Panel, SidePanels};
@@ -68,7 +67,7 @@ use crate::markdown::Look;
 use crate::merge_conflicts::Conflicts;
 use crate::pane::{DiffPane, PaneId};
 use crate::pictures::{Fit, Fitting, Pictures};
-use crate::popup::{Prompted, TextBox};
+use crate::popup::Prompted;
 use crate::popups::Popups;
 use crate::reviews::Reviews;
 use crate::search::Match;
@@ -747,13 +746,7 @@ pub struct App {
     pub reflog: Listed<ReflogEntry>,
     pub tags: Listed<Tag>,
     pub reviews: Reviews,
-    /// What was typed in a box closed without sending it, to go on with. A comment to an agent is
-    /// kept until one has it, or it is copied.
-    unsent: Option<TextBox>,
-    /// The comment that agents are being looked for to send to.
-    unaddressed: Option<AgentComment>,
-    /// The boxes of reviews being sent, to open again with the error if sending fails.
-    sending_reviews: Vec<(ReviewRequest, TextBox)>,
+    drafts: Drafts,
     /// Where the rebase, merge or the like under way has stopped.
     stop: Option<Stop>,
     pub rebased_branch: Option<String>,
@@ -906,9 +899,7 @@ impl App {
             reflog: Listed::default(),
             tags: Listed::default(),
             reviews: Reviews::default(),
-            unsent: None,
-            unaddressed: None,
-            sending_reviews: Vec::new(),
+            drafts: Drafts::default(),
             stop: None,
             rebased_branch: None,
             bisect: None,

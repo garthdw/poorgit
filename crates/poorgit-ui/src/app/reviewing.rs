@@ -537,23 +537,18 @@ impl App {
     }
 
     /// Opens a box to type text in, with what was typed in it before if it was closed without
-    /// sending it. A comment to an agent goes on wherever it is on now, as the agent's changes
-    /// since can have moved its lines.
+    /// sending it.
     pub(super) fn write(&mut self, title: String, then: Written) {
         self.write_from(title, "", then);
     }
 
     /// As `write`, but a box with nothing typed in it before starts with `suggested`.
     pub(super) fn write_from(&mut self, title: String, suggested: &str, then: Written) {
-        let unsent = self.unsent.take_if(|unsent| {
-            // Several threads may be on the same lines.
-            (unsent.title == title && unsent.then.thread() == then.thread())
-                || (unsent.then.is_for_agent() && then.is_for_agent())
-        });
+        let typed_before = self.drafts.take(&title, &then);
         let is_for_review = matches!(then, Written::ReviewComment { .. } | Written::Reply(_));
         self.popups.show(Popup::TextBox(TextBox {
             title,
-            input: unsent.map_or_else(|| TextInput::new(suggested, true), |unsent| unsent.input),
+            input: typed_before.unwrap_or_else(|| TextInput::new(suggested, true)),
             then,
             failed: None,
             offers_agent: is_for_review && self.capabilities.agents,
@@ -600,10 +595,7 @@ impl App {
         if let Written::Reply(reader) = &text_box.then {
             self.main.go_back(reader.before);
         }
-        self.unsent = Some(TextBox {
-            for_agent: Some(text.clone()),
-            ..text_box
-        });
+        self.drafts.keep_for_agent(text_box, text.clone());
         vec![Effect::Core(Command::Agent(AgentCommand::WriteComment {
             on,
             text,
@@ -994,11 +986,7 @@ impl App {
         result: Result<(), String>,
     ) -> Vec<Effect> {
         self.statuses.stop(SENDING);
-        let written = self
-            .sending_reviews
-            .iter()
-            .position(|(sent, _)| sent == request)
-            .map(|index| self.sending_reviews.remove(index).1);
+        let written = self.drafts.take_sent(request);
         if let Err(error) = result {
             if let Some(written) = written {
                 self.open(Popup::TextBox(TextBox {
