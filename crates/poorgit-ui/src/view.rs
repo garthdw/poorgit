@@ -555,7 +555,7 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
             frame,
             area,
             merge.picker.lines().len(),
-            merge.offset,
+            merge.offset(),
             border,
         );
         return;
@@ -1022,7 +1022,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         .lines()
         .into_iter()
         .enumerate()
-        .skip(merge.offset)
+        .skip(merge.offset())
         .take(usize::from(inner.height))
         .map(|(index, line)| {
             let style = if merge
@@ -1036,7 +1036,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
                 app.theme.default_text
             };
             let line = Line::styled(expand_tabs(line, app.config.gui.tab_width), style);
-            scrolled(&line, merge.left, inner.width.into())
+            scrolled(&line, merge.left(), inner.width.into())
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -1044,7 +1044,7 @@ fn draw_merge(frame: &mut Frame, app: &App, merge: &MergeView, block: Block, are
         return;
     };
     for row in selected {
-        if let Some(row) = row.checked_sub(merge.offset) {
+        if let Some(row) = row.checked_sub(merge.offset()) {
             highlight_row(frame, inner, row, app.theme.selected_line);
         }
     }

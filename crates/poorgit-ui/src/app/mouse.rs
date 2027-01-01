@@ -163,7 +163,7 @@ impl App {
         let page = self.page(pane);
         let rows = self.pane(pane).select_rows();
         let hunks = self.hunk_mode(pane, &rows);
-        if (self.pane_mut(pane)).click(row, hunks, was_focused, page) {
+        if (self.diffs.pane_mut(pane)).click(row, hunks, was_focused, page) {
             self.drag = Some(Drag::Pane(PaneDrag {
                 pane,
                 from: row,
@@ -195,7 +195,9 @@ impl App {
     /// Selects from where `drag` started to the row `pointer` rows below its pane's top.
     fn select_dragged(&mut self, drag: &PaneDrag, pointer: isize) {
         let page = self.page(drag.pane);
-        self.pane_mut(drag.pane).drag(drag.from, pointer, page);
+        self.diffs
+            .pane_mut(drag.pane)
+            .drag(drag.from, pointer, page);
     }
 
     /// Scrolls the dragged pane a row for its autoscroll tick `generation`, extending the range
@@ -451,9 +453,9 @@ mod tests {
         rendered(&mut app, &render_request(&effects), 0, rows(200, "a"), true);
         let main = app.areas().main;
         mouse(&mut app, Mouse::ScrollDown, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset(), 2);
+        assert_eq!(app.diffs.main().offset(), 2);
         mouse(&mut app, Mouse::ScrollUp, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset(), 0);
+        assert_eq!(app.diffs.main().offset(), 0);
         let (column, row) = files_row(&app, 0);
         for _ in 0..10 {
             mouse(&mut app, Mouse::ScrollDown, column, row);

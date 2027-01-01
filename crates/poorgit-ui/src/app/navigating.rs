@@ -225,7 +225,7 @@ impl App {
         self.leave_command_log();
         self.focused = panel;
         if panel != Panel::Status {
-            self.all_branches_log.leave();
+            self.diffs.all_branches_log.leave();
         }
         let (len, height) = (self.list_len(panel), self.panel_height(panel));
         let selected = self.list_mut(panel).is_some_and(|list| {
@@ -322,12 +322,13 @@ impl App {
             .diff_area(id)
             .map_or(0, |area| usize::from(area.width) / 3);
         let diffs_files = self.diffs_files();
-        if let Some(merge) = self.conflicts.shown_mut().filter(|_| diffs_files) {
-            merge.left = scroll(merge.left, columns);
+        if let Some(merge) = self.diffs.merge_mut().filter(|_| diffs_files) {
+            merge.scroll_sideways(|left| scroll(left, columns));
             return;
         }
         let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
-        self.pane_mut(id)
+        self.diffs
+            .pane_mut(id)
             .scroll_sideways(wrap_diffs, |left| scroll(left, columns));
     }
 

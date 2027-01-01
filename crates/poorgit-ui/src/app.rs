@@ -25,8 +25,8 @@ use std::sync::Arc;
 use poorgit_config::{Background, FileTreeSortOrder, ScreenMode};
 use poorgit_core::pull_requests::PullRequests;
 use poorgit_core::{
-    Capabilities, Change, Command, CommitLayout, CommitsOf, CountedLines, DiffRange, Event, OfDiff,
-    ReviewCommand, Snapshot, Source, Unfinished, WorkingTreeFiles,
+    Capabilities, Change, Command, CommitLayout, CommitsOf, Event, OfDiff, ReviewCommand, Snapshot,
+    Source, Unfinished, WorkingTreeFiles,
 };
 use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
@@ -58,14 +58,14 @@ use crate::autoscroll::Tick;
 use crate::branches::BranchColors;
 use crate::command_log::CommandLog;
 use crate::commits::CommitList;
+use crate::diffs::Diffs;
 use crate::drafts::Drafts;
 use crate::icons::Icons;
 use crate::keybindings::Key;
 use crate::layout::{self, Fitted, Panel, SidePanels};
 use crate::list::{List, ListState, Listed, StashEntry, rebuild_tree};
 use crate::markdown::Look;
-use crate::merge_conflicts::Conflicts;
-use crate::pane::{DiffPane, PaneId};
+use crate::pane::PaneId;
 use crate::pictures::{Fit, Fitting, Pictures};
 use crate::popup::Prompted;
 use crate::popups::Popups;
@@ -77,7 +77,6 @@ use crate::theme::Theme;
 use crate::{Config, view};
 use changes::{Syncing, tag_status, undo_status};
 use mouse::Drag;
-use panes::{AllBranchesLog, CarryOn, RendererChoice, Sides};
 use patching::FilesFor;
 
 pub use poorgit_core::DiffRequest;
@@ -705,8 +704,6 @@ pub struct App {
     pub theme: Theme,
     /// `gui.theme.branchColorPatterns`, compiled.
     pub branch_colors: BranchColors,
-    /// The commits between which the changes to generated files are shown too.
-    generated_shown: Option<DiffRange>,
     /// The hosting services whose pull requests and reviews are read.
     pub forges: Forges,
     pub capabilities: Capabilities,
@@ -753,7 +750,6 @@ pub struct App {
     bisect_looked_at: Option<String>,
     /// The subject of a merge aborted in the rebase under way, which goes on without it.
     aborted_merge: Option<String>,
-    pub conflicts: Conflicts,
     /// The custom patch being built.
     pub patch: Option<CustomPatch>,
     /// What the selected commit, branch or tag is compared with, if anything.
@@ -775,24 +771,13 @@ pub struct App {
     pub focus: Focus,
     /// How much of the screen the focused side panel or diff takes.
     pub screen_mode: ScreenMode,
-    /// The main window's width when the diff was last asked for.
-    diff_width: u16,
-    carry_on: Option<CarryOn>,
-    renderer: RendererChoice,
     pub background: Background,
     pub graph_symbols: Symbols,
-    /// The selected node's unstaged changes.
-    pub main: DiffPane,
-    /// Its staged changes.
-    pub secondary: DiffPane,
-    line_counts: CountedLines,
+    pub diffs: Diffs,
     /// How many columns the focused side panel's list is scrolled sideways.
     pub side_left: usize,
     /// The side panel and the row of its view that the pointer rests on.
     pub hovered: Option<(Panel, usize)>,
-    all_branches_log: AllBranchesLog,
-    /// Which sides of the selected node have changes.
-    sides: Sides,
     /// An error, shown in place of the key hints until the next key press.
     pub notice: Option<String>,
     /// What is under way, and toasts, before the key hints.
@@ -862,12 +847,10 @@ impl App {
             command_log: CommandLog::new(&config),
             theme: Theme::new(&config.gui.theme, background),
             branch_colors: BranchColors::new(&config.gui.theme.branch_color_patterns),
-            generated_shown: None,
             forges,
             capabilities,
             pictures: Pictures::default(),
             screen_mode: config.gui.screen_mode,
-            diff_width: 0,
             config,
             repo_name,
             head: None,
@@ -876,7 +859,6 @@ impl App {
             commits: CommitList::default(),
             commit_files: None,
             commit_layout: CommitLayout::default(),
-            all_branches_log: AllBranchesLog::default(),
             branches: Listed::default(),
             branches_tab: BranchesTab::Local,
             remotes: Listed::default(),
@@ -902,7 +884,6 @@ impl App {
             bisect: None,
             bisect_looked_at: None,
             aborted_merge: None,
-            conflicts: Conflicts::None,
             patch: None,
             comparison: None,
             asked_comparison: None,
@@ -914,15 +895,10 @@ impl App {
             syncing: Vec::new(),
             focused: Panel::Files,
             focus: Focus::SidePanel,
-            carry_on: None,
-            renderer: RendererChoice::default(),
             background,
-            main: DiffPane::new(PaneId::Main),
-            secondary: DiffPane::new(PaneId::Secondary),
-            line_counts: CountedLines::default(),
+            diffs: Diffs::default(),
             side_left: 0,
             hovered: None,
-            sides: Sides::default(),
             notice: None,
             statuses: Statuses::default(),
             unfinished: Unfinished::default(),
@@ -1010,16 +986,12 @@ impl App {
         let shown = PaneId::ALL
             .into_iter()
             .any(|pane| self.pane_area(pane).is_some());
-        if shown && self.areas().main.width != self.diff_width {
+        if shown && !self.diffs.is_laid_out_to(self.areas().main.width) {
             effects.extend(self.show_selected_diff());
         }
         // As lazygit, a view left for another goes back to the start of its lines.
         if self.focused_pane() != focused_pane {
-            self.main.scroll_to_start_of_lines();
-            self.secondary.scroll_to_start_of_lines();
-            if let Some(merge) = self.conflicts.shown_mut() {
-                merge.left = 0;
-            }
+            self.diffs.scroll_to_start_of_lines();
             // Stacked, the focused pane is the taller one.
             effects.extend(self.read_to_pane_heights());
         }
@@ -1029,7 +1001,7 @@ impl App {
         // As lazygit, a diff's search ends once it loses focus.
         for id in PaneId::ALL {
             if self.focused_pane() != Some(id) {
-                self.pane_mut(id).end_search();
+                self.diffs.pane_mut(id).end_search();
             }
         }
         if self.pictures.cell.is_some() {
@@ -1077,11 +1049,13 @@ impl App {
                 request,
                 update,
             } => return self.rendered(pane, &request, update),
-            Message::RenderSlow { pane, request } => self.pane_mut(pane).render_slow(&request),
+            Message::RenderSlow { pane, request } => {
+                self.diffs.pane_mut(pane).render_slow(&request)
+            }
             Message::OrderReady(pane) => {
                 let page = self.page(pane);
                 let initial = self.initial_selection(pane);
-                return self.pane_mut(pane).order_ready(initial, page);
+                return self.diffs.pane_mut(pane).order_ready(initial, page);
             }
             Message::Notice(notice) => self.notice = Some(notice),
             Message::RecentRepositoriesFound(Ok(found)) => {
@@ -1130,7 +1104,7 @@ impl App {
             Event::Refreshed(Ok(snapshot)) => return self.refreshed(*snapshot),
             Event::Refreshed(Err(error)) => {
                 self.notice = Some(error);
-                self.carry_on = None;
+                self.diffs.stop_carrying_on();
             }
             Event::Staged(result) => return self.staged(result),
             Event::ConflictResolved(result) => {
@@ -1256,7 +1230,7 @@ impl App {
                 return self.commit_named(&name, result);
             }
             Event::LinesCounted { diff, result } => match result {
-                Ok(counts) => self.line_counts.counted(&diff, counts),
+                Ok(counts) => self.diffs.lines_counted(&diff, counts),
                 Err(error) => self.notice = Some(error),
             },
             Event::Bisected { op, result } => return self.bisected(&op, result),
@@ -1365,15 +1339,11 @@ impl App {
             files.refresh(snapshot.files)
         });
         self.bisect_refreshed(snapshot.bisect);
-        self.main.refreshed();
-        self.secondary.refreshed();
+        self.diffs.refreshed();
         let mut effects = self.show_selected_diff();
         // This refresh shows what staging did: the renders it starts are the ones the
         // selection carries on in.
-        let swaps = [&self.main, &self.secondary].map(DiffPane::swaps_before_latest);
-        if let Some(carry_on) = &mut self.carry_on {
-            carry_on.swaps.get_or_insert(swaps);
-        }
+        self.diffs.carry_on_in_latest();
         // A diff that staging left as it was isn't rendered again.
         effects.extend(self.carry_on_after_staging(self.current_pane()));
         effects.extend(ordering.map(Effect::Core));
@@ -1653,7 +1623,7 @@ impl App {
 
     /// How many lines the diff in `pane` adds and deletes, once they are counted.
     pub fn shown_line_counts(&self, pane: PaneId) -> Option<LineCounts> {
-        self.line_counts.of(self.pane(pane).latest_request()?)
+        self.diffs.line_counts(pane)
     }
 
     /// With focus in a diff pane that is left with nothing to act on, moves it to the one pane

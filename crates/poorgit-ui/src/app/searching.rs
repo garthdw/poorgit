@@ -72,7 +72,7 @@ impl App {
                 self.load_all_commits(view, len).into_iter().collect()
             }
             Searched::Pane(id) => match self.pane(id).shown() {
-                Some(shown) if !shown.done => vec![self.pane_mut(id).read_all()],
+                Some(shown) if !shown.done => vec![self.diffs.pane_mut(id).read_all()],
                 _ => vec![],
             },
             _ => self.filter_as_typed(),
@@ -162,7 +162,7 @@ impl App {
                     listed.set_search(text);
                 }
             }
-            Searched::Pane(id) => self.pane_mut(id).set_search(text),
+            Searched::Pane(id) => self.diffs.pane_mut(id).set_search(text),
             Searched::Menu => {}
         }
     }
@@ -225,7 +225,9 @@ impl App {
         let page = self.page(id);
         let wrap_diffs = self.config.gui.wrap_lines_in_diff_view;
         let columns = self.diff_area(id).map(|area| usize::from(area.width));
-        self.pane_mut(id).go_to_match(to, page, columns, wrap_diffs)
+        self.diffs
+            .pane_mut(id)
+            .go_to_match(to, page, columns, wrap_diffs)
     }
 }
 
@@ -595,7 +597,10 @@ mod tests {
         rendered(&mut app, &request, 0, diff[..100].to_vec(), false);
         assert_eq!(
             search_for(&mut app, "line 25"),
-            [app.main.read_all(), app.main.read_all()]
+            [
+                app.diffs.main_mut().read_all(),
+                app.diffs.main_mut().read_all()
+            ]
         );
         rendered(&mut app, &request, 100, diff[100..].to_vec(), true);
         let current = |app: &App| {
@@ -603,16 +608,26 @@ mod tests {
             Some((search.place(search.current(cursor))?.0, search.len()))
         };
         assert_eq!(current(&app), Some((25, 11)));
-        assert!(app.main.visible_rows(app.page(PaneId::Main)).contains(&25));
+        assert!(
+            app.diffs
+                .main()
+                .visible_rows(app.page(PaneId::Main))
+                .contains(&25)
+        );
         key(&mut app, "n");
         assert_eq!(current(&app), Some((250, 11)));
-        assert!(app.main.visible_rows(app.page(PaneId::Main)).contains(&250));
+        assert!(
+            app.diffs
+                .main()
+                .visible_rows(app.page(PaneId::Main))
+                .contains(&250)
+        );
 
-        let offset = app.main.offset();
+        let offset = app.diffs.main().offset();
         let request = refresh(&mut app);
         rendered(&mut app, &request, 0, diff[..260].to_vec(), true);
         assert_eq!(current(&app).map(|(_, count)| count), Some(11));
-        assert_eq!(app.main.offset(), offset, "searched where it is");
+        assert_eq!(app.diffs.main().offset(), offset, "searched where it is");
 
         key(&mut app, "<esc>");
         assert!(app.main_focused(), "the search ends first");
@@ -622,10 +637,13 @@ mod tests {
         key(&mut app, "<esc>");
         search_for(&mut app, "line");
         assert!(current(&app).is_some());
-        app.main.clear();
+        app.diffs.main_mut().clear();
         assert_eq!(current(&app), None, "nothing is shown to match");
         key(&mut app, "1");
-        assert!(app.main.search().is_none(), "it ends with the focus");
+        assert!(
+            app.diffs.main().search().is_none(),
+            "it ends with the focus"
+        );
     }
 
     #[test]
@@ -635,7 +653,7 @@ mod tests {
         search_for(&mut app, "needle");
         let page = app.page(PaneId::Main);
         let shown = (0..page).filter_map(|y| {
-            let (row, line) = app.main.line_at(y, page)?;
+            let (row, line) = app.diffs.main().line_at(y, page)?;
             row.text.get(row.lines.get(line)?.clone())
         });
         assert!(shown.collect::<String>().contains("needle"));
@@ -661,7 +679,7 @@ mod tests {
                 .collect();
             rendered(&mut app, &request, 0, rows[..100].to_vec(), false);
             rendered(&mut app, &request, 100, rows[100..].to_vec(), true);
-            let visible = app.main.visible_rows(app.page(PaneId::Main));
+            let visible = app.diffs.main().visible_rows(app.page(PaneId::Main));
             assert!(visible.contains(&150), "{visible:?}");
         }
     }
@@ -683,9 +701,9 @@ mod tests {
             .diff_area(PaneId::Main)
             .map_or(0, |area| usize::from(area.width));
         search_for(&mut app, "needle");
-        assert_eq!(app.main.left(), 200 - columns / 3);
+        assert_eq!(app.diffs.main().left(), 200 - columns / 3);
         key(&mut app, "n");
-        assert_eq!(app.main.left(), 0);
+        assert_eq!(app.diffs.main().left(), 0);
     }
 
     /// lazygit's `FilterMenu` and `FilterMenuCancelFilterWithEscape`.

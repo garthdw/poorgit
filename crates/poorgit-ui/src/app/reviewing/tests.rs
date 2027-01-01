@@ -32,7 +32,7 @@ fn says_why_a_pull_requests_commits_cannot_be_fetched_and_tries_again_once_asked
     load_reviews(&mut app, &[7, 6]);
     assert_eq!(review_commits_fetched(&mut app, 7, Err("no network")), []);
     assert_eq!(app.notice.as_deref(), Some("no network"));
-    assert!(!app.main.is_loading() && app.main.shown().is_none());
+    assert!(!app.diffs.main().is_loading() && app.diffs.main().shown().is_none());
     key(&mut app, "j");
     review_commits_fetched(&mut app, 6, Ok("start"));
     assert_eq!(app.notice, None);
@@ -644,7 +644,7 @@ fn marks_the_file_read_as_viewed_and_opens_the_next() {
     assert_eq!(selected_review_path(&app), "src/b.rs");
     review_diff_rendered(&mut app, &["src/b.rs"]);
     assert!(app.main_focused());
-    assert!(app.main.selection().is_some());
+    assert!(app.diffs.main().selection().is_some());
 
     key(&mut app, "<space>");
     review_diff_rendered(&mut app, &["test.rs"]);
@@ -959,7 +959,7 @@ fn lists_a_pull_requests_files_in_the_order_a_renderer_gives() {
 #[test]
 fn shows_a_pull_requests_whole_diff_in_order_unless_it_is_being_read() {
     let mut app = app_reviewing(&[7, 6]);
-    assert!(!app.main.shown().unwrap().diff.request.in_order);
+    assert!(!app.diffs.main().shown().unwrap().diff.request.in_order);
     order_files(&mut app);
     key(&mut app, "j");
     let request = render_into(&key(&mut app, "k"), PaneId::Main);
@@ -976,23 +976,27 @@ fn shows_a_pull_requests_whole_diff_in_order_unless_it_is_being_read() {
     let ready = |app: &mut App| app.update(Message::OrderReady(PaneId::Main));
     assert_eq!(render_into(&ready(&mut app), PaneId::Main), request);
     show(&mut app, &request);
-    assert_eq!(app.main.offset(), 0, "still at the top");
-    app.main.set_offset(5);
+    assert_eq!(app.diffs.main().offset(), 0, "still at the top");
+    app.diffs.main_mut().set_offset(5);
     assert_eq!(ready(&mut app), [], "it is being read");
-    app.main.set_offset(0);
+    app.diffs.main_mut().set_offset(0);
 
     review_diff(&mut app);
     let request = pending_request(&app);
     assert!(request.in_order, "by the focused renderer too");
     show(&mut app, &request);
-    let initial = app.main.selection();
+    let initial = app.diffs.main().selection();
     assert!(initial.is_some());
     assert_eq!(render_into(&ready(&mut app), PaneId::Main), request);
     show(&mut app, &request);
-    assert_eq!(app.main.selection(), initial, "selects its first change");
-    app.main.set_offset(0);
+    assert_eq!(
+        app.diffs.main().selection(),
+        initial,
+        "selects its first change"
+    );
+    app.diffs.main_mut().set_offset(0);
     key(&mut app, "j");
-    app.main.set_offset(0);
+    app.diffs.main_mut().set_offset(0);
     assert_eq!(ready(&mut app), [], "another line is selected");
     key(&mut app, "<esc>");
 
@@ -1188,7 +1192,9 @@ fn gives_a_comment_on_a_pull_request_to_an_agent() {
     let mut app = app_reviewing(&[7]);
     review_diff(&mut app);
     let (line, row) = first_added(&app);
-    app.main.start_selection(Some(Selection::line(row)));
+    app.diffs
+        .main_mut()
+        .start_selection(Some(Selection::line(row)));
     key(&mut app, "t");
     assert_eq!(key(&mut app, "<ctrl+t>"), []);
     assert_eq!(app.notice.as_deref(), Some("A comment needs some text"));
@@ -1298,7 +1304,11 @@ fn threads_loaded(app: &mut App, number: u64, head: &str, threads: Vec<Thread>) 
 
 /// The rows of the main pane with a mark, and the marks.
 fn marked_rows(app: &App) -> Vec<(usize, ThreadState)> {
-    let rows = app.main.shown().map_or(0, |shown| shown.diff.rows().len());
+    let rows = app
+        .diffs
+        .main()
+        .shown()
+        .map_or(0, |shown| shown.diff.rows().len());
     let marks = app.thread_marks(PaneId::Main, 0..rows);
     let marks = marks.expect("a gutter").into_iter().enumerate();
     marks
@@ -1308,7 +1318,7 @@ fn marked_rows(app: &App) -> Vec<(usize, ThreadState)> {
 
 /// The new line of the first row of the main pane that adds one, and the row.
 fn first_added(app: &App) -> (u32, usize) {
-    let shown = app.main.shown().expect("a diff");
+    let shown = app.diffs.main().shown().expect("a diff");
     let lines = shown.diff_lines();
     let mut added = lines.iter().enumerate().filter_map(|(row, lines)| {
         lines.iter().find_map(|line| match line.kind {
@@ -1327,7 +1337,7 @@ fn switches_between_the_tabs_of_a_pull_request() {
     // Moving in the list goes back to the description.
     review_diff(&mut app);
     assert_eq!((app.review_tab(), app.main_focused()), (Some(Diff), true));
-    assert!(app.main.selection().is_some());
+    assert!(app.diffs.main().selection().is_some());
     key(&mut app, "<esc>");
     assert_eq!((app.review_tab(), app.main_focused()), (Some(Diff), false));
     key(&mut app, "j");
@@ -1340,7 +1350,10 @@ fn switches_between_the_tabs_of_a_pull_request() {
     );
     key(&mut app, "t");
     key(&mut app, "v");
-    assert_eq!((app.popups.shown(), app.main.selection()), (None, None));
+    assert_eq!(
+        (app.popups.shown(), app.diffs.main().selection()),
+        (None, None)
+    );
     key(&mut app, "]");
     assert_eq!(app.review_tab(), Some(Diff));
     key(&mut app, "[");
@@ -1457,7 +1470,7 @@ fn scrolls_a_long_description() {
 fn marks_the_comments_on_the_commit_shown() {
     use ThreadState::{Open, Pending, Resolved};
     let mut app = app_reviewing(&[7, 6]);
-    let request = &app.main.shown().expect("a diff").diff.request;
+    let request = &app.diffs.main().shown().expect("a diff").diff.request;
     assert_eq!(
         request.columns + layout::GUTTER_WIDTH,
         layout::inner(app.areas().main).width
@@ -1616,12 +1629,16 @@ fn reads_first_the_thread_marked_at_the_selection_then_the_others_in_order() {
         (row + 1, "across"),
         (row + 2, "below"),
     ] {
-        app.main.start_selection(Some(Selection::line(selected)));
+        app.diffs
+            .main_mut()
+            .start_selection(Some(Selection::line(selected)));
         key(&mut app, "<enter>");
         assert_eq!(reading(&app), first, "row {selected}");
         key(&mut app, "<esc>");
     }
-    app.main.start_selection(Some(Selection::line(row)));
+    app.diffs
+        .main_mut()
+        .start_selection(Some(Selection::line(row)));
     key(&mut app, "<enter>");
     let mut read = vec![reading(&app)];
     for _ in 0..3 {
@@ -1659,7 +1676,7 @@ fn selects_the_lines_of_the_thread_shown() {
 
     // Its rows may be others in a rendering drawn while the popup was open.
     key(&mut app, "<enter>");
-    app.main.swap();
+    app.diffs.main_mut().swap();
     key(&mut app, "<esc>");
     assert_eq!(selected(&app, PaneId::Main), line_selected);
 }

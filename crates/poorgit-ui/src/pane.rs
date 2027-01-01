@@ -1028,6 +1028,17 @@ impl DiffPane {
         }
     }
 
+    /// Selects the change after those selected, which are still there.
+    pub fn select_past_selection(&mut self, page: usize) -> Vec<Effect> {
+        let Some(selection) = self.selection else {
+            return vec![];
+        };
+        let mode = selection.carried_mode();
+        let rows = self.select_rows();
+        let ordinal = selection::change_ordinal(&rows, selection.rows().end, mode);
+        self.select_change(ordinal, mode, page)
+    }
+
     /// Moves the selection, or the view where there is nothing to select, in a view `page` rows
     /// tall.
     pub fn navigate(&mut self, to: Move, page: usize, scroll_off: Option<usize>) -> Vec<Effect> {

@@ -519,7 +519,7 @@ impl App {
             Answer::ForAgent(text_box) => return self.give_to_agent(text_box),
             Answer::Reply(reader) => self.reply(reader),
             Answer::Turned(thread) => return self.select_thread(&thread),
-            Answer::Read(before) => self.main.go_back(before),
+            Answer::Read(before) => self.diffs.main_mut().go_back(before),
         }
         vec![]
     }
@@ -831,7 +831,7 @@ impl App {
                 let Some(thread) = reader.thread() else {
                     return self.refuse("There is no comment to reply to");
                 };
-                self.main.go_back(reader.before);
+                self.diffs.main_mut().go_back(reader.before);
                 let thread = thread.id.clone();
                 (
                     &reader.pull_request,

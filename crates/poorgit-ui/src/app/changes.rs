@@ -41,7 +41,7 @@ impl App {
                 | Change::ToggleStaged(_)
                 | Change::MergeFile { .. }
                 | Change::ResolveConflict { .. }
-                | Change::Discard { .. } => self.carry_on = None,
+                | Change::Discard { .. } => self.diffs.stop_carrying_on(),
                 Change::StageAll => self.commit_once_staged = None,
                 Change::Sync(op) => self.forget_sync(op),
                 Change::Branch(_)

@@ -28,7 +28,7 @@ use crate::app::{Action, DiffAction, Message, Mouse};
 use crate::popup::CommitMessage;
 
 fn shown_text(app: &App) -> Option<String> {
-    let main = app.main.shown()?;
+    let main = app.diffs.main().shown()?;
     Some(main.diff.rows().first()?.text.clone())
 }
 
@@ -39,14 +39,14 @@ fn shows_a_rendering_once_it_fills_the_view() {
     let page = app.page(PaneId::Main);
     rendered(&mut app, &request, 0, rows(page - 1, "a"), false);
     assert!(
-        app.main.shown().is_none(),
+        app.diffs.main().shown().is_none(),
         "too little to show without flashing"
     );
     rendered(&mut app, &request, page - 1, rows(1, "a"), false);
     assert_eq!(shown_text(&app), Some("a".into()));
     rendered(&mut app, &request, page, rows(3, "a"), true);
     assert_eq!(
-        app.main.shown().map(|main| main.diff.rows().len()),
+        app.diffs.main().shown().map(|main| main.diff.rows().len()),
         Some(page + 3)
     );
 }
@@ -57,7 +57,7 @@ fn keeps_its_place_when_the_same_diff_renders_again() {
     let request = render_request(&effects);
     rendered(&mut app, &request, 0, rows(200, "old"), true);
     key(&mut app, "J");
-    let offset = app.main.offset();
+    let offset = app.diffs.main().offset();
     assert!(offset > 0);
     let effects = app.update(Message::Core(Event::Refreshed(Ok(Box::new(
         empty_snapshot(vec![file(b" M", "a"), file(b" M", "b")]),
@@ -74,7 +74,7 @@ fn keeps_its_place_when_the_same_diff_renders_again() {
     );
     rendered(&mut app, &again, 0, rows(200, "new"), true);
     assert_eq!(
-        (shown_text(&app), app.main.offset()),
+        (shown_text(&app), app.diffs.main().offset()),
         (Some("new".into()), offset)
     );
 }
@@ -95,10 +95,13 @@ fn says_it_is_loading_a_slow_new_diff() {
         pane: pane_of(&request),
         request: request.clone(),
     });
-    assert!(app.main.is_loading() && app.main.shown().is_none());
+    assert!(app.diffs.main().is_loading() && app.diffs.main().shown().is_none());
     rendered(&mut app, &request, 0, rows(200, "b"), true);
-    assert!(!app.main.is_loading());
-    assert_eq!((shown_text(&app), app.main.offset()), (Some("b".into()), 0));
+    assert!(!app.diffs.main().is_loading());
+    assert_eq!(
+        (shown_text(&app), app.diffs.main().offset()),
+        (Some("b".into()), 0)
+    );
 }
 
 /// A renderer saying in records what each row shows, below `banner` rows of its own.
@@ -130,19 +133,19 @@ fn keeps_the_line_on_its_screen_row_when_switching_renderers() {
     let diff = forty_hunks(&[]);
     let shown = pending_request(&app);
     rendered(&mut app, &shown, 0, plain_rows(&diff, 0), true);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let middle = 100 + app.page(PaneId::Main) / 2;
     let line = row_text(&app, middle);
 
     let banner = render_request(&key(&mut app, "|"));
     rendered(&mut app, &banner, 0, plain_rows(&diff, 3), true);
     // The banner pushed the whole diff three rows down, and the view came along.
-    assert_eq!(app.main.offset(), 103);
+    assert_eq!(app.diffs.main().offset(), 103);
     assert_eq!(row_text(&app, middle + 3), line);
 
     let plain = render_request(&key(&mut app, "|"));
     rendered(&mut app, &plain, 0, plain_rows(&diff, 0), true);
-    assert_eq!(app.main.offset(), 100);
+    assert_eq!(app.diffs.main().offset(), 100);
 }
 
 #[test]
@@ -151,7 +154,7 @@ fn keeps_the_offset_when_the_rendering_cant_be_read() {
     let diff = forty_hunks(&[]);
     let shown = pending_request(&app);
     rendered(&mut app, &shown, 0, plain_rows(&diff, 0), true);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let mangled: Vec<(String, String)> = diff
         .iter()
         .map(|(text, record)| (format!("| {text}"), record.clone()))
@@ -160,7 +163,7 @@ fn keeps_the_offset_when_the_rendering_cant_be_read() {
     rendered(&mut app, &opaque, 0, plain_rows(&mangled, 0), true);
     // Nothing in it can be matched with what was on screen, but the offset is still nearer
     // than the top.
-    assert_eq!(app.main.offset(), 100);
+    assert_eq!(app.diffs.main().offset(), 100);
 }
 
 #[test]
@@ -174,13 +177,13 @@ fn stays_on_the_line_when_rows_above_it_go() {
         plain_rows(&diff, 0),
         true,
     );
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let middle = 100 + app.page(PaneId::Main) / 2;
     let line = row_text(&app, middle);
     // The first hunk was staged elsewhere.
     let again = refresh(&mut app);
     rendered(&mut app, &again, 0, plain_rows(&forty_hunks(&[0]), 0), true);
-    assert_eq!(app.main.offset(), 91);
+    assert_eq!(app.diffs.main().offset(), 91);
     assert_eq!(row_text(&app, middle - 9), line);
 }
 
@@ -197,7 +200,7 @@ fn lands_on_the_nearest_line_left_when_its_own_goes() {
     );
     // The middle row is hunk 10's deletion, on rows 94 to 102.
     let offset = 98 - app.page(PaneId::Main) / 2;
-    app.main.set_offset(offset);
+    app.diffs.main_mut().set_offset(offset);
     assert_eq!(row_text(&app, 98).as_deref(), Some("-line105"));
     let again = refresh(&mut app);
     rendered(
@@ -209,7 +212,7 @@ fn lands_on_the_nearest_line_left_when_its_own_goes() {
     );
     // Hunk 11's header, 5 rows below, is as near as hunk 9's last row, 5 above, and below
     // wins the tie. It moved up to where hunk 10 began, and is kept on its screen row.
-    assert_eq!(app.main.offset(), offset - 9);
+    assert_eq!(app.diffs.main().offset(), offset - 9);
     assert_eq!(row_text(&app, 94).as_deref(), Some("@@ -112,7 +112,7 @@"));
 }
 
@@ -220,7 +223,7 @@ fn switch_to_banner(banner: usize) -> (App, DiffRequest, usize, Vec<Row>) {
     let diff = forty_hunks(&[]);
     let shown = pending_request(&app);
     rendered(&mut app, &shown, 0, record_rows(&diff, 0), true);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let effects = key(&mut app, "|");
     let Some(Effect::Render {
         request,
@@ -250,17 +253,17 @@ fn reads_on_until_the_line_arrives() {
         }]
     );
     assert_eq!(
-        app.main.offset(),
+        app.diffs.main().offset(),
         100,
         "still showing the previous rendering"
     );
-    assert!(app.main.pending_request().is_some());
+    assert!(app.diffs.main().pending_request().is_some());
     assert_eq!(read(&mut app, &banner, &rows, wanted, 2 * wanted), []);
     assert!(
-        app.main.pending_request().is_none(),
+        app.diffs.main().pending_request().is_none(),
         "shown before the render is done"
     );
-    assert_eq!(app.main.offset(), 100 + 2 * page);
+    assert_eq!(app.diffs.main().offset(), 100 + 2 * page);
 }
 
 #[test]
@@ -276,13 +279,13 @@ fn reads_on_until_a_screenful_below_the_line_arrives() {
             rows: line + page
         }]
     );
-    assert!(app.main.pending_request().is_some());
+    assert!(app.diffs.main().pending_request().is_some());
     let effects = read(&mut app, &banner, &rows, wanted, line + page);
     assert!(
-        app.main.pending_request().is_none(),
+        app.diffs.main().pending_request().is_none(),
         "shown before the render is done"
     );
-    assert_eq!(app.main.offset(), 100 + page);
+    assert_eq!(app.diffs.main().offset(), 100 + page);
     // And reads on ahead of the view, as scrolling there would.
     assert_eq!(
         effects,
@@ -329,7 +332,13 @@ fn scrolls_the_staged_pane_shown_alone_from_the_files() {
     let staged = render_into(&effects, PaneId::Secondary);
     rendered(&mut app, &staged, 0, rows(200, "staged"), true);
     key(&mut app, "<pgdown>");
-    assert_eq!((app.main.offset(), app.secondary.offset()), (0, 2));
+    assert_eq!(
+        (
+            app.diffs.main().offset(),
+            app.pane(PaneId::Secondary).offset()
+        ),
+        (0, 2)
+    );
 }
 
 #[test]
@@ -524,7 +533,7 @@ fn keeps_an_emptied_pane_empty() {
     );
     // The render of a's staged changes was on its way.
     rendered(&mut app, &staged, 0, rows(3, "staged"), true);
-    assert!(app.secondary.shown().is_none());
+    assert!(app.pane(PaneId::Secondary).shown().is_none());
     assert_eq!(app.pane_area(PaneId::Secondary), None);
 }
 
@@ -538,7 +547,13 @@ fn scrolls_and_focuses_the_pane_under_the_pointer() {
     };
     let (column, row) = (area.x + 2, area.y + 2);
     mouse(&mut app, Mouse::ScrollDown, column, row);
-    assert_eq!((app.main.offset(), app.secondary.offset()), (0, 2));
+    assert_eq!(
+        (
+            app.diffs.main().offset(),
+            app.pane(PaneId::Secondary).offset()
+        ),
+        (0, 2)
+    );
     mouse(&mut app, Mouse::Click, column, row);
     assert_eq!(app.focused_pane(), Some(PaneId::Secondary));
 }
@@ -573,16 +588,16 @@ fn selects_the_first_hunk_on_focusing_and_moves_by_hunk() {
 #[test]
 fn selects_a_change_on_screen_without_scrolling() {
     let mut app = diff_app(|config| config.gui.use_hunk_mode_in_diff_view = false);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     key(&mut app, "0");
     // Hunk 11 starts on row 103; its deletion is the first change on screen.
     assert_eq!(selected(&app, PaneId::Main), Some((107..108, LINE)));
-    assert_eq!(app.main.offset(), 100);
+    assert_eq!(app.diffs.main().offset(), 100);
     key(&mut app, "j");
     assert_eq!(selected(&app, PaneId::Main), Some((108..109, LINE)));
     key(&mut app, "<");
     assert_eq!(
-        (selected(&app, PaneId::Main), app.main.offset()),
+        (selected(&app, PaneId::Main), app.diffs.main().offset()),
         (Some((0..1, LINE)), 0)
     );
 }
@@ -590,26 +605,35 @@ fn selects_a_change_on_screen_without_scrolling() {
 #[test]
 fn scrolls_the_focused_diff_sideways_until_it_is_left() {
     let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
-    app.main.shown_mut().expect("a diff").diff.rows_mut()[0] = Row::from("+".repeat(300).as_str());
+    app.diffs
+        .main_mut()
+        .shown_mut()
+        .expect("a diff")
+        .diff
+        .rows_mut()[0] = Row::from("+".repeat(300).as_str());
     key(&mut app, "L");
-    assert_eq!(app.main.left(), 0, "from a side panel");
+    assert_eq!(app.diffs.main().left(), 0, "from a side panel");
     key(&mut app, "0");
     let third = usize::from(app.diff_area(PaneId::Main).expect("a diff").width) / 3;
     let scrolled = |app: &mut App, expected: usize| {
         key(app, "L");
         key(app, "L");
-        assert_eq!(app.main.left(), expected);
+        assert_eq!(app.diffs.main().left(), expected);
     };
     scrolled(&mut app, 2 * third);
     key(&mut app, "j");
     key(&mut app, "H");
-    assert_eq!(app.main.left(), third, "moving the selection keeps it");
+    assert_eq!(
+        app.diffs.main().left(),
+        third,
+        "moving the selection keeps it"
+    );
     key(&mut app, "H");
     key(&mut app, "H");
-    assert_eq!(app.main.left(), 0);
+    assert_eq!(app.diffs.main().left(), 0);
     scrolled(&mut app, 2 * third);
     key(&mut app, "<esc>");
-    assert_eq!(app.main.left(), 0);
+    assert_eq!(app.diffs.main().left(), 0);
 }
 
 #[test]
@@ -619,7 +643,7 @@ fn keeps_a_diff_scrolled_sideways_where_it_is_rendered_again() {
     for (text, left) in [(long.as_str(), 50), ("+short", 0)] {
         let mut app = diff_app(config);
         key(&mut app, "0");
-        app.main.set_left(50);
+        app.diffs.main_mut().set_left(50);
         let effects = key(&mut app, "}");
         rendered(
             &mut app,
@@ -628,7 +652,7 @@ fn keeps_a_diff_scrolled_sideways_where_it_is_rendered_again() {
             text_rows(text),
             true,
         );
-        assert_eq!(app.main.left(), left);
+        assert_eq!(app.diffs.main().left(), left);
     }
 }
 
@@ -636,12 +660,19 @@ fn keeps_a_diff_scrolled_sideways_where_it_is_rendered_again() {
 fn scrolls_sideways_no_further_than_a_diffs_widest_row() {
     let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
     key(&mut app, "0");
-    let request = app.main.shown().expect("a diff").diff.request.clone();
+    let request = app
+        .diffs
+        .main()
+        .shown()
+        .expect("a diff")
+        .diff
+        .request
+        .clone();
     let wider = usize::from(request.columns) + 10;
     rendered(&mut app, &request, 0, text_rows(&"+".repeat(wider)), true);
     key(&mut app, "L");
     key(&mut app, "L");
-    assert_eq!(app.main.left(), 10);
+    assert_eq!(app.diffs.main().left(), 10);
 }
 
 #[test]
@@ -649,15 +680,15 @@ fn does_not_scroll_a_wrapped_diff_sideways() {
     let mut app = diff_app(|_| {});
     key(&mut app, "0");
     key(&mut app, "L");
-    assert_eq!(app.main.left(), 0);
+    assert_eq!(app.diffs.main().left(), 0);
 }
 
 #[test]
 fn opens_a_link_scrolled_sideways() {
     let mut app = diff_app(|config| config.gui.wrap_lines_in_diff_view = false);
     key(&mut app, "0");
-    app.main.set_left(10);
-    let shown = app.main.shown_mut().expect("a diff");
+    app.diffs.main_mut().set_left(10);
+    let shown = app.diffs.main_mut().shown_mut().expect("a diff");
     shown.diff.rows_mut()[0] = Row::from("0123456789 a link");
     shown.diff.rows_mut()[0].link(13..17, "https://example.com");
     let main = layout::inner(app.areas().main);
@@ -775,14 +806,21 @@ fn scrolls_a_diff_with_nothing_to_select() {
     let page = app.page(PaneId::Main);
     let offset_after = |app: &mut App, name: &str| {
         key(app, name);
-        app.main.offset()
+        app.diffs.main().offset()
     };
     assert_eq!(offset_after(&mut app, "."), page - 1);
     assert_eq!(offset_after(&mut app, ","), 0);
     key(&mut app, ">");
-    let request = app.main.shown().expect("a diff").diff.request.clone();
+    let request = app
+        .diffs
+        .main()
+        .shown()
+        .expect("a diff")
+        .diff
+        .request
+        .clone();
     rendered(&mut app, &request, 100, rows(200), true);
-    assert_eq!(app.main.offset(), 300 - page);
+    assert_eq!(app.diffs.main().offset(), 300 - page);
     assert_eq!(offset_after(&mut app, "<"), 0);
     assert_eq!(offset_after(&mut app, ">"), 300 - page);
     assert_eq!(offset_after(&mut app, "."), 300 - page, "no further");
@@ -827,10 +865,17 @@ fn scrolling_gives_up_going_to_the_end_of_a_diff_still_read() {
         } else {
             key(&mut app, scroll);
         }
-        let offset = app.main.offset();
-        let request = app.main.shown().expect("a diff").diff.request.clone();
+        let offset = app.diffs.main().offset();
+        let request = app
+            .diffs
+            .main()
+            .shown()
+            .expect("a diff")
+            .diff
+            .request
+            .clone();
         rendered(&mut app, &request, 100, rows(200), true);
-        assert_eq!(app.main.offset(), offset, "{scroll}");
+        assert_eq!(app.diffs.main().offset(), offset, "{scroll}");
     }
 }
 
@@ -919,7 +964,7 @@ fn scrolls_while_dragging_a_range_past_a_panes_edge() {
         "to the last row in view"
     );
     let next = app.update(Message::Autoscroll(tick.generation));
-    assert_eq!(app.main.offset(), 1);
+    assert_eq!(app.diffs.main().offset(), 1);
     assert_eq!(
         selected(&app, PaneId::Main).map(|(rows, _)| rows),
         Some(6..page + 1),
@@ -930,7 +975,7 @@ fn scrolls_while_dragging_a_range_past_a_panes_edge() {
     };
     mouse(&mut app, Mouse::Release, inner.x + 1, inner.bottom());
     assert_eq!(app.update(Message::Autoscroll(next.generation)), []);
-    assert_eq!(app.main.offset(), 1, "released, it stops");
+    assert_eq!(app.diffs.main().offset(), 1, "released, it stops");
 }
 
 #[test]
@@ -950,7 +995,10 @@ fn goes_to_the_bottom_once_the_rest_is_read() {
     rendered(&mut app, &request, 100, rows[100..].to_vec(), true);
     let last = rows.len() - 1;
     assert_eq!(selected(&app, PaneId::Main), Some((last..last + 1, LINE)));
-    assert!(app.main.offset() + app.page(PaneId::Main) > last, "in view");
+    assert!(
+        app.diffs.main().offset() + app.page(PaneId::Main) > last,
+        "in view"
+    );
 }
 
 /// The main pane focused on `diff` when only its first 100 rows are read.
@@ -1034,30 +1082,30 @@ fn reads_through_a_hunk_taller_than_the_pane_before_leaving_it() {
     assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
 
     let mut presses = 0;
-    while app.main.offset() + page < first.end {
-        let before = app.main.offset();
+    while app.diffs.main().offset() + page < first.end {
+        let before = app.diffs.main().offset();
         key(&mut app, "j");
         assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
-        assert!((before + 1..=before + page / 2).contains(&app.main.offset()));
+        assert!((before + 1..=before + page / 2).contains(&app.diffs.main().offset()));
         presses += 1;
     }
     assert!(presses > 1);
     assert_eq!(
-        app.main.offset() + page,
+        app.diffs.main().offset() + page,
         first.end,
         "no further than its end"
     );
     key(&mut app, "j");
     assert_eq!(selected(&app, PaneId::Main), Some((second.clone(), HUNK)));
-    assert_eq!(app.main.offset(), second.start, "from its start");
+    assert_eq!(app.diffs.main().offset(), second.start, "from its start");
 
     key(&mut app, "k");
     assert_eq!(selected(&app, PaneId::Main), Some((first.clone(), HUNK)));
-    assert_eq!(app.main.offset() + page, first.end, "from its end");
+    assert_eq!(app.diffs.main().offset() + page, first.end, "from its end");
     for _ in 0..presses {
         key(&mut app, "k");
     }
-    assert_eq!(app.main.offset(), first.start);
+    assert_eq!(app.diffs.main().offset(), first.start);
 
     key(&mut app, "l");
     assert_eq!(
@@ -1065,7 +1113,7 @@ fn reads_through_a_hunk_taller_than_the_pane_before_leaving_it() {
         Some((second, HUNK)),
         "going by hunk leaves it at once"
     );
-    app.main.set_offset(0);
+    app.diffs.main_mut().set_offset(0);
     key(&mut app, "j");
     assert_eq!(
         selected(&app, PaneId::Main),
@@ -1089,18 +1137,30 @@ fn stays_at_the_end_of_a_tall_hunk_with_none_after_it() {
     let page = app.page(PaneId::Main);
     let hunk = 4..104;
 
-    app.main.set_offset(hunk.end - page);
+    app.diffs.main_mut().set_offset(hunk.end - page);
     key(&mut app, "j");
-    assert_eq!(app.main.offset(), hunk.end - page, "at its end");
-    app.main.set_offset(hunk.end - 1);
+    assert_eq!(app.diffs.main().offset(), hunk.end - page, "at its end");
+    app.diffs.main_mut().set_offset(hunk.end - 1);
     key(&mut app, "j");
-    assert_eq!(app.main.offset(), hunk.end - 1, "scrolled past its end");
-    app.main.set_offset(0);
+    assert_eq!(
+        app.diffs.main().offset(),
+        hunk.end - 1,
+        "scrolled past its end"
+    );
+    app.diffs.main_mut().set_offset(0);
     key(&mut app, "k");
-    assert_eq!(app.main.offset(), 0, "with the header above it in view");
-    app.main.set_offset(hunk.end);
+    assert_eq!(
+        app.diffs.main().offset(),
+        0,
+        "with the header above it in view"
+    );
+    app.diffs.main_mut().set_offset(hunk.end);
     key(&mut app, "j");
-    assert_eq!(app.main.offset(), hunk.start, "back to it from out of view");
+    assert_eq!(
+        app.diffs.main().offset(),
+        hunk.start,
+        "back to it from out of view"
+    );
     assert_eq!(selected(&app, PaneId::Main), Some((hunk, HUNK)));
 }
 
@@ -1129,10 +1189,10 @@ fn keeps_the_selection_on_its_lines_when_switching_renderers() {
         key(&mut app, "l");
     }
     assert_eq!(selected(&app, PaneId::Main), Some((35..37, HUNK)));
-    let offset = app.main.offset();
+    let offset = app.diffs.main().offset();
     show_banner(&mut app);
     assert_eq!(selected(&app, PaneId::Main), Some((38..40, HUNK)));
-    assert_eq!(app.main.offset(), offset + 3);
+    assert_eq!(app.diffs.main().offset(), offset + 3);
 }
 
 #[test]
@@ -1163,8 +1223,15 @@ fn keeps_the_selection_on_a_span_s_line_when_switching_renderers() {
     rendered(&mut app, &shown, 0, spans(), true);
     let again = render_into(&key(&mut app, "0"), PaneId::Main);
     rendered(&mut app, &again, 0, spans(), true);
-    app.main.start_selection(Some(Selection::line(3)));
-    let cursor = |app: &App| app.main.selection().map(|selection| selection.cursor);
+    app.diffs
+        .main_mut()
+        .start_selection(Some(Selection::line(3)));
+    let cursor = |app: &App| {
+        app.diffs
+            .main()
+            .selection()
+            .map(|selection| selection.cursor)
+    };
 
     let other = render_into(&key(&mut app, "|"), PaneId::Main);
     rendered(&mut app, &other, 0, lines(), true);
@@ -1180,9 +1247,13 @@ fn keeps_a_selection_off_screen_on_its_line_without_following_it() {
     let mut app = focused_renderers(|_| {});
     key(&mut app, "a");
     assert_eq!(selected(&app, PaneId::Main), Some((8..9, LINE)));
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     show_banner(&mut app);
-    assert_eq!(app.main.offset(), 103, "the middle row kept its place");
+    assert_eq!(
+        app.diffs.main().offset(),
+        103,
+        "the middle row kept its place"
+    );
     assert_eq!(selected(&app, PaneId::Main), Some((11..12, LINE)));
 }
 
@@ -1200,9 +1271,9 @@ fn keeps_the_view_by_the_end_of_a_range_on_screen() {
     };
     assert_eq!(selected(&app, PaneId::Main), Some((8..117, sticky)));
     // The cursor, at the range's lower end, is off screen and its upper end on it.
-    app.main.set_offset(0);
+    app.diffs.main_mut().set_offset(0);
     show_banner(&mut app);
-    assert_eq!(app.main.offset(), 3, "by the upper end");
+    assert_eq!(app.diffs.main().offset(), 3, "by the upper end");
     assert_eq!(selected(&app, PaneId::Main), Some((11..120, sticky)));
 }
 
@@ -1351,17 +1422,21 @@ fn pages_by_the_rows_wrapped_lines_take() {
         Some(down..down + 1)
     );
     assert_eq!(
-        app.main.offset() + page,
+        app.diffs.main().offset() + page,
         6 + 3 * (down + 1 - 5),
         "all three rows of it at the bottom"
     );
     key(&mut app, ",");
     assert_eq!(selected(&app, PaneId::Main), Some((5..6, LINE)));
     key(&mut app, ">");
-    assert_eq!(app.main.offset(), 6 + 3 * 60 - page);
+    assert_eq!(app.diffs.main().offset(), 6 + 3 * 60 - page);
     let main = app.areas().main;
     mouse(&mut app, Mouse::ScrollUp, main.x + 2, main.y + 2);
-    assert_eq!(app.main.offset(), 6 + 3 * 60 - page - 2, "into a line");
+    assert_eq!(
+        app.diffs.main().offset(),
+        6 + 3 * 60 - page - 2,
+        "into a line"
+    );
 }
 
 #[test]
@@ -1370,7 +1445,7 @@ fn steps_with_lines_beyond_the_selection_in_view() {
         (0..count)
             .map(|_| {
                 key(app, label);
-                app.main.offset()
+                app.diffs.main().offset()
             })
             .collect()
     };
@@ -1379,8 +1454,11 @@ fn steps_with_lines_beyond_the_selection_in_view() {
     for _ in 0..page - 8 {
         key(&mut app, "j");
     }
-    assert_eq!(app.main.selection().map(|at| at.cursor), Some(page - 3));
-    assert_eq!(app.main.offset(), 0);
+    assert_eq!(
+        app.diffs.main().selection().map(|at| at.cursor),
+        Some(page - 3)
+    );
+    assert_eq!(app.diffs.main().offset(), 0);
     assert_eq!(offsets(&mut app, "j", 2), [1, 2]);
     assert_eq!(offsets(&mut app, "<s-down>", 2), [3, 4]);
     let bottom = 65 - page;
@@ -1390,7 +1468,7 @@ fn steps_with_lines_beyond_the_selection_in_view() {
 
     app.config.gui.scroll_off_behavior = poorgit_config::ScrollOffBehavior::Jump;
     key(&mut app, "<");
-    assert_eq!(app.main.offset(), 0);
+    assert_eq!(app.diffs.main().offset(), 0);
     let down = offsets(&mut app, "j", page);
     assert_eq!(down[page - 2..], [0, page - page / 2]);
 
@@ -1428,26 +1506,42 @@ fn steps_blocks_with_scroll_off() {
     let page = app.page(PaneId::Main);
     app.config.gui.scroll_off_margin = 3;
     // Step down until the selected unit is within 3 rows of the bottom.
-    while app.main.selection().expect("a selection").rows().end + 3 <= page {
+    while app
+        .diffs
+        .main()
+        .selection()
+        .expect("a selection")
+        .rows()
+        .end
+        + 3
+        <= page
+    {
         key(&mut app, "j");
     }
     assert!(
-        app.main.offset() > 0,
+        app.diffs.main().offset() > 0,
         "stepping down in unit mode scrolls early to keep scrollOffMargin below"
     );
-    let selected = app.main.selection().expect("a selection").rows();
+    let selected = app.diffs.main().selection().expect("a selection").rows();
     assert_eq!(
-        app.main.offset() + page - selected.end,
+        app.diffs.main().offset() + page - selected.end,
         3,
         "leaves scrollOffMargin rows below the selected unit"
     );
 
     // PrevHunk / NextHunk (`<left>` / `<right>`) honour scrollOffMargin too.
-    let before_offset = app.main.offset();
+    let before_offset = app.diffs.main().offset();
     key(&mut app, "<right>");
-    assert!(app.main.offset() > before_offset);
+    assert!(app.diffs.main().offset() > before_offset);
     assert_eq!(
-        app.main.offset() + page - app.main.selection().expect("a selection").rows().end,
+        app.diffs.main().offset() + page
+            - app
+                .diffs
+                .main()
+                .selection()
+                .expect("a selection")
+                .rows()
+                .end,
         3
     );
 
@@ -1455,29 +1549,55 @@ fn steps_blocks_with_scroll_off() {
     for _ in 0..5 {
         key(&mut app, "j");
     }
-    while app.main.selection().expect("a selection").rows().start > app.main.offset() + 3 {
+    while app
+        .diffs
+        .main()
+        .selection()
+        .expect("a selection")
+        .rows()
+        .start
+        > app.diffs.main().offset() + 3
+    {
         key(&mut app, "k");
     }
     key(&mut app, "k");
     assert_eq!(
-        app.main.selection().expect("a selection").rows().start - app.main.offset(),
+        app.diffs
+            .main()
+            .selection()
+            .expect("a selection")
+            .rows()
+            .start
+            - app.diffs.main().offset(),
         3,
         "leaves scrollOffMargin rows above the selected unit"
     );
-    let before_offset = app.main.offset();
+    let before_offset = app.diffs.main().offset();
     key(&mut app, "<left>");
-    assert!(app.main.offset() < before_offset);
+    assert!(app.diffs.main().offset() < before_offset);
     assert_eq!(
-        app.main.selection().expect("a selection").rows().start - app.main.offset(),
+        app.diffs
+            .main()
+            .selection()
+            .expect("a selection")
+            .rows()
+            .start
+            - app.diffs.main().offset(),
         3
     );
 
     // Extending by block (`<s-up>`) keeps scrollOffMargin above the moving end.
-    let before_offset = app.main.offset();
+    let before_offset = app.diffs.main().offset();
     key(&mut app, "<s-up>");
-    assert!(app.main.offset() < before_offset);
+    assert!(app.diffs.main().offset() < before_offset);
     assert_eq!(
-        app.main.selection().expect("a selection").rows().start - app.main.offset(),
+        app.diffs
+            .main()
+            .selection()
+            .expect("a selection")
+            .rows()
+            .start
+            - app.diffs.main().offset(),
         3
     );
 }
@@ -1493,13 +1613,14 @@ fn keeps_the_moving_end_of_a_range_on_screen() {
         for down in [true, false] {
             for _ in 0..40 {
                 key(&mut app, extend[usize::from(!down)]);
-                let cursor = app.main.selection().expect("a selection").cursor;
+                let cursor = app.diffs.main().selection().expect("a selection").cursor;
                 let row = app
-                    .main
+                    .diffs
+                    .main()
                     .shown()
                     .expect("a rendering")
                     .screen_rows(cursor..cursor + 1);
-                let offset = app.main.offset();
+                let offset = app.diffs.main().offset();
                 assert!(
                     offset <= row.start && row.end <= offset + page,
                     "{row:?} from {offset}"
@@ -1518,17 +1639,17 @@ fn pages_through_lines_taller_than_the_pane() {
     let text = added_prose(0, 0).replace("+1,1 ", "+1,11 ") + &diff;
     let mut app = focused_on(wrapped_rows(&text, 20), true);
     let page = app.page(PaneId::Main);
-    let height = app.main.shown().map_or(0, |shown| shown.height());
+    let height = app.diffs.main().shown().map_or(0, |shown| shown.height());
     let mut seen = Vec::new();
     for (page_key, down) in [(".", true), (",", false)] {
         seen.clear();
         for _ in 0..height {
-            let before = app.main.offset();
+            let before = app.diffs.main().offset();
             key(&mut app, page_key);
             let (from, to) = if down {
-                (before, app.main.offset())
+                (before, app.diffs.main().offset())
             } else {
-                (app.main.offset(), before)
+                (app.diffs.main().offset(), before)
             };
             assert!(to >= from && to - from <= page, "{page_key} {from} {to}");
             seen.push(to - from);
@@ -1539,9 +1660,9 @@ fn pages_through_lines_taller_than_the_pane() {
         );
         let end = if down { height - page } else { 4 };
         assert!(
-            app.main.offset().abs_diff(end) <= 4,
+            app.diffs.main().offset().abs_diff(end) <= 4,
             "{page_key} to {} of {height}: {seen:?}",
-            app.main.offset()
+            app.diffs.main().offset()
         );
     }
 }
@@ -1584,8 +1705,8 @@ fn keeps_a_wrapped_line_on_its_screen_row_at_another_width() {
         key(&mut app, "j");
     }
     let top = |app: &App| {
-        let shown = app.main.shown().expect("a rendering");
-        shown.top(25) - app.main.offset()
+        let shown = app.diffs.main().shown().expect("a rendering");
+        shown.top(25) - app.diffs.main().offset()
     };
     let on_screen = top(&app);
     let effects = app.update(Message::Resize {
@@ -1602,16 +1723,23 @@ fn keeps_a_wrapped_line_on_its_screen_row_at_another_width() {
 fn paging_through_a_tall_line_gives_up_on_the_next_hunk() {
     let rows = wrapped_rows(&added_prose(1, 1000), 20);
     let mut app = focused_on(rows.clone(), false);
-    let request = app.main.shown().expect("a rendering").diff.request.clone();
+    let request = app
+        .diffs
+        .main()
+        .shown()
+        .expect("a rendering")
+        .diff
+        .request
+        .clone();
     let tall = selected(&app, PaneId::Main);
     assert_eq!(tall, Some((5..6, LINE)));
     key(&mut app, "l");
     key(&mut app, ".");
-    let offset = app.main.offset();
+    let offset = app.diffs.main().offset();
     let more = [rows, text_rows(FILE1_DIFF)].concat();
     rendered(&mut app, &request, 0, more, true);
     assert_eq!(
-        (selected(&app, PaneId::Main), app.main.offset()),
+        (selected(&app, PaneId::Main), app.diffs.main().offset()),
         (tall, offset)
     );
 }
@@ -1625,14 +1753,14 @@ fn keeps_the_top_row_of_a_log_at_another_width() {
         .map(|line| format!("{line:03}{}\n", " word".repeat(12)))
         .collect();
     rendered(&mut app, &request, 0, wrapped_rows(&log, 80), true);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let mut top = |width, columns| {
         let effects = app.update(Message::Resize { width, height: 40 });
         let request = render_into(&effects, PaneId::Main);
         let rows = wrapped_rows(&log, columns);
         // As much of it as is asked for, until it is shown.
         let mut read = 0;
-        while app.main.pending_request().is_some() {
+        while app.diffs.main().pending_request().is_some() {
             assert!(read < rows.len(), "never shown");
             let to = (read + 20).min(rows.len());
             rendered(
@@ -1645,8 +1773,8 @@ fn keeps_the_top_row_of_a_log_at_another_width() {
             read = to;
         }
         (
-            app.main.offset(),
-            app.main.row_at(0, app.page(PaneId::Main)),
+            app.diffs.main().offset(),
+            app.diffs.main().row_at(0, app.page(PaneId::Main)),
         )
     };
     assert_eq!(top(100, 20), (400, Some(100)), "on four rows each");
@@ -1657,24 +1785,24 @@ fn keeps_the_top_row_of_a_log_at_another_width() {
 fn fills_the_pane_below_a_line_partly_scrolled_off() {
     let diff = added_prose(200, 12).replace("+030", &format!("+030{}", " word".repeat(90)));
     let mut app = focused_on(wrapped_rows(&diff, 80), true);
-    app.main.start_selection(Some(Selection {
+    app.diffs.main_mut().start_selection(Some(Selection {
         cursor: 35,
         anchor: 35,
         mode: selection::Mode::Line,
     }));
-    app.main.set_offset(35 + 5);
+    app.diffs.main_mut().set_offset(35 + 5);
     let request = refresh(&mut app);
     for (from, row) in wrapped_rows(&diff, 40).into_iter().enumerate() {
         rendered(&mut app, &request, from, vec![row], false);
-        if app.main.pending_request().is_none() {
+        if app.diffs.main().pending_request().is_none() {
             break;
         }
     }
-    let shown = app.main.shown().expect("a rendering");
-    assert_eq!(app.main.offset(), shown.top(35) + 5);
+    let shown = app.diffs.main().shown().expect("a rendering");
+    assert_eq!(app.diffs.main().offset(), shown.top(35) + 5);
     let page = app.page(PaneId::Main);
     assert!(
-        shown.height() >= app.main.offset() + page,
+        shown.height() >= app.diffs.main().offset() + page,
         "{}",
         shown.height()
     );
@@ -1686,14 +1814,14 @@ fn stays_within_a_line_taller_than_the_pane() {
     let diff = added_prose(1, 1000);
     let request = render_into(&effects, PaneId::Main);
     rendered(&mut app, &request, 0, wrapped_rows(&diff, 20), true);
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let again = refresh(&mut app);
     rendered(&mut app, &again, 0, wrapped_rows(&diff, 20), true);
-    assert_eq!(app.main.offset(), 100);
+    assert_eq!(app.diffs.main().offset(), 100);
     let wider = refresh(&mut app);
     rendered(&mut app, &wider, 0, wrapped_rows(&diff, 80), true);
-    let last = app.main.shown().map(|shown| shown.height() - 1);
-    assert_eq!(Some(app.main.offset()), last, "as far as it goes");
+    let last = app.diffs.main().shown().map(|shown| shown.height() - 1);
+    assert_eq!(Some(app.diffs.main().offset()), last, "as far as it goes");
 }
 
 #[test]
@@ -1762,7 +1890,11 @@ fn reads_the_rest_of_a_diff_for_the_next_file() {
     let rows = plain_rows(&diff, 0);
     let file2 = rows.len() - 8;
     let mut app = focused_on(rows[..100].to_vec(), false);
-    let request = app.main.shown().map(|shown| shown.diff.request.clone());
+    let request = app
+        .diffs
+        .main()
+        .shown()
+        .map(|shown| shown.diff.request.clone());
     let Some(request) = request else {
         panic!("the main pane shows the diff");
     };
@@ -1783,7 +1915,7 @@ fn reads_the_rest_of_a_diff_for_the_next_file() {
         "once it is read"
     );
     let page = app.page(PaneId::Main);
-    assert!((app.main.offset()..app.main.offset() + page).contains(&file2));
+    assert!((app.diffs.main().offset()..app.diffs.main().offset() + page).contains(&file2));
 }
 
 #[test]
@@ -1810,21 +1942,21 @@ fn brings_a_file_gone_to_the_top_unless_it_is_in_view() {
     let page = app.page(PaneId::Main);
     key(&mut app, "n");
     assert_eq!(
-        (app.main.offset(), selected(&app, PaneId::Main)),
+        (app.diffs.main().offset(), selected(&app, PaneId::Main)),
         (file2.min(diff.len() - page), Some((file2..file2 + 1, LINE))),
         "at the top, as far as the diff goes"
     );
-    let offset = app.main.offset();
+    let offset = app.diffs.main().offset();
     key(&mut app, "n");
     assert_eq!(
-        (app.main.offset(), selected(&app, PaneId::Main)),
+        (app.diffs.main().offset(), selected(&app, PaneId::Main)),
         (offset, Some((file3..file3 + 1, LINE))),
         "in view already, the view stays"
     );
     key(&mut app, "N");
     key(&mut app, "N");
     assert_eq!(
-        (app.main.offset(), selected(&app, PaneId::Main)),
+        (app.diffs.main().offset(), selected(&app, PaneId::Main)),
         (0, Some((0..1, LINE)))
     );
 }
@@ -1976,7 +2108,7 @@ fn new_file_with_lines_above(inserted: usize) -> Vec<Row> {
 }
 
 fn top_row(app: &App) -> Option<String> {
-    row_text(app, app.main.offset())
+    row_text(app, app.diffs.main().offset())
 }
 
 #[test]
@@ -1989,7 +2121,7 @@ fn keeps_scrolling_done_while_a_refresh_renders() {
         diff_with_lines_above(0),
         true,
     );
-    app.main.set_offset(100);
+    app.diffs.main_mut().set_offset(100);
     let again = refresh(&mut app);
     key(&mut app, "J");
     let scrolled = top_row(&app);
@@ -2002,7 +2134,7 @@ fn stays_on_the_line_when_lines_are_inserted_above_it() {
     for diff in [diff_with_lines_above, new_file_with_lines_above] {
         let (mut app, effects) = app_with(vec![file(b" M", "file1")]);
         rendered(&mut app, &render_request(&effects), 0, diff(0), true);
-        app.main.set_offset(100);
+        app.diffs.main_mut().set_offset(100);
         let top = top_row(&app);
         let again = refresh(&mut app);
         rendered(&mut app, &again, 0, diff(7), true);
@@ -2017,7 +2149,7 @@ fn shows_what_is_added_at_the_top_to_whoever_is_there() {
     rendered(&mut app, &request, 0, diff_with_lines_above(0), true);
     let again = refresh(&mut app);
     rendered(&mut app, &again, 0, diff_with_lines_above(7), true);
-    assert_eq!(app.main.offset(), 0);
+    assert_eq!(app.diffs.main().offset(), 0);
 }
 
 #[test]
@@ -2026,13 +2158,13 @@ fn shows_a_long_diff_before_all_is_read_when_the_line_looked_at_goes() {
     let request = render_request(&effects);
     let mut rows = new_file_with_lines_above(0);
     rendered(&mut app, &request, 0, rows.clone(), true);
-    app.main.set_offset(50);
+    app.diffs.main_mut().set_offset(50);
     let page = app.page(PaneId::Main);
     rows[50 + page / 2] = text_row("+edited", Vec::new());
     let again = refresh(&mut app);
     read(&mut app, &again, &rows, 0, 50 + 2 * page);
-    assert!(app.main.pending_request().is_none());
-    assert_eq!(app.main.offset(), 50);
+    assert!(app.diffs.main().pending_request().is_none());
+    assert_eq!(app.diffs.main().offset(), 50);
 }
 
 #[test]
@@ -2047,14 +2179,14 @@ fn keeps_a_range_whose_end_is_not_read_yet() {
             blocks: None,
         },
     };
-    app.main.start_selection(Some(selection));
-    app.main.set_offset(5);
+    app.diffs.main_mut().start_selection(Some(selection));
+    app.diffs.main_mut().set_offset(5);
     let again = refresh(&mut app);
     let wanted = 5 + 2 * app.page(PaneId::Main);
     assert!(wanted < 150);
     read(&mut app, &again, &rows, 0, wanted);
     rendered(&mut app, &again, wanted, rows[wanted..].to_vec(), true);
-    assert_eq!(app.main.selection(), Some(selection));
+    assert_eq!(app.diffs.main().selection(), Some(selection));
 }
 
 #[test]
@@ -2070,12 +2202,16 @@ fn carries_on_after_staging_only_in_a_render_started_since() {
     app.update(Message::Core(Event::Staged(Ok(Vec::new()))));
     snapshot(&mut app, vec![file(b"MM", "file1")]);
     rendered(&mut app, &outdated, 0, before, true);
-    assert!(app.carry_on.is_some(), "what was staged still shows");
+    assert!(app.diffs.is_carrying_on(), "what was staged still shows");
     let again = pending_request(&app);
     let after = text_rows(&changed_lines(3, &changes[1..]));
     rendered(&mut app, &again, 0, after, true);
-    assert!(app.carry_on.is_none());
-    let cursor = app.main.selection().map(|selection| selection.cursor);
+    assert!(!app.diffs.is_carrying_on());
+    let cursor = app
+        .diffs
+        .main()
+        .selection()
+        .map(|selection| selection.cursor);
     assert_eq!(
         cursor.and_then(|row| row_text(&app, row)).as_deref(),
         Some("-line15")
@@ -2093,9 +2229,9 @@ fn scrolls_past_what_is_read_while_a_refresh_renders() {
     for _ in 0..page {
         effects.extend(key(&mut app, "J"));
     }
-    let scrolled = app.main.offset();
+    let scrolled = app.diffs.main().offset();
     effects.extend(read(&mut app, &again, &rows, 0, 2 * page));
-    assert_eq!(app.main.offset(), scrolled);
+    assert_eq!(app.diffs.main().offset(), scrolled);
     assert!(
         effects
             .iter()
@@ -2192,7 +2328,11 @@ fn reads_a_changed_diff_as_far_as_it_was_read_up_to_a_limit() {
     }
     let request = render_request(&effects);
     read(&mut app, &request, &rows(9_999, "a"), 0, 9_999);
-    assert_eq!(app.main.pending_request(), Some(&request), "not shown yet");
+    assert_eq!(
+        app.diffs.main().pending_request(),
+        Some(&request),
+        "not shown yet"
+    );
 }
 
 #[test]
@@ -2202,7 +2342,7 @@ fn shows_what_a_change_adds_at_the_top_to_whoever_is_there() {
     rendered(&mut app, &request, 0, diff_with_lines_above(0), true);
     let again = render_request(&snapshot(&mut app, vec![stamped(b" M", 2)]));
     rendered(&mut app, &again, 0, diff_with_lines_above(7), true);
-    assert_eq!(app.main.offset(), 0);
+    assert_eq!(app.diffs.main().offset(), 0);
 }
 
 #[test]
@@ -2217,7 +2357,7 @@ fn renders_what_changes_while_it_renders_once_more() {
     let second = pending_request(&app);
     assert_ne!(second.version, first.version);
     rendered(&mut app, &second, 0, diff_with_lines_above(1), true);
-    assert_eq!(app.main.pending_request(), None);
+    assert_eq!(app.diffs.main().pending_request(), None);
     assert_eq!(renders(&snapshot(&mut app, vec![stamped(b" M", 3)])), []);
 }
 
@@ -2252,10 +2392,13 @@ fn carries_on_after_staging_that_changed_nothing() {
     rendered(&mut app, &render_request(&effects), 0, rows, true);
     key(&mut app, "<enter>");
     key(&mut app, "<space>");
-    assert!(app.carry_on.is_some());
+    assert!(app.diffs.is_carrying_on());
     app.update(Message::Core(Event::Staged(Ok(Vec::new()))));
     snapshot(&mut app, vec![stamped(b" M", 1)]);
-    assert!(app.carry_on.is_none(), "or nothing more could be staged");
+    assert!(
+        !app.diffs.is_carrying_on(),
+        "or nothing more could be staged"
+    );
 }
 
 #[test]
@@ -2275,7 +2418,7 @@ fn keeps_the_selected_line_where_it_is_as_the_context_changes() {
         selected(&app, PaneId::Main),
         Some((line35(3)..line35(3) + 1, LINE))
     );
-    let row_on_screen = line35(3) - app.main.offset();
+    let row_on_screen = line35(3) - app.diffs.main().offset();
     for (keys, context) in [(&["}"][..], 4), (&["{", "{"][..], 2)] {
         let mut effects = Vec::new();
         for label in keys {
@@ -2311,7 +2454,7 @@ fn keeps_the_selected_line_where_it_is_as_the_context_changes() {
             "-line35 at {context}"
         );
         assert_eq!(
-            app.main.offset(),
+            app.diffs.main().offset(),
             line.saturating_sub(row_on_screen),
             "on the same row, as far as the top allows"
         );
@@ -2528,7 +2671,7 @@ fn asks_then_discards_the_selected_line_and_carries_on_at_the_next_change() {
     );
     assert_eq!(key(&mut app, "<esc>"), []);
     assert!(
-        app.carry_on.is_none(),
+        !app.diffs.is_carrying_on(),
         "what is selected can still be staged"
     );
 
@@ -2710,7 +2853,7 @@ fn reads_more_as_it_scrolls() {
 #[test]
 fn reads_all_of_a_reviewed_files_diff_without_scrolling() {
     let mut app = app_with_review_files(&UNVIEWED);
-    let request = app.main.latest_request().expect("a diff").clone();
+    let request = app.diffs.main().latest_request().expect("a diff").clone();
     let mut height = 2 * app.page(PaneId::Main);
     let read = |app: &mut App, from, count| {
         app.update(Message::Rendered {
@@ -2743,7 +2886,7 @@ fn reads_all_of_a_reviewed_files_diff_without_scrolling() {
 #[test]
 fn counts_the_lines_of_a_reviewed_file() {
     let mut app = app_with_review_files(&UNVIEWED);
-    let request = app.main.latest_request().expect("a diff").clone();
+    let request = app.diffs.main().latest_request().expect("a diff").clone();
     let counted_diff = |request: &DiffRequest| CountedDiff {
         range: ("start".to_owned().into(), review_commits(7).head),
         ignore_whitespace: request.settings.ignore_whitespace,
@@ -2831,7 +2974,10 @@ fn cycles_on_from_the_focused_renderer_and_keeps_the_one_cycled_to() {
         &[false, true, false],
     );
     assert_eq!(
-        app.main.pending_request().map(|request| request.renderer),
+        app.diffs
+            .main()
+            .pending_request()
+            .map(|request| request.renderer),
         Some(Some(0))
     );
     assert_eq!(
@@ -2857,7 +3003,10 @@ fn cycles_on_from_the_focused_renderer_and_keeps_the_one_cycled_to() {
     assert_eq!(rendered_with(&key(&mut app, "\\")), Some(2));
     key(&mut app, "<esc>");
     assert_eq!(
-        app.main.pending_request().map(|request| request.renderer),
+        app.diffs
+            .main()
+            .pending_request()
+            .map(|request| request.renderer),
         Some(Some(2)),
         "git was chosen while focused, so it stays"
     );
@@ -3190,7 +3339,7 @@ fn stages_an_entity_or_a_unit_of_the_selected_line() {
         key(&mut app, "s"),
         stages(vec![file1_entity(DiffSide::Unstaged, LATE, &[])])
     );
-    app.carry_on = None;
+    app.diffs.stop_carrying_on();
     assert_eq!(
         key(&mut app, "u"),
         stages(vec![file1_entity(DiffSide::Unstaged, LATE, &[1])])
@@ -3206,7 +3355,7 @@ fn unstages_from_the_staged_pane() {
         key(&mut app, "<space>"),
         stages(vec![file1_entity(DiffSide::Staged, EARLY, &[1])])
     );
-    app.carry_on = None;
+    app.diffs.stop_carrying_on();
     assert_eq!(
         key(&mut app, "s"),
         stages(vec![file1_entity(DiffSide::Staged, EARLY, &[])])
@@ -3798,7 +3947,7 @@ fn long_entities(length: usize) -> Vec<Row> {
 fn on_screen(app: &App) -> Vec<String> {
     let page = app.page(PaneId::Main);
     (0..page)
-        .map_while(|row| app.main.line_at(row, page))
+        .map_while(|row| app.diffs.main().line_at(row, page))
         .map(|(row, _)| row.text.clone())
         .collect()
 }
@@ -3818,14 +3967,14 @@ fn keeps_the_heading_of_the_entity_at_the_top_in_view() {
         ("over the next one's rows", 70, "HEADING late", "late 7"),
     ];
     for (name, offset, first, second) in scenarios {
-        app.main.set_offset(offset);
+        app.diffs.main_mut().set_offset(offset);
         assert_eq!(on_screen(&app)[..2], [first, second], "{name}");
     }
     app.update(Message::Resize {
         width: 100,
         height: 5,
     });
-    app.main.set_offset(30);
+    app.diffs.main_mut().set_offset(30);
     assert!(app.page(PaneId::Main) < 4);
     assert_eq!(on_screen(&app)[0], "early 28", "too few rows to spare one");
 }
@@ -3835,7 +3984,11 @@ fn keeps_the_selected_line_clear_of_a_pinned_heading() {
     let mut app = focused_on(long_entities(60), true);
     app.config.gui.scroll_off_margin = 0;
     let selected_text = |app: &App| {
-        let cursor = app.main.selection().map(|selection| selection.cursor);
+        let cursor = app
+            .diffs
+            .main()
+            .selection()
+            .map(|selection| selection.cursor);
         cursor.and_then(|row| row_text(app, row)).expect("a line")
     };
     for (step, steps) in [("j", 125), ("k", 125), (".", 20), (",", 20)] {
@@ -3866,10 +4019,10 @@ fn pages_past_no_row_under_a_pinned_heading() {
 #[test]
 fn goes_to_a_pinned_heading_that_is_clicked() {
     let mut app = focused_on(long_entities(60), true);
-    app.main.set_offset(30);
+    app.diffs.main_mut().set_offset(30);
     let area = layout::inner(app.pane_area(PaneId::Main).expect("the main pane"));
     mouse(&mut app, Mouse::Click, area.x, area.y);
-    assert_eq!(app.main.offset(), 1);
+    assert_eq!(app.diffs.main().offset(), 1);
     assert_eq!(selected(&app, PaneId::Main), Some((1..2, LINE)));
     assert_eq!(on_screen(&app)[0], "HEADING early");
 }
@@ -3877,7 +4030,7 @@ fn goes_to_a_pinned_heading_that_is_clicked() {
 #[test]
 fn drags_to_the_rows_in_view_rather_than_to_a_pinned_heading() {
     let mut app = focused_on(long_entities(60), true);
-    app.main.set_offset(30);
+    app.diffs.main_mut().set_offset(30);
     let area = layout::inner(app.pane_area(PaneId::Main).expect("the main pane"));
     mouse(&mut app, Mouse::Click, area.x, area.y + 3);
     mouse(&mut app, Mouse::Drag, area.x, area.y);

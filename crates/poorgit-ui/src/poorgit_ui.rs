@@ -4,6 +4,7 @@ mod branches;
 mod command_log;
 mod commits;
 mod consumers;
+mod diffs;
 mod diffstat;
 mod drafts;
 mod emoji;

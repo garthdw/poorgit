@@ -306,7 +306,7 @@ pub(super) fn plain_rows(diff: &[(String, String)], banner: usize) -> Vec<Row> {
 }
 
 pub(super) fn row_text(app: &App, row: usize) -> Option<String> {
-    let main = app.main.shown()?;
+    let main = app.diffs.main().shown()?;
     Some(main.diff.rows().get(row)?.text.clone())
 }
 
@@ -317,7 +317,8 @@ pub(super) fn refresh(app: &mut App) -> DiffRequest {
 }
 
 pub(super) fn pending_request(app: &App) -> DiffRequest {
-    app.main
+    app.diffs
+        .main()
         .pending_request()
         .expect("a render under way")
         .clone()
@@ -2340,7 +2341,8 @@ pub(super) fn into_commit_file(app: &mut App, diff: &str) -> DiffRequest {
     let effects = key(app, "<enter>");
     assert!(app.main_focused(), "enter goes into the file's diff");
     let request = app
-        .main
+        .diffs
+        .main()
         .shown()
         .map(|shown| shown.diff.request.clone())
         .or_else(|| {
