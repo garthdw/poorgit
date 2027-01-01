@@ -95,7 +95,7 @@ impl App {
         if self.is_unfinished(|change| matches!(change, Change::Bisect(_))) {
             return self.refuse("Wait for the last step of the bisect, which may move it on");
         }
-        let in_commits = self.view(self.panels.focused()) == View::Commits;
+        let in_commits = self.focused_view() == View::Commits;
         let list = self.list(self.panels.focused());
         let selects_several = list.is_some_and(ListState::selects_several);
         let selected = self.selected_to_bisect();
@@ -145,7 +145,7 @@ impl App {
 
     /// The commit, branch or tag selected, by its hash or full ref name, and what to call it.
     fn selected_to_bisect(&self) -> Option<(String, String)> {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         if let Some((reference, name)) = self.selected_ref() {
             let kind = if view == View::Tags { "tag" } else { "branch" };
             return Some((reference, format!("{kind} '{name}'")));
@@ -222,7 +222,7 @@ impl App {
         };
         let is_found = matches!(bisect.state, BisectState::Found(_));
         let mut effects = Vec::new();
-        if bisect.is_searching() && self.view(self.panels.focused()) != View::Commits {
+        if bisect.is_searching() && self.focused_view() != View::Commits {
             effects = self.focus_commits(|_, _, _| {});
         }
         if is_found {

@@ -372,18 +372,17 @@ impl Panels {
         self.branch_commits = Some(shown);
     }
 
-    /// Takes in the commits `of` a branch or tag read again, at most `limit`, in a view `height`
-    /// rows tall, unless they have been closed.
+    /// Takes in the commits shown of a branch or tag as they were `read` again, at most `limit`,
+    /// in a view `height` rows tall.
     pub fn branch_commits_reloaded(
         &mut self,
-        of: &CommitsOf,
         read: GraphedCommits,
         limit: Option<usize>,
         height: usize,
         stack_branch_heads: HashSet<String>,
     ) {
         let shown = self.branch_commits.as_mut();
-        if let Some(shown) = shown.filter(|it| it.of == *of && !it.commits.has_more_than(limit)) {
+        if let Some(shown) = shown.filter(|it| !it.commits.has_more_than(limit)) {
             shown.reloaded(read, limit, height, stack_branch_heads);
         }
     }

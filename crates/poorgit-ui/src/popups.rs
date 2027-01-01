@@ -668,7 +668,7 @@ impl Popups {
     }
 
     /// Goes to an older or newer command in the shell prompt, if that is what is in use.
-    pub fn recall_shell_command(&mut self, older: bool) {
+    fn recall_shell_command(&mut self, older: bool) {
         if let Some(Asking {
             popup:
                 Popup::Prompt {

@@ -827,7 +827,7 @@ impl App {
     /// lazygit's `CopyRange`: copies the selected commits, or uncopies them if all are copied,
     /// starting afresh when copying from another list, or once the last copied were pasted.
     pub(super) fn copy_commits(&mut self) {
-        let from = self.view(self.panels.focused());
+        let from = self.focused_view();
         if self.copied.from != Some(from) || self.copied.pasted {
             self.copied = Copied {
                 from: Some(from),
@@ -1314,7 +1314,7 @@ impl App {
         let moved = isize::try_from(start).unwrap_or(isize::MAX)
             - isize::try_from(drag.start).unwrap_or(isize::MAX);
         if moved != 0 {
-            (self.panels.commit_selection_mut()).shift(moved, len, height);
+            self.panels.commit_selection_mut().shift(moved, len, height);
         }
         let destination = Destination {
             index: destination.index.saturating_add_signed(moved),
@@ -1328,7 +1328,7 @@ impl App {
     /// selected one of its files.
     pub(super) fn show_selected_commit(&mut self) -> Vec<Effect> {
         let renderer = self.rendering_renderer();
-        let shown = match (self.view(self.panels.focused()), self.panels.commit_files()) {
+        let shown = match (self.focused_view(), self.panels.commit_files()) {
             (View::Reflog, _) => self.panels.reflog().selected().map(|entry| {
                 let source = Source::Commit(entry.hash.clone());
                 (BString::default(), Vec::new(), source)
@@ -1573,7 +1573,7 @@ impl App {
     }
 
     pub(super) fn open_commit_in_browser(&mut self) -> Vec<Effect> {
-        let hash = self.selected_hash(self.view(self.panels.focused()));
+        let hash = self.selected_hash(self.focused_view());
         // Some todo items of a rebase have no commit.
         let Some(hash) = hash.filter(|hash| !hash.is_empty()) else {
             return vec![];

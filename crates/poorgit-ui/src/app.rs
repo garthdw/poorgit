@@ -31,9 +31,7 @@ use poorgit_diff::{CustomPatch, ToggledFile};
 use poorgit_filetree::{FileTree, Layout, Options, SortOrder};
 use poorgit_git::bstr::BString;
 use poorgit_git::command_log::Logged;
-use poorgit_git::{
-    Commit as GitCommit, LineCounts, Operation, RecentRepository, Remote, RemoteBranch,
-};
+use poorgit_git::{Commit as GitCommit, Operation, RecentRepository, Remote, RemoteBranch};
 use poorgit_graph::Symbols;
 use poorgit_hosting::forge::Forges;
 use poorgit_renderer::Update;
@@ -861,7 +859,7 @@ impl App {
     /// action it is for, as lazygit's `LogAction` labels the commands that follow.
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         let focused_pane = self.focused_pane();
-        let side_view = (self.panels.focused(), self.view(self.panels.focused()));
+        let side_view = (self.panels.focused(), self.focused_view());
         let panel_heights = self.panel_heights();
         let typed = matches!(
             message,
@@ -917,7 +915,7 @@ impl App {
             // Stacked, the focused pane is the taller one.
             effects.extend(self.read_to_pane_heights());
         }
-        if (self.panels.focused(), self.view(self.panels.focused())) != side_view {
+        if (self.panels.focused(), self.focused_view()) != side_view {
             self.panels.scroll_to_start_of_lines();
         }
         // As lazygit, a diff's search ends once it loses focus.
@@ -1224,8 +1222,8 @@ impl App {
             || self.repository.bisect() != bisect.as_ref();
         let heights = self.panel_heights();
         let ordering = self.panels.refreshed(snapshot, heights);
-        let stack_branch_heads = self
-            .stack_branch_heads_in(&self.panels.log().all().listed.items, self.current_branch());
+        let stack_branch_heads =
+            self.stack_branch_heads_in(&self.all_commits().listed.items, self.current_branch());
         self.panels.log_mut().mark_stack(stack_branch_heads);
         self.bisect_refreshed(bisect);
         self.diffs.refreshed();
@@ -1242,10 +1240,10 @@ impl App {
         effects.extend(compared.map(Comparison::find_commit));
         effects.extend(self.follow_amended_commit());
         effects.extend(self.follow_marked_base());
-        if self.panels.log().filter().is_none() {
+        if self.log_filter().is_none() {
             effects.extend(self.go_to_awaited_match(View::Commits));
         }
-        if (self.panels.log()).must_read_again(log_may_have_changed) {
+        if self.panels.log().must_read_again(log_may_have_changed) {
             effects.extend(self.refresh_filtered());
             // As lazygit refreshes its sub-commits.
             effects.extend(
@@ -1361,6 +1359,11 @@ impl App {
         self.repository.operation()
     }
 
+    /// The view that the side panel last focused shows.
+    pub fn focused_view(&self) -> View {
+        self.view(self.panels.focused())
+    }
+
     /// What `panel` shows.
     pub fn view(&self, panel: Panel) -> View {
         match panel {
@@ -1439,7 +1442,7 @@ impl App {
     /// The row that going to the bottom of the focused panel's list selects: in commits, the
     /// end of the section the selection is in.
     fn bottom_row(&self) -> usize {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         match self.commits_in(view) {
             Some(commits) => commits.section_end(self.local_from(view)),
             None => self.list_len(self.panels.focused()).saturating_sub(1),
@@ -1493,11 +1496,6 @@ impl App {
     /// The icons for files, unless `gui.showFileIcons` turns them off.
     pub fn file_icons(&self) -> Option<Icons> {
         self.icons().filter(|_| self.config.gui.show_file_icons)
-    }
-
-    /// How many lines the diff in `pane` adds and deletes, once they are counted.
-    pub fn shown_line_counts(&self, pane: PaneId) -> Option<LineCounts> {
-        self.diffs.line_counts(pane)
     }
 
     /// With focus in a diff pane that is left with nothing to act on, moves it to the one pane

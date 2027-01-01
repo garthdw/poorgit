@@ -495,8 +495,8 @@ impl Reviews {
         of_other
     }
 
-    /// Lists the commits whose changes are shown of the pull request whose files are open, in a view `height` rows tall.
-    /// The last ones stay while newer ones are fetched.
+    /// Lists the commits whose changes are shown of the pull request whose files are open, in a
+    /// view `height` rows tall. The last ones stay while newer ones are fetched.
     pub fn list_commits(&mut self, height: usize) {
         let Some((files, review)) = self.files_in_review() else {
             return;

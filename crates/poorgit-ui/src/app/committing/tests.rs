@@ -236,7 +236,7 @@ fn selects_the_commit_that_the_changes_belong_to() {
     );
     let effects = app.update(found(false, true, "c1"));
     assert!(!stages(&effects));
-    assert_eq!(app.view(app.panels.focused()), View::Commits);
+    assert_eq!(app.focused_view(), View::Commits);
     assert_eq!(app.panels.commits().listed.list.selected, 1);
 
     key(&mut app, "2");

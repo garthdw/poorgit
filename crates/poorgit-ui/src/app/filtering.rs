@@ -20,7 +20,7 @@ impl App {
     /// lazygit's `FilteringMenuAction`.
     pub(super) fn open_filter_menu(&mut self) {
         let mut offered = Vec::new();
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::Files | View::CommitFiles => offered.extend(
                 (self.focused_node().map(|node| node.path().to_owned()))
                     .filter(|path| !path.is_empty() && path != ".")
@@ -129,8 +129,7 @@ impl App {
 
     /// Whether commit `hash` is among those read, listed or not.
     pub(super) fn is_known_commit(&self, hash: &str) -> bool {
-        let mut all = self.all_commits().listed.items.iter();
-        all.any(|commit| commit.hash == hash) || self.position_of(hash).is_some()
+        self.all_commits().position_of(hash).is_some() || self.position_of(hash).is_some()
     }
 
     pub(super) fn filtered_commits_loaded(
@@ -141,20 +140,18 @@ impl App {
     ) -> Vec<Effect> {
         let height = self.panel_height(Panel::Commits);
         let was_applying = self.panels.log().is_applying_filter();
-        let Some((taken_in, stale)) =
-            (self.panels.log_mut()).filtered(filter, limit, result, height)
-        else {
+        let Some(filtered) = (self.panels.log_mut()).filtered(filter, limit, result, height) else {
             return vec![];
         };
         if was_applying {
             self.statuses.stop(APPLYING_FILTER);
         }
-        if let Err(error) = taken_in {
+        if let Some(error) = filtered.error {
             self.notice = Some(error);
         }
         let mut effects = self.show_selected_diff();
         effects.extend(self.go_to_awaited_match(View::Commits));
-        if stale {
+        if filtered.is_stale {
             effects.extend(self.refresh_filtered());
         }
         effects
@@ -201,7 +198,7 @@ impl App {
                 | RebaseAction::Fixup
                 | RebaseAction::MoveDown
                 | RebaseAction::MoveUp,
-            ) if self.view(self.panels.focused()) == View::Commits => {
+            ) if self.focused_view() == View::Commits => {
                 "This is about the commit next to the selected one"
             }
             Action::Commit(CommitAction::BisectOptions) => "A bisect goes from commit to commit",

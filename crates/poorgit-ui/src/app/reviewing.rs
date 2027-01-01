@@ -138,7 +138,7 @@ impl App {
 
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
-        self.view(self.panels.focused()).is_of_reviews()
+        self.focused_view().is_of_reviews()
     }
 
     /// Whether the commits panel lists the commits of a pull request, as its files are open.
@@ -171,9 +171,8 @@ impl App {
 
     /// The tab of the pull request selected to review that the main pane shows, if it is over one.
     pub fn review_tab(&self) -> Option<reviews::Tab> {
-        (self.view(self.panels.focused()) == View::PullRequests
-            && self.reviews.list().selected().is_some())
-        .then_some(self.reviews.tab())
+        (self.focused_view() == View::PullRequests && self.reviews.list().selected().is_some())
+            .then_some(self.reviews.tab())
     }
 
     /// The tab shown in place of a diff, if one is.
@@ -498,9 +497,7 @@ impl App {
 
     /// Asks for a comment on the selected lines, change unit or entity of the pull request's diff.
     fn comment_in_review(&mut self) -> Vec<Effect> {
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return vec![];
         };
         let Some(review) = self.under_review(&shown.diff.request.source) else {
@@ -643,9 +640,7 @@ impl App {
         if self.review_page() == Some(reviews::Tab::Comments) {
             return self.selected_item_thread().into_iter().collect();
         }
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return Vec::new();
         };
         let lines = shown.diff_lines();
@@ -667,9 +662,7 @@ impl App {
         let Some(pull_request) = self.reviews.list().selected().cloned() else {
             return vec![];
         };
-        let (Some(selection), Some(shown)) =
-            (self.diffs.main().selection(), self.diffs.main().shown())
-        else {
+        let Some((selection, shown)) = self.diffs.main().selected() else {
             return vec![];
         };
         let lines = shown.diff_lines();

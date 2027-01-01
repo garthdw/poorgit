@@ -230,11 +230,9 @@ impl Diffs {
         if (self.conflicts.shown()).is_some_and(|merge| merge.picker.path != path) {
             self.conflicts.stop_showing();
         }
-        self.sides = Sides {
-            unstaged: true,
-            staged: false,
-        };
-        self.clear()
+        let mut effects = self.main.clear();
+        effects.extend(self.show_main_only());
+        effects
     }
 
     /// Shows the conflicts in `content`, read from the file at `path`, in a view `page` rows tall,

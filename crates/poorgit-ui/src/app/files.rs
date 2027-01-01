@@ -371,7 +371,7 @@ impl App {
             (Err(error), _) => return self.refuse(&error),
         };
         let page = self.page(PaneId::Main);
-        if (self.diffs).conflicts_read(path, content, marker_size, page) {
+        if self.diffs.conflicts_read(path, content, marker_size, page) {
             return vec![];
         }
         self.show_selected_diff()
@@ -448,7 +448,7 @@ impl App {
     /// choose from, or if one deleted or moved it, lazygit's keeping or deleting it, the likelier
     /// first.
     pub(super) fn open_unmarked_menu(&mut self) -> bool {
-        let selects_one = self.view(self.panels.focused()) == View::Files
+        let selects_one = self.focused_view() == View::Files
             && !self.main_focused()
             && !self.panels.files_list().selects_several();
         let Some(file) = self.selected_conflict().filter(|_| selects_one) else {
@@ -550,7 +550,7 @@ impl App {
 
     /// Those of the focused panel's selected rows that are files.
     pub(super) fn selected_files(&self) -> Vec<&File> {
-        let Some((tree, list)) = self.tree(self.view(self.panels.focused())) else {
+        let Some((tree, list)) = self.tree(self.focused_view()) else {
             return Vec::new();
         };
         let selected = list.selected_range();
@@ -567,7 +567,7 @@ impl App {
         let commit_files = self
             .panels
             .commit_files()
-            .filter(|_| self.view(self.panels.focused()) == View::CommitFiles)?;
+            .filter(|_| self.focused_view() == View::CommitFiles)?;
         Some(self.of_diff(FileVersion::Commit(commit_files.hash.clone())))
     }
 
@@ -715,7 +715,7 @@ impl App {
     /// Whether the main pane shows the files panel's selected changes, rather than what the
     /// commits panel has selected.
     pub(super) fn diffs_files(&self) -> bool {
-        match self.view(self.panels.focused()) {
+        match self.focused_view() {
             View::Files => true,
             View::Status => !self.shows_all_branches_log(),
             _ => false,
@@ -730,7 +730,7 @@ impl App {
 
     /// What `ToggleTreeView` lays the focused panel's files out as.
     pub(super) fn next_layout(&self) -> Option<Layout> {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         let (tree, _) = self.tree(view)?;
         let can_order = self.config.git.file_orderer().is_some();
         Some(match tree.layout() {
@@ -743,7 +743,7 @@ impl App {
         let Some(layout) = self.next_layout() else {
             return vec![];
         };
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         if view == View::Files {
             return self.lay_out_files(layout);
         }
@@ -843,7 +843,7 @@ impl App {
                 self.put_in_order(view, paths.clone());
             }
         }
-        if self.range_of(self.view(self.panels.focused())).is_some() {
+        if self.range_of(self.focused_view()).is_some() {
             self.show_selected_diff()
         } else {
             vec![]
@@ -854,7 +854,7 @@ impl App {
     /// shown, and in view.
     pub(super) fn change_tree(&mut self, change: impl FnOnce(&mut FileTree)) -> Vec<Effect> {
         let height = self.panel_height(self.panels.focused());
-        let Some((tree, list)) = self.tree_mut(self.view(self.panels.focused())) else {
+        let Some((tree, list)) = self.tree_mut(self.focused_view()) else {
             return vec![];
         };
         rebuild_tree_in_view(tree, list, height, change);
@@ -881,7 +881,7 @@ impl App {
 
     /// The file or directory selected in the focused panel, if it shows a tree of files.
     pub(super) fn focused_node(&self) -> Option<&Node> {
-        let (tree, list) = self.tree(self.view(self.panels.focused()))?;
+        let (tree, list) = self.tree(self.focused_view())?;
         Some(tree.rows().get(list.selected)?.node)
     }
 
@@ -942,7 +942,7 @@ impl App {
 
     pub(super) fn toggle_directory(&mut self) {
         let height = self.panel_height(self.panels.focused());
-        if let Some((tree, list)) = self.tree_mut(self.view(self.panels.focused())) {
+        if let Some((tree, list)) = self.tree_mut(self.focused_view()) {
             tree.toggle_collapsed(list.selected);
             list.scroll_to_selection(tree.row_count(), height);
         }

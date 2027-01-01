@@ -50,7 +50,7 @@ impl App {
     /// lazygit's `handleCopySelectedSideContextItemToClipboard`: the name, path or hash of what
     /// is selected in the focused panel.
     pub(super) fn copy_selected(&self) -> Vec<Effect> {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         let text = match view {
             View::Files | View::CommitFiles | View::ReviewFiles => {
                 self.focused_node().map(|node| node.path().to_string())
@@ -81,7 +81,7 @@ impl App {
 
     /// lazygit's `copyCommitAttribute`.
     pub(super) fn open_copy_commit_menu(&mut self) {
-        let hash = self.selected_hash(self.view(self.panels.focused()));
+        let hash = self.selected_hash(self.focused_view());
         // Some todo items of a rebase have no commit.
         let Some(hash) = hash.filter(|hash| !hash.is_empty()).map(str::to_owned) else {
             return;
@@ -125,7 +125,7 @@ impl App {
 
     /// lazygit's `openCopyMenu` of the files, a commit's too.
     pub(super) fn open_copy_file_menu(&mut self) {
-        let view = self.view(self.panels.focused());
+        let view = self.focused_view();
         let Some((tree, list)) = self.tree(view) else {
             return;
         };
@@ -218,7 +218,7 @@ impl App {
     fn diff_lines_to_copy(&self) -> Result<Effect, String> {
         const NOTHING: &str = "Nothing in the selection could be found in the diff";
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
+        let Some((selection, shown)) = pane.selected() else {
             return Err(NOTHING.into());
         };
         if pane.selects_unread() {

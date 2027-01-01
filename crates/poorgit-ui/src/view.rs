@@ -361,8 +361,7 @@ fn mode_hints(app: &App) -> Vec<(&'static str, Option<String>, Style)> {
     }
     let keys = &app.config.keybinding;
     let palette = app.theme.palette;
-    let in_commits =
-        app.panels.focus() == Focus::SidePanel && app.view(app.panels.focused()) == View::Commits;
+    let in_commits = app.panels.focus() == Focus::SidePanel && app.focused_view() == View::Commits;
     let pastes = in_commits && !app.copied.shown().is_empty();
     [
         app.patch.is_some().then_some((
@@ -618,7 +617,7 @@ fn pane_title(app: &App, pane: PaneId) -> Line<'static> {
 /// How many lines the diff in `pane` adds and deletes, once they are counted.
 fn line_count_spans(app: &App, pane: PaneId) -> Vec<Span<'static>> {
     let palette = app.theme.palette;
-    app.shown_line_counts(pane).map_or_else(Vec::new, |counts| {
+    app.diffs.line_counts(pane).map_or_else(Vec::new, |counts| {
         vec![
             Span::styled(format!("+{}", counts.added), palette.green),
             Span::raw(" "),

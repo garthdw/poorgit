@@ -26,6 +26,12 @@ pub struct CommitList {
 }
 
 impl CommitList {
+    /// The place of commit `hash` among those read.
+    pub fn position_of(&self, hash: &str) -> Option<usize> {
+        let mut commits = self.listed.items.iter();
+        commits.position(|commit| commit.hash == hash)
+    }
+
     /// Whether it has commits that reading at most `limit` leaves out, as when that was asked for
     /// before all of them were.
     pub fn has_more_than(&self, limit: Option<usize>) -> bool {

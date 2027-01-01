@@ -663,7 +663,7 @@ pub(super) fn order_files(app: &mut App) {
 
 /// The files of the focused panel in the order of their rows, and which is selected.
 pub(super) fn listed_paths(app: &App) -> (Vec<String>, usize) {
-    let (tree, list) = app.tree(app.view(app.panels.focused())).unwrap();
+    let (tree, list) = app.tree(app.focused_view()).unwrap();
     let files = tree.root().files().map(|file| file.path.to_string());
     (files.collect(), list.selected)
 }
@@ -2378,9 +2378,7 @@ pub(super) fn patched_app() -> App {
 }
 
 pub(super) fn file_rows(app: &App) -> Vec<String> {
-    let tree = app
-        .tree(app.view(app.panels.focused()))
-        .map(|(tree, _)| tree.rows());
+    let tree = app.tree(app.focused_view()).map(|(tree, _)| tree.rows());
     tree.into_iter()
         .flatten()
         .map(|row| row.node.path().to_string())

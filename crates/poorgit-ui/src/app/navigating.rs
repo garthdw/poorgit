@@ -220,7 +220,7 @@ impl App {
         panel: Panel,
         change: impl FnOnce(&mut ListState, usize, usize),
     ) -> Vec<Effect> {
-        let (left, diffed_files) = (self.view(self.panels.focused()), self.diffs_files());
+        let (left, diffed_files) = (self.focused_view(), self.diffs_files());
         let left_main = self.release_main();
         self.leave_command_log();
         self.panels.focus_panel(panel);
@@ -275,7 +275,7 @@ impl App {
             self.reviews.show_tab(tab);
             return vec![];
         }
-        if !(self.panels).cycle_tab(forward, self.capabilities.reviews) {
+        if !self.panels.cycle_tab(forward, self.capabilities.reviews) {
             return vec![];
         }
         let mut effects = self.show_selected_diff();
