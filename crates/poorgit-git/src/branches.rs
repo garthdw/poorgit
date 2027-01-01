@@ -394,34 +394,8 @@ impl RepoBranches<'_> {
         let head = &refs.head;
         let unborn = refs.unborn_branch();
         let refs = &refs.map;
-        let commit_graph = self.repo.gix.commit_graph_if_enabled()?;
-        // Without a commit-graph, counting in a graph of commits walks to the first one, which
-        // takes far longer than the walks for branches close to their upstreams.
-        let mut graph = commit_graph
-            .as_ref()
-            .map(|commit_graph| {
-                self.repo
-                    .gix
-                    .revision_graph_with_commit_graph(Some(commit_graph))
-            })
-            .transpose()?;
-        let mut ahead_and_behind = |tip: ObjectId, upstream: ObjectId| -> Result<_> {
-            let Some(graph) = &mut graph else {
-                return Ok((
-                    self.repo.history().reachable([tip], &[upstream])?.len(),
-                    self.repo.history().reachable([upstream], &[tip])?.len(),
-                ));
-            };
-            let counts = self.repo.gix.ahead_behind_counts_with_graph(
-                tip,
-                upstream,
-                graph,
-                gix::revision::plumbing::ahead_behind_counts::Options {
-                    require_exact: true,
-                },
-            )?;
-            Ok((counts.ahead, counts.behind))
-        };
+        // Shared by the branches, which then read a commit that several of them have only once.
+        let mut graph = self.repo.gix.revision_graph()?;
         let mut branches = Vec::new();
         let tips = refs.iter().map(|(name, &id)| (name, Some(id)));
         for (name, id) in tips.chain(unborn.iter().map(|name| (name, None))) {
@@ -437,7 +411,15 @@ impl RepoBranches<'_> {
                     None => UpstreamStatus::Gone,
                     Some(&tracked) => {
                         let (ahead, behind) = match id {
-                            Some(id) => ahead_and_behind(id, tracked)?,
+                            Some(id) => {
+                                let counts = self.repo.gix.ahead_behind_counts_with_graph(
+                                    id,
+                                    tracked,
+                                    &mut graph,
+                                    Default::default(),
+                                )?;
+                                (counts.ahead, counts.behind)
+                            }
                             None => (0, self.repo.history().reachable([tracked], &[])?.len()),
                         };
                         UpstreamStatus::Tracking { ahead, behind }
@@ -609,9 +591,10 @@ impl RepoBranches<'_> {
         let Some(merge_base) = self.repo.gix.merge_base(tip, main_tip)? else {
             return Ok(None);
         };
+        let counts = (self.repo.gix).ahead_behind_counts(tip, main_tip, Default::default())?;
         Ok(Some(MainComparison {
-            ahead: self.repo.history().reachable([tip], &[main_tip])?.len(),
-            behind: self.repo.history().reachable([main_tip], &[tip])?.len(),
+            ahead: counts.ahead,
+            behind: counts.behind,
             main,
             merge_base: merge_base.to_string(),
             tip: tip.to_string(),

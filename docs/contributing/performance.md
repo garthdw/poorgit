@@ -123,9 +123,10 @@ files 171 ms. The times below are from when each was fixed; [Results](#results) 
   ms, now 1.1 ms).
 - Each branch's commits ahead and behind took a walk each way from its tip and its upstream's.
   Branches now share one graph of the commits walked: nineteen of them tracking a main branch that
-  had moved on took 31 ms, now 3 ms, and the refresh 51 ms, now 22 ms. Only with a commit-graph,
-  though, which `git gc` and `git maintenance` write: without one, gix counts by walking to the
-  first commit, 187 ms for branches that the two walks take 6 ms for.
+  had moved on took 31 ms, now 3 ms, and the refresh 51 ms, now 22 ms. Without a commit-graph,
+  which `git gc` and `git maintenance` write, gix has to be let stop at a commit date, as git does,
+  or it walks to the first commit. Listing the bench repository's branches without one took 639
+  ms with the two walks, now 34 ms.
 - The renderer rebuilt every row of the terminal after each read from the pty, which made reading
   a diff quadratic: 6,500 rows took 5.5 s. It builds only the rows new since the last read (68 ms).
 - Decoding took 141 ms of the 148 ms that reading all 40k commits did. `Repo` keeps what it has
