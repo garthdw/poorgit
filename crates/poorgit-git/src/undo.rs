@@ -159,15 +159,16 @@ impl RepoUndo<'_> {
 }
 
 /// lazygit's patterns for the reflog entries it recognises.
-static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
-    Some(Patterns {
-        checkout: Regex::new(r"^checkout: moving from ([\S]+) to ([\S]+)").ok()?,
+static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| {
+    Patterns {
+        checkout: Regex::new(r"^checkout: moving from ([\S]+) to ([\S]+)")
+            .expect("the pattern is valid"),
         // A pull that rebases begins with its arguments, and one continued ends as a rebase. The
         // first step named is git's, as the commit's subject follows it. A commit that a rebase
         // keeps as it is has no step named, and a pull that is no rebase does a `Fast-forward`.
         rebase_step: Regex::new(r"^(?:rebase|pull)\b.*?(?: \(([\w-]+)\): |: fast-forward$)")
-            .ok()?,
-    })
+            .expect("the pattern is valid"),
+    }
 });
 
 struct Patterns {
@@ -206,7 +207,6 @@ pub fn redo(reflog: &[ReflogEntry]) -> Option<Step> {
 /// or none at all. A rebase under way looks finished where it has got to, as one of a detached
 /// `HEAD` is.
 fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> Option<Action> {
-    let patterns = PATTERNS.as_ref()?;
     let mut counter = 0;
     let mut rebase_finished: Option<&str> = None;
     // Renaming the checked-out branch records that it was gone in between.
@@ -220,7 +220,7 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
             .map_or_else(String::new, |entry| entry.hash.clone());
         let to = entry.hash.clone();
         let message = entry.message.as_str();
-        let rebase_step = patterns
+        let rebase_step = PATTERNS
             .rebase_step
             .captures(message)
             .map(|captures| captures.get(1).map_or("", |step| step.as_str()));
@@ -243,7 +243,7 @@ fn find_action(reflog: &[ReflogEntry], wanted: impl Fn(i64) -> Option<bool>) -> 
                 continue;
             }
             (Kind::Move, from, to)
-        } else if let Some(captures) = patterns.checkout.captures(message) {
+        } else if let Some(captures) = PATTERNS.checkout.captures(message) {
             (
                 Kind::Checkout,
                 captures.get(1)?.as_str().to_owned(),
@@ -507,7 +507,7 @@ mod tests {
     fn says_where_changes_are_that_it_could_not_put_back() -> Result<()> {
         let (dir, repo) = with_a_stash()?;
         std::fs::write(dir.path().join("file"), "mine\n")?;
-        let failed =
+        let failed: Result<()> =
             repo.stash()
                 .with_auto_stash("Auto-stashing changes for undoing to HEAD", || {
                     std::fs::write(dir.path().join("file"), "theirs\n")?;

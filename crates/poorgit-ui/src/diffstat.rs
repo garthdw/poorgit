@@ -15,8 +15,8 @@ pub const SCHEMES: [&str; 2] = ["lazygit-diff-file://", "poorgit-diff-file://"];
 /// A line of a diffstat: the file's name, padded out to the longest, then the number of lines
 /// it changes, or `Bin` for a binary file. The name is greedy, so that a name containing ` | `
 /// itself ends at the last separator.
-static ENTRY: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"^ (.*[^ ]) +\| +(?:Bin|\d+)").ok());
+static ENTRY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^ (.*[^ ]) +\| +(?:Bin|\d+)").expect("the pattern is valid"));
 
 /// Links the file name of each entry of the diffstat `rows` open with, if they open with one.
 /// The diffstat ends at the first line that is no entry of it, and the diff proper begins at
@@ -49,7 +49,7 @@ fn entry(line: &str) -> Option<(usize, usize)> {
     if !line.starts_with(' ') || !line.contains('|') {
         return None;
     }
-    let name = ENTRY.as_ref()?.captures(line)?.get(1)?;
+    let name = ENTRY.captures(line)?.get(1)?;
     Some((name.start(), name.end()))
 }
 

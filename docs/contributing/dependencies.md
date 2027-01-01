@@ -53,7 +53,8 @@ A dependency is added with `cargo add` at its latest version with the first code
 | Directories | `dirs` | `poorgit-platform`, `poorgit-claude` | The config, state and cache directories, and the home directory that Claude Code's sessions are under. |
 | Patterns | `regex` | Several crates | Mostly what git prints, such as hunk headers and reflog messages. |
 | Temporary files | `tempfile` | Several crates | Such as a copy of the index, or what an editor run in the background prints, kept off the screen. |
-| Errors | `anyhow` | Most crates | |
+| Errors | `anyhow` | Most crates | For what can only be shown. |
+| Typed errors | `thiserror` | `poorgit-git`, `poorgit-hosting` | For what a caller can act on, such as a checkout that would lose changes. |
 
 ## Tests and benchmarks
 
