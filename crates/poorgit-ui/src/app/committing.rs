@@ -24,8 +24,9 @@ use super::mouse::Drag;
 use super::patching::FilesFor;
 use super::popups::menu_items;
 use super::{
-    Action, App, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, Effect, FIND_FIXUP_BASE,
-    LOAD_ALL_COMMITS_MARGIN, Mode, View, abort_title, first_row_shown, options_titles,
+    Action, App, BranchAction, BranchCommits, CONFLICTS, CommitRow, CommitsTab, Copied, CopyAction,
+    DiffAction, Effect, FIND_FIXUP_BASE, LOAD_ALL_COMMITS_MARGIN, Mode, PullRequestAction,
+    TagAction, View, abort_title, first_row_shown, options_titles,
 };
 use crate::autoscroll::Autoscroll;
 use crate::commits::{self, CommitList};
@@ -92,7 +93,142 @@ impl DraggedCommit {
     }
 }
 
+/// What a key does to make a commit, or with the selected ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitAction {
+    Create,
+    CreateWithoutHooks,
+    CreateInEditor,
+    AmendLast,
+    FindFixupBase,
+    OpenFiles,
+    /// Offers to check out the selected commit, or a branch at it.
+    Checkout,
+    Copy,
+    Paste,
+    ResetCopied,
+    Revert,
+    OpenInBrowser,
+    /// How the commits are listed.
+    LogOptions,
+    BisectOptions,
+}
+
+impl CommitAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            CommitAction::Create => "Commit",
+            CommitAction::CreateWithoutHooks => "Commit changes without pre-commit hook",
+            CommitAction::AmendLast => "Amend last commit",
+            CommitAction::CreateInEditor => "Commit changes using git editor",
+            CommitAction::FindFixupBase => FIND_FIXUP_BASE,
+            CommitAction::OpenFiles => "View files",
+            CommitAction::Checkout => "Checkout",
+            CommitAction::Copy => "Copy (cherry-pick)",
+            CommitAction::Paste => "Paste (cherry-pick)",
+            CommitAction::ResetCopied => "Reset copied (cherry-picked) commits selection",
+            CommitAction::Revert => "Revert",
+            CommitAction::OpenInBrowser => "Open commit in browser",
+            CommitAction::LogOptions => "View log options",
+            CommitAction::BisectOptions => "View bisect options",
+        }
+    }
+}
+
+/// What a key does that rewrites commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebaseAction {
+    SquashDown,
+    Fixup,
+    Edit,
+    Drop,
+    Pick,
+    Options,
+    Reword,
+    RewordInEditor,
+    SetFixupMessage,
+    CreateFixupCommit,
+    SquashAbove,
+    MoveDown,
+    MoveUp,
+    AmendTo,
+    AmendAttribute,
+    QuickStart,
+    MarkBase,
+}
+
+impl RebaseAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            RebaseAction::AmendAttribute => "Amend commit attribute",
+            RebaseAction::Drop => "Drop",
+            RebaseAction::SquashDown => "Squash",
+            RebaseAction::Fixup => "Fixup",
+            RebaseAction::Edit => "Edit (start interactive rebase)",
+            RebaseAction::Pick => "Pick",
+            RebaseAction::Options => "View merge/rebase options",
+            RebaseAction::Reword => "Reword",
+            RebaseAction::RewordInEditor => "Reword with editor",
+            RebaseAction::SetFixupMessage => "Set fixup message",
+            RebaseAction::CreateFixupCommit => "Create fixup commit",
+            RebaseAction::SquashAbove => "Apply fixup commits",
+            RebaseAction::MoveDown => "Move commit down one",
+            RebaseAction::MoveUp => "Move commit up one",
+            RebaseAction::AmendTo => "Amend",
+            RebaseAction::QuickStart => "Start interactive rebase",
+            RebaseAction::MarkBase => "Mark as base commit for rebase",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_commit(&mut self, action: CommitAction) -> Vec<Effect> {
+        match action {
+            CommitAction::Create => return self.commit(Commit::Message { skip_hooks: false }),
+            CommitAction::CreateWithoutHooks => {
+                return self.commit(Commit::Message { skip_hooks: true });
+            }
+            CommitAction::CreateInEditor => return self.commit(Commit::InEditor),
+            CommitAction::FindFixupBase => return vec![Effect::Core(Command::FindFixupBase)],
+            CommitAction::AmendLast => return self.amend_last_commit(),
+            CommitAction::OpenFiles => return self.open_commit_files(),
+            CommitAction::Checkout => self.offer_commit_checkout(),
+            CommitAction::OpenInBrowser => return self.open_commit_in_browser(),
+            CommitAction::LogOptions => self.open_log_menu(),
+            CommitAction::BisectOptions => return self.open_bisect_menu(),
+            CommitAction::Copy => self.copy_commits(),
+            CommitAction::Paste => self.paste_commits(),
+            CommitAction::ResetCopied => self.copied = Copied::default(),
+            CommitAction::Revert => return self.revert_commits(),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_rebase(&mut self, action: RebaseAction) -> Vec<Effect> {
+        match action {
+            RebaseAction::SquashDown
+            | RebaseAction::Fixup
+            | RebaseAction::Edit
+            | RebaseAction::Drop
+            | RebaseAction::Pick => return self.rebase_commit(action),
+            RebaseAction::Reword | RebaseAction::RewordInEditor => {
+                return self.reword(action == RebaseAction::RewordInEditor);
+            }
+            RebaseAction::MoveDown | RebaseAction::MoveUp => {
+                return self.move_commit(action == RebaseAction::MoveDown);
+            }
+            RebaseAction::SetFixupMessage => return self.set_fixup_message(),
+            RebaseAction::CreateFixupCommit => self.open_fixup_menu(),
+            RebaseAction::SquashAbove => return self.squash_above(),
+            RebaseAction::AmendTo => return self.amend_to(),
+            RebaseAction::QuickStart => return self.quick_start_rebase(),
+            RebaseAction::Options => return self.open_rebase_options(),
+            RebaseAction::AmendAttribute => return self.amend_attribute(),
+            RebaseAction::MarkBase => self.mark_rebase_base(),
+        }
+        vec![]
+    }
+
     pub(super) fn load_message(&mut self, hash: String, then: MessageFor) -> Effect {
         let id = self.asked_messages.ask(then);
         Effect::Core(Command::LoadCommitMessage { id, hash })
@@ -335,7 +471,7 @@ impl App {
     /// Acts on the selected commits as lazygit's commits panel does: while rebasing, by giving
     /// their todos the action's command, and otherwise by starting an interactive rebase that
     /// does.
-    pub(super) fn rebase_commit(&mut self, action: Action) -> Vec<Effect> {
+    pub(super) fn rebase_commit(&mut self, action: RebaseAction) -> Vec<Effect> {
         let range = self.commits.listed.list.selected_range();
         let command = rebase_command(action);
         let edit = |flag: &str| self.commit_rules().edit_op(&range, command, flag);
@@ -1682,112 +1818,168 @@ impl App {
         let mut view_keys = vec![
             (
                 &keys.commits.squash_down,
-                Action::SquashDown,
+                Action::Rebase(RebaseAction::SquashDown),
                 Some("Squash"),
             ),
             (
                 &keys.commits.mark_commit_as_fixup,
-                Action::Fixup,
+                Action::Rebase(RebaseAction::Fixup),
                 Some("Fixup"),
             ),
-            (&keys.commits.rename_commit, Action::Reword, Some("Reword")),
-            (&universal.remove, Action::DropCommit, Some("Drop")),
-            (&universal.edit, Action::EditCommit, Some("Edit")),
+            (
+                &keys.commits.rename_commit,
+                Action::Rebase(RebaseAction::Reword),
+                Some("Reword"),
+            ),
+            (
+                &universal.remove,
+                Action::Rebase(RebaseAction::Drop),
+                Some("Drop"),
+            ),
+            (
+                &universal.edit,
+                Action::Rebase(RebaseAction::Edit),
+                Some("Edit"),
+            ),
             (
                 &keys.commits.amend_to_commit,
-                Action::AmendTo,
+                Action::Rebase(RebaseAction::AmendTo),
                 Some("Amend"),
             ),
-            (&universal.go_into, Action::OpenCommitFiles, None),
-            (&keys.commits.checkout_commit, Action::CheckoutCommit, None),
-            (&universal.new, Action::NewBranch, None),
             (
-                &keys.branches.move_commits_to_new_branch,
-                Action::MoveCommitsToNewBranch,
+                &universal.go_into,
+                Action::Commit(CommitAction::OpenFiles),
                 None,
             ),
-            (&keys.commits.tag_commit, Action::TagCommit, None),
+            (
+                &keys.commits.checkout_commit,
+                Action::Commit(CommitAction::Checkout),
+                None,
+            ),
+            (&universal.new, Action::Branch(BranchAction::New), None),
+            (
+                &keys.branches.move_commits_to_new_branch,
+                Action::Branch(BranchAction::MoveCommitsToNew),
+                None,
+            ),
+            (
+                &keys.commits.tag_commit,
+                Action::Tag(TagAction::TagCommit),
+                None,
+            ),
             (
                 &keys.commits.open_pull_request_in_browser,
-                Action::OpenPullRequest,
+                Action::PullRequest(PullRequestAction::Open),
                 None,
             ),
             (
                 &keys.commits.rename_commit_with_editor,
-                Action::RewordInEditor,
+                Action::Rebase(RebaseAction::RewordInEditor),
                 None,
             ),
             (
                 &keys.commits.set_fixup_message,
-                Action::SetFixupMessage,
+                Action::Rebase(RebaseAction::SetFixupMessage),
                 None,
             ),
             (
                 &keys.commits.create_fixup_commit,
-                Action::CreateFixupCommit,
+                Action::Rebase(RebaseAction::CreateFixupCommit),
                 None,
             ),
             (
                 &keys.commits.squash_above_commits,
-                Action::SquashAbove,
+                Action::Rebase(RebaseAction::SquashAbove),
                 None,
             ),
-            (&keys.commits.move_down_commit, Action::MoveCommitDown, None),
-            (&keys.commits.move_up_commit, Action::MoveCommitUp, None),
+            (
+                &keys.commits.move_down_commit,
+                Action::Rebase(RebaseAction::MoveDown),
+                None,
+            ),
+            (
+                &keys.commits.move_up_commit,
+                Action::Rebase(RebaseAction::MoveUp),
+                None,
+            ),
             (
                 &keys.commits.start_interactive_rebase,
-                Action::QuickStartRebase,
+                Action::Rebase(RebaseAction::QuickStart),
                 None,
             ),
             (
                 &keys.commits.mark_commit_as_base_for_rebase,
-                Action::MarkRebaseBase,
+                Action::Rebase(RebaseAction::MarkBase),
                 None,
             ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 Some("Reset"),
             ),
             (
                 &keys.commits.cherry_pick_copy,
-                Action::CopyCommits,
+                Action::Commit(CommitAction::Copy),
                 Some("Copy (cherry-pick)"),
             ),
-            (&keys.commits.paste_commits, Action::PasteCommits, None),
-            (&keys.commits.revert_commit, Action::RevertCommits, None),
+            (
+                &keys.commits.paste_commits,
+                Action::Commit(CommitAction::Paste),
+                None,
+            ),
+            (
+                &keys.commits.revert_commit,
+                Action::Commit(CommitAction::Revert),
+                None,
+            ),
             (
                 &keys.commits.reset_commit_author,
-                Action::AmendAttribute,
+                Action::Rebase(RebaseAction::AmendAttribute),
                 None,
             ),
             (
                 &keys.commits.reset_cherry_pick,
-                Action::ResetCopiedCommits,
+                Action::Commit(CommitAction::ResetCopied),
                 None,
             ),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
-                Action::CopyCommitMenu,
+                Action::Copy(CopyAction::CommitMenu),
                 None,
             ),
             (
                 &keys.commits.open_in_browser,
-                Action::OpenCommitInBrowser,
+                Action::Commit(CommitAction::OpenInBrowser),
                 None,
             ),
-            (&keys.commits.open_log_menu, Action::LogOptions, None),
+            (
+                &keys.commits.open_log_menu,
+                Action::Commit(CommitAction::LogOptions),
+                None,
+            ),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ];
         // As lazygit, the key picks a todo while rebasing, and pulls otherwise.
         if self.operation().is_some() {
-            view_keys.push((&keys.commits.pick_commit, Action::PickCommit, None));
+            view_keys.push((
+                &keys.commits.pick_commit,
+                Action::Rebase(RebaseAction::Pick),
+                None,
+            ));
         }
         view_keys
     }
@@ -1798,41 +1990,53 @@ impl App {
         vec![
             (
                 &keys.commits.checkout_commit,
-                Action::CheckoutCommit,
+                Action::Commit(CommitAction::Checkout),
                 Some("Checkout"),
             ),
-            (&universal.new, Action::NewBranch, None),
-            (&universal.go_into, Action::OpenCommitFiles, None),
+            (&universal.new, Action::Branch(BranchAction::New), None),
+            (
+                &universal.go_into,
+                Action::Commit(CommitAction::OpenFiles),
+                None,
+            ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 Some("Reset"),
             ),
             (
                 &keys.commits.cherry_pick_copy,
-                Action::CopyCommits,
+                Action::Commit(CommitAction::Copy),
                 Some("Copy (cherry-pick)"),
             ),
             (
                 &keys.commits.reset_cherry_pick,
-                Action::ResetCopiedCommits,
+                Action::Commit(CommitAction::ResetCopied),
                 None,
             ),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
-                Action::CopyCommitMenu,
+                Action::Copy(CopyAction::CommitMenu),
                 None,
             ),
             (
                 &keys.commits.open_in_browser,
-                Action::OpenCommitInBrowser,
+                Action::Commit(CommitAction::OpenInBrowser),
                 None,
             ),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ]
@@ -1876,12 +2080,12 @@ pub(super) fn commit_range(commits: &Listed<GitCommit>) -> Option<Source> {
 }
 
 /// The command `action` gives a commit's todo.
-pub(super) fn rebase_command(action: Action) -> TodoCommand {
+pub(super) fn rebase_command(action: RebaseAction) -> TodoCommand {
     match action {
-        Action::SquashDown => TodoCommand::Squash,
-        Action::Fixup => TodoCommand::Fixup,
-        Action::EditCommit => TodoCommand::Edit,
-        Action::DropCommit => TodoCommand::Drop,
+        RebaseAction::SquashDown => TodoCommand::Squash,
+        RebaseAction::Fixup => TodoCommand::Fixup,
+        RebaseAction::Edit => TodoCommand::Edit,
+        RebaseAction::Drop => TodoCommand::Drop,
         _ => TodoCommand::Pick,
     }
 }

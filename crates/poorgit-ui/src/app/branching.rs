@@ -21,7 +21,10 @@ use super::changes::{branch_status, sync_status};
 use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
-use super::{Action, App, BRANCH_GONE, BranchCommits, BranchesTab, Effect, NO_BASE_BRANCH, View};
+use super::{
+    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, CommitAction, CopyAction, DiffAction,
+    Effect, NO_BASE_BRANCH, Navigation, RemoteBranches, View,
+};
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
 use crate::layout::{self, Panel};
@@ -39,7 +42,205 @@ fn divergence_headings(diverged: bool) -> usize {
     if diverged { 2 } else { 0 }
 }
 
+/// What a key does with a pull request, other than reviewing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestAction {
+    Merge,
+    /// Puts the selected pull request in a stack with those that it builds on.
+    Stack,
+    /// Offers the remotes whose repositories pull requests can go into.
+    SelectBaseRepository,
+    Create,
+    CreateOptions,
+    CopyUrl,
+    Open,
+    OpenAtLine,
+}
+
+impl PullRequestAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            PullRequestAction::Merge => "Merge pull request",
+            PullRequestAction::Stack => "Stack pull request",
+            PullRequestAction::SelectBaseRepository => "Select base repository",
+            PullRequestAction::Create => "Create pull request",
+            PullRequestAction::CreateOptions => "View create pull request options",
+            PullRequestAction::CopyUrl => "Copy pull request URL",
+            PullRequestAction::Open => "Open pull request in browser",
+            PullRequestAction::OpenAtLine => "Open pull request at selected line",
+        }
+    }
+}
+
+/// What a key does with branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchAction {
+    Checkout,
+    CheckoutByName,
+    CheckoutPrevious,
+    ForceCheckout,
+    MoveCommitsToNew,
+    FastForward,
+    RebaseOnto,
+    MergeIntoCurrent,
+    ResetToSelected,
+    New,
+    Rename,
+    Delete,
+    OpenCommits,
+    UpstreamOptions,
+    SetAsUpstream,
+}
+
+impl BranchAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            BranchAction::Checkout => "Checkout",
+            BranchAction::CheckoutByName => "Checkout by name",
+            BranchAction::CheckoutPrevious => "Checkout previous branch",
+            BranchAction::ForceCheckout => "Force checkout",
+            BranchAction::MoveCommitsToNew => "Move commits to new branch",
+            BranchAction::FastForward => "Fast-forward",
+            BranchAction::RebaseOnto => "Rebase branch",
+            BranchAction::MergeIntoCurrent => "Merge",
+            BranchAction::ResetToSelected => "Reset",
+            BranchAction::New => "New branch",
+            BranchAction::Rename => "Rename branch",
+            BranchAction::Delete => "Delete",
+            BranchAction::OpenCommits => "View commits",
+            BranchAction::UpstreamOptions => "View upstream options",
+            BranchAction::SetAsUpstream => "Set as upstream",
+        }
+    }
+}
+
+/// What a key does with remotes and their branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteAction {
+    Open,
+    Fetch,
+    Pull,
+    Push,
+    New,
+    Edit,
+    Remove,
+    FetchSelected,
+    DeleteBranches,
+}
+
+impl RemoteAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            RemoteAction::DeleteBranches => "Delete",
+            RemoteAction::Open => "View branches",
+            RemoteAction::Fetch | RemoteAction::FetchSelected => "Fetch",
+            RemoteAction::Pull => "Pull",
+            RemoteAction::Push => "Push",
+            RemoteAction::New => "New remote",
+            RemoteAction::Edit => "Edit",
+            RemoteAction::Remove => "Remove remote",
+        }
+    }
+}
+
+/// What a key does with tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagAction {
+    TagCommit,
+    New,
+    Delete,
+    Push,
+}
+
+impl TagAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            TagAction::Delete => "Delete",
+            TagAction::TagCommit => "Tag commit",
+            TagAction::New => "New tag",
+            TagAction::Push => "Push tag",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_pull_request(&mut self, action: PullRequestAction) -> Vec<Effect> {
+        match action {
+            PullRequestAction::Merge => return self.load_merges(),
+            PullRequestAction::Stack => return self.load_stack_link(),
+            PullRequestAction::SelectBaseRepository => return self.find_base_remotes(),
+            PullRequestAction::Create => return self.create_pull_request_of_selected(),
+            PullRequestAction::CreateOptions => self.open_pull_request_menu(),
+            PullRequestAction::Open => return self.open_pull_request(),
+            PullRequestAction::OpenAtLine => return self.open_pull_request_at_line(),
+            PullRequestAction::CopyUrl => return self.copy_pull_request_url(),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_branch(&mut self, action: BranchAction) -> Vec<Effect> {
+        match action {
+            BranchAction::Checkout => return self.checkout_selected(),
+            BranchAction::CheckoutByName => {
+                self.ask("Branch name:", "", Prompted::CheckoutByName);
+            }
+            BranchAction::CheckoutPrevious => return self.checkout(CheckoutOp::CheckoutPrevious),
+            BranchAction::ForceCheckout => return self.force_checkout_selected(),
+            BranchAction::MoveCommitsToNew => return self.move_commits_to_new_branch(),
+            BranchAction::New => self.ask_for_new_branch(),
+            BranchAction::Rename => self.ask_to_rename_branch(),
+            BranchAction::Delete => self.offer_branch_deletion(),
+            BranchAction::OpenCommits => return self.open_branch_commits(),
+            BranchAction::FastForward => return self.fast_forward_selected(),
+            BranchAction::RebaseOnto => return self.plan_rebase_onto_selected(),
+            BranchAction::MergeIntoCurrent => return self.merge_into_current_branch(),
+            BranchAction::UpstreamOptions => return self.plan_upstream_options(),
+            BranchAction::SetAsUpstream => self.confirm_setting_upstream(),
+            BranchAction::ResetToSelected => self.reset_to_selected(),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_remote(&mut self, action: RemoteAction) -> Vec<Effect> {
+        match action {
+            RemoteAction::New => {
+                self.ask("New remote name:", "", Prompted::NewRemoteName);
+            }
+            RemoteAction::Edit => self.ask_to_edit_remote(),
+            RemoteAction::Remove => self.confirm_removing_remote(),
+            RemoteAction::FetchSelected => {
+                if let Some(remote) = self.remotes.selected() {
+                    return self.sync(SyncOp::FetchRemote(remote.name.clone()));
+                }
+            }
+            RemoteAction::DeleteBranches => self.delete_selected_remote_branches(),
+            RemoteAction::Open => {
+                if let Some(remote) = self.remotes.selected() {
+                    self.remote_branches = Some(RemoteBranches::of(remote));
+                    return self.show_selected_diff();
+                }
+            }
+            RemoteAction::Fetch => return self.sync(SyncOp::Fetch),
+            RemoteAction::Pull => return self.pull(),
+            RemoteAction::Push => return self.push(),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_tag(&mut self, action: TagAction) -> Vec<Effect> {
+        match action {
+            TagAction::TagCommit => {
+                if let Some(commit) = self.commits.listed.selected() {
+                    self.open_tag_popup(Some(commit.hash.clone()));
+                }
+            }
+            TagAction::New => self.open_tag_popup(None),
+            TagAction::Delete => self.confirm_deleting_tag(),
+            TagAction::Push => self.ask_where_to_push_tag(),
+        }
+        vec![]
+    }
+
     pub(super) fn synced(&mut self, op: SyncOp, result: Result<(), SyncFailure>) -> Vec<Effect> {
         self.stop_status(Some(sync_status(&op)));
         self.forget_sync(&op);
@@ -1489,77 +1690,109 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
-            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
-            (&universal.new, Action::NewBranch, Some("New branch")),
+            (
+                &universal.select,
+                Action::Branch(BranchAction::Checkout),
+                Some("Checkout"),
+            ),
+            (
+                &universal.new,
+                Action::Branch(BranchAction::New),
+                Some("New branch"),
+            ),
             (
                 &keys.branches.move_commits_to_new_branch,
-                Action::MoveCommitsToNewBranch,
+                Action::Branch(BranchAction::MoveCommitsToNew),
                 None,
             ),
-            (&universal.remove, Action::DeleteBranch, Some("Delete")),
+            (
+                &universal.remove,
+                Action::Branch(BranchAction::Delete),
+                Some("Delete"),
+            ),
             (
                 &keys.branches.checkout_branch_by_name,
-                Action::CheckoutByName,
+                Action::Branch(BranchAction::CheckoutByName),
                 None,
             ),
             (
                 &keys.branches.checkout_previous_branch,
-                Action::CheckoutPrevious,
+                Action::Branch(BranchAction::CheckoutPrevious),
                 None,
             ),
             (
                 &keys.branches.force_checkout_branch,
-                Action::ForceCheckout,
+                Action::Branch(BranchAction::ForceCheckout),
                 None,
             ),
-            (&keys.branches.rename_branch, Action::RenameBranch, None),
-            (&keys.branches.fast_forward, Action::FastForward, None),
+            (
+                &keys.branches.rename_branch,
+                Action::Branch(BranchAction::Rename),
+                None,
+            ),
+            (
+                &keys.branches.fast_forward,
+                Action::Branch(BranchAction::FastForward),
+                None,
+            ),
             (
                 &keys.branches.rebase_branch,
-                Action::RebaseOntoBranch,
+                Action::Branch(BranchAction::RebaseOnto),
                 Some("Rebase"),
             ),
             (
                 &keys.branches.merge_into_current_branch,
-                Action::MergeIntoCurrentBranch,
+                Action::Branch(BranchAction::MergeIntoCurrent),
                 Some("Merge"),
             ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 Some("Reset"),
             ),
             (
                 &keys.branches.set_upstream,
-                Action::UpstreamOptions,
+                Action::Branch(BranchAction::UpstreamOptions),
                 Some("Upstream"),
             ),
             (
                 &keys.branches.create_pull_request,
-                Action::CreatePullRequest,
+                Action::PullRequest(PullRequestAction::Create),
                 None,
             ),
             (
                 &keys.branches.view_pull_request_options,
-                Action::PullRequestOptions,
+                Action::PullRequest(PullRequestAction::CreateOptions),
                 None,
             ),
             (
                 &keys.branches.copy_pull_request_url,
-                Action::CopyPullRequestUrl,
+                Action::PullRequest(PullRequestAction::CopyUrl),
                 None,
             ),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.branches.open_pull_request_in_browser,
-                Action::OpenPullRequest,
+                Action::PullRequest(PullRequestAction::Open),
                 None,
             ),
-            (&universal.go_into, Action::OpenBranchCommits, None),
+            (
+                &universal.go_into,
+                Action::Branch(BranchAction::OpenCommits),
+                None,
+            ),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ]
@@ -1571,15 +1804,27 @@ impl App {
         vec![
             (
                 &universal.go_into,
-                Action::OpenRemote,
+                Action::Remote(RemoteAction::Open),
                 Some("View branches"),
             ),
-            (&universal.new, Action::NewRemote, Some("New remote")),
-            (&universal.remove, Action::RemoveRemote, Some("Remove")),
-            (&universal.edit, Action::EditRemote, Some("Edit")),
+            (
+                &universal.new,
+                Action::Remote(RemoteAction::New),
+                Some("New remote"),
+            ),
+            (
+                &universal.remove,
+                Action::Remote(RemoteAction::Remove),
+                Some("Remove"),
+            ),
+            (
+                &universal.edit,
+                Action::Remote(RemoteAction::Edit),
+                Some("Edit"),
+            ),
             (
                 &keys.branches.fetch_remote,
-                Action::FetchRemote,
+                Action::Remote(RemoteAction::FetchSelected),
                 Some("Fetch"),
             ),
         ]
@@ -1589,39 +1834,59 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
-            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
+            (
+                &universal.select,
+                Action::Branch(BranchAction::Checkout),
+                Some("Checkout"),
+            ),
             (
                 &keys.branches.rebase_branch,
-                Action::RebaseOntoBranch,
+                Action::Branch(BranchAction::RebaseOnto),
                 Some("Rebase"),
             ),
             (
                 &keys.branches.merge_into_current_branch,
-                Action::MergeIntoCurrentBranch,
+                Action::Branch(BranchAction::MergeIntoCurrent),
                 Some("Merge"),
             ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 None,
             ),
             (
                 &universal.remove,
-                Action::DeleteRemoteBranches,
+                Action::Remote(RemoteAction::DeleteBranches),
                 Some("Delete"),
             ),
             (
                 &keys.branches.set_upstream,
-                Action::SetAsUpstream,
+                Action::Branch(BranchAction::SetAsUpstream),
                 Some("Set as upstream"),
             ),
-            (&universal.return_, Action::CloseRemote, None),
-            (&universal.go_into, Action::OpenBranchCommits, None),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.return_,
+                Action::Navigate(Navigation::CloseRemote),
+                None,
+            ),
+            (
+                &universal.go_into,
+                Action::Branch(BranchAction::OpenCommits),
+                None,
+            ),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ]
@@ -1632,44 +1897,56 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
-            (&universal.go_into, Action::OpenCommitFiles, None),
+            (
+                &universal.go_into,
+                Action::Commit(CommitAction::OpenFiles),
+                None,
+            ),
             (
                 &keys.commits.checkout_commit,
-                Action::CheckoutCommit,
+                Action::Commit(CommitAction::Checkout),
                 Some("Checkout"),
             ),
-            (&universal.new, Action::NewBranch, None),
+            (&universal.new, Action::Branch(BranchAction::New), None),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 Some("Reset"),
             ),
             (
                 &keys.commits.cherry_pick_copy,
-                Action::CopyCommits,
+                Action::Commit(CommitAction::Copy),
                 Some("Copy (cherry-pick)"),
             ),
             (
                 &keys.commits.reset_cherry_pick,
-                Action::ResetCopiedCommits,
+                Action::Commit(CommitAction::ResetCopied),
                 None,
             ),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.commits.copy_commit_attribute_to_clipboard,
-                Action::CopyCommitMenu,
+                Action::Copy(CopyAction::CommitMenu),
                 None,
             ),
             (
                 &keys.commits.open_in_browser,
-                Action::OpenCommitInBrowser,
+                Action::Commit(CommitAction::OpenInBrowser),
                 None,
             ),
             (&universal.return_, close, None),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ]
@@ -1679,21 +1956,45 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
-            (&universal.select, Action::CheckoutBranch, Some("Checkout")),
-            (&universal.new, Action::NewTag, Some("New tag")),
-            (&universal.remove, Action::DeleteTag, Some("Delete")),
-            (&keys.branches.push_tag, Action::PushTag, Some("Push tag")),
+            (
+                &universal.select,
+                Action::Branch(BranchAction::Checkout),
+                Some("Checkout"),
+            ),
+            (&universal.new, Action::Tag(TagAction::New), Some("New tag")),
+            (
+                &universal.remove,
+                Action::Tag(TagAction::Delete),
+                Some("Delete"),
+            ),
+            (
+                &keys.branches.push_tag,
+                Action::Tag(TagAction::Push),
+                Some("Push tag"),
+            ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToSelected,
+                Action::Branch(BranchAction::ResetToSelected),
                 Some("Reset"),
             ),
-            (&universal.go_into, Action::OpenBranchCommits, None),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (
+                &universal.go_into,
+                Action::Branch(BranchAction::OpenCommits),
+                None,
+            ),
+            (
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
+                None,
+            ),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
             (
                 &keys.commits.view_bisect_options,
-                Action::BisectOptions,
+                Action::Commit(CommitAction::BisectOptions),
                 None,
             ),
         ]

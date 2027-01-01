@@ -5,7 +5,9 @@ use poorgit_core::{COMMIT_LIMIT, Command, GraphedCommits};
 use poorgit_git::LogFilter;
 use poorgit_git::bstr::BString;
 
-use super::{APPLYING_FILTER, Action, App, BranchCommits, Effect, View};
+use super::{
+    APPLYING_FILTER, Action, App, BranchCommits, CommitAction, Effect, RebaseAction, View,
+};
 use crate::commits::CommitList;
 use crate::layout::Panel;
 use crate::popup::{Chosen, Confirmed, Prompted};
@@ -293,12 +295,15 @@ impl App {
             return false;
         }
         let why = match action {
-            Action::SquashDown | Action::Fixup | Action::MoveCommitDown | Action::MoveCommitUp
-                if self.view(self.focused) == View::Commits =>
-            {
+            Action::Rebase(
+                RebaseAction::SquashDown
+                | RebaseAction::Fixup
+                | RebaseAction::MoveDown
+                | RebaseAction::MoveUp,
+            ) if self.view(self.focused) == View::Commits => {
                 "This is about the commit next to the selected one"
             }
-            Action::BisectOptions => "A bisect goes from commit to commit",
+            Action::Commit(CommitAction::BisectOptions) => "A bisect goes from commit to commit",
             _ => return false,
         };
         self.confirm(

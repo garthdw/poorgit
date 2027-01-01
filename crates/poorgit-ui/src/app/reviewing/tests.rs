@@ -22,7 +22,7 @@ use crate::app::tests::{
     reviews_loaded, selected, selected_review_path, sent, shown_status, text_box, text_rows,
     type_text, viewed_loaded,
 };
-use crate::app::{Action, Focus, Message};
+use crate::app::{Action, DiffAction, FileAction, Focus, Message, PullRequestAction, ReviewAction};
 use crate::layout;
 use crate::search::Searched;
 
@@ -378,8 +378,8 @@ fn opens_the_selected_pull_request_to_review_or_in_the_browser() {
         .into_iter()
         .map(|(_, action)| action)
         .collect();
-    assert!(!actions.contains(&Action::DiscardLines));
-    assert!(!actions.contains(&Action::OpenPullRequestAtLine));
+    assert!(!actions.contains(&Action::Diff(DiffAction::DiscardLines)));
+    assert!(!actions.contains(&Action::PullRequest(PullRequestAction::OpenAtLine)));
 }
 
 fn marked_viewed(app: &mut App, result: Result<(), String>) -> Vec<Effect> {
@@ -444,7 +444,7 @@ fn opens_a_pull_requests_files_and_shows_the_diff_of_each() {
         app.bindings()
             .0
             .iter()
-            .any(|(_, it)| *it == Action::Comment),
+            .any(|(_, it)| *it == Action::Review(ReviewAction::Comment)),
         "its diff takes comments"
     );
     key(&mut app, "<esc>");
@@ -1025,7 +1025,7 @@ fn orders_a_commits_files_and_keeps_the_layout_chosen() {
     let by_order = ["lib/b", "app/a"].map(String::from).to_vec();
     assert_eq!(listed_paths(&app), (by_order.clone(), 0), "stays on lib/b");
 
-    let next = |app: &App| app.describe(Action::ToggleTreeView);
+    let next = |app: &App| app.describe(Action::File(FileAction::ToggleTreeView));
     assert_eq!(next(&app), Some("Show file tree"));
     key(&mut app, "`");
     assert_eq!(next(&app), Some("Show flat list"));
@@ -1053,10 +1053,16 @@ fn orders_a_commits_files_and_keeps_the_layout_chosen() {
 fn offers_no_dependency_order_without_a_renderer_for_it() {
     let mut app = app_with_review_files(&UNVIEWED);
     key(&mut app, "`");
-    assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
+    assert_eq!(
+        app.describe(Action::File(FileAction::ToggleTreeView)),
+        Some("Show file tree")
+    );
     let (mut app, _) = app_with(vec![file(b" M", "a")]);
     key(&mut app, "`");
-    assert_eq!(app.describe(Action::ToggleTreeView), Some("Show file tree"));
+    assert_eq!(
+        app.describe(Action::File(FileAction::ToggleTreeView)),
+        Some("Show file tree")
+    );
 }
 
 #[test]

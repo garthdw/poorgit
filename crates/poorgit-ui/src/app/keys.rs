@@ -8,7 +8,11 @@ use poorgit_filetree::Layout;
 use poorgit_git::{File, ignore_refusal};
 
 use super::committing::rebase_command;
-use super::{Action, App, Focus, Mode, Move, NO_COMMENTS, View, abort_title};
+use super::{
+    Action, App, BranchAction, CommitAction, CommitFileAction, CopyAction, DiffAction, FileAction,
+    Focus, GlobalAction, Mode, Move, NO_COMMENTS, Navigation, PullRequestAction, RebaseAction,
+    RemoteAction, ReviewAction, TagAction, View, abort_title,
+};
 use crate::keybindings::{Key, Keybinding};
 use crate::layout::Panel;
 use crate::list::ListState;
@@ -45,73 +49,151 @@ impl App {
             .collect();
         let universal = &self.config.keybinding.universal;
         let universal = [
-            (&universal.quit, Action::Quit),
+            (&universal.quit, Action::Global(GlobalAction::Quit)),
             (
                 &universal.quit_without_changing_directory,
-                Action::QuitInStartingDirectory,
+                Action::Global(GlobalAction::QuitInStartingDirectory),
             ),
-            (&universal.prev_item, Action::PrevItem),
-            (&universal.next_item, Action::NextItem),
-            (&universal.prev_page, Action::Select(Move::PrevPage)),
-            (&universal.next_page, Action::Select(Move::NextPage)),
-            (&universal.goto_top, Action::Select(Move::Top)),
-            (&universal.goto_bottom, Action::Select(Move::Bottom)),
-            (&universal.prev_block, Action::PrevBlock),
-            (&universal.next_block, Action::NextBlock),
-            (&universal.scroll_up_main, Action::ScrollUpMain),
-            (&universal.scroll_down_main, Action::ScrollDownMain),
-            (&universal.scroll_left, Action::ScrollLeft),
-            (&universal.scroll_right, Action::ScrollRight),
-            (&universal.refresh, Action::Refresh),
-            (&universal.open_recent_repos, Action::RecentRepositories),
-            (&universal.execute_shell_command, Action::ShellCommand),
-            (&universal.edit_config, Action::EditConfig),
-            (&universal.suspend_app, Action::Suspend),
-            (&universal.undo, Action::Undo),
-            (&universal.redo, Action::Redo),
-            (&universal.push, Action::Push),
-            (&universal.pull, Action::Pull),
-            (&universal.focus_main_view, Action::FocusMainView),
-            (&universal.create_rebase_options_menu, Action::RebaseOptions),
-            (&universal.extras_menu, Action::CommandLogMenu),
-            (&universal.queue_menu, Action::QueueMenu),
-            (&universal.start_search, Action::StartSearch),
-            (&universal.create_patch_options_menu, Action::PatchOptions),
-            (&universal.filtering_menu, Action::FilterLogOptions),
-            (&universal.diffing_menu, Action::CompareOptions),
-            (&universal.return_, Action::Return),
-            (&universal.option_menu, Action::KeybindingsMenu),
-            (&universal.cycle_diff_renderers, Action::CycleDiffRenderers),
+            (&universal.prev_item, Action::Navigate(Navigation::PrevItem)),
+            (&universal.next_item, Action::Navigate(Navigation::NextItem)),
+            (
+                &universal.prev_page,
+                Action::Navigate(Navigation::Select(Move::PrevPage)),
+            ),
+            (
+                &universal.next_page,
+                Action::Navigate(Navigation::Select(Move::NextPage)),
+            ),
+            (
+                &universal.goto_top,
+                Action::Navigate(Navigation::Select(Move::Top)),
+            ),
+            (
+                &universal.goto_bottom,
+                Action::Navigate(Navigation::Select(Move::Bottom)),
+            ),
+            (
+                &universal.prev_block,
+                Action::Navigate(Navigation::PrevBlock),
+            ),
+            (
+                &universal.next_block,
+                Action::Navigate(Navigation::NextBlock),
+            ),
+            (
+                &universal.scroll_up_main,
+                Action::Navigate(Navigation::ScrollUpMain),
+            ),
+            (
+                &universal.scroll_down_main,
+                Action::Navigate(Navigation::ScrollDownMain),
+            ),
+            (
+                &universal.scroll_left,
+                Action::Navigate(Navigation::ScrollLeft),
+            ),
+            (
+                &universal.scroll_right,
+                Action::Navigate(Navigation::ScrollRight),
+            ),
+            (&universal.refresh, Action::Global(GlobalAction::Refresh)),
+            (
+                &universal.open_recent_repos,
+                Action::Global(GlobalAction::RecentRepositories),
+            ),
+            (
+                &universal.execute_shell_command,
+                Action::Global(GlobalAction::ShellCommand),
+            ),
+            (
+                &universal.edit_config,
+                Action::Global(GlobalAction::EditConfig),
+            ),
+            (
+                &universal.suspend_app,
+                Action::Global(GlobalAction::Suspend),
+            ),
+            (&universal.undo, Action::Global(GlobalAction::Undo)),
+            (&universal.redo, Action::Global(GlobalAction::Redo)),
+            (&universal.push, Action::Remote(RemoteAction::Push)),
+            (&universal.pull, Action::Remote(RemoteAction::Pull)),
+            (
+                &universal.focus_main_view,
+                Action::Navigate(Navigation::FocusMainView),
+            ),
+            (
+                &universal.create_rebase_options_menu,
+                Action::Rebase(RebaseAction::Options),
+            ),
+            (
+                &universal.extras_menu,
+                Action::Global(GlobalAction::CommandLogMenu),
+            ),
+            (
+                &universal.queue_menu,
+                Action::Global(GlobalAction::QueueMenu),
+            ),
+            (
+                &universal.start_search,
+                Action::Navigate(Navigation::StartSearch),
+            ),
+            (
+                &universal.create_patch_options_menu,
+                Action::CommitFile(CommitFileAction::PatchOptions),
+            ),
+            (
+                &universal.filtering_menu,
+                Action::Global(GlobalAction::FilterLogOptions),
+            ),
+            (
+                &universal.diffing_menu,
+                Action::Global(GlobalAction::CompareOptions),
+            ),
+            (&universal.return_, Action::Navigate(Navigation::Return)),
+            (
+                &universal.option_menu,
+                Action::Global(GlobalAction::KeybindingsMenu),
+            ),
+            (
+                &universal.cycle_diff_renderers,
+                Action::Diff(DiffAction::CycleRenderers),
+            ),
             (
                 &universal.cycle_diff_renderers_reverse,
-                Action::CycleDiffRenderersReverse,
+                Action::Diff(DiffAction::CycleRenderersReverse),
             ),
             (
                 &universal.increase_context_in_diff_view,
-                Action::ChangeContext(1),
+                Action::Diff(DiffAction::ChangeContext(1)),
             ),
             (
                 &universal.decrease_context_in_diff_view,
-                Action::ChangeContext(-1),
+                Action::Diff(DiffAction::ChangeContext(-1)),
             ),
             (
                 &universal.increase_rename_similarity_threshold,
-                Action::ChangeRenameThreshold(5),
+                Action::Diff(DiffAction::ChangeRenameThreshold(5)),
             ),
             (
                 &universal.decrease_rename_similarity_threshold,
-                Action::ChangeRenameThreshold(-5),
+                Action::Diff(DiffAction::ChangeRenameThreshold(-5)),
             ),
             (
                 &universal.toggle_whitespace_in_diff_view,
-                Action::ToggleWhitespace,
+                Action::Diff(DiffAction::ToggleWhitespace),
             ),
             (
                 &universal.toggle_generated_in_diff_view,
-                Action::ToggleGenerated,
+                Action::Diff(DiffAction::ToggleGenerated),
             ),
-            (&universal.next_screen_mode, Action::NextScreenMode),
-            (&universal.prev_screen_mode, Action::PrevScreenMode),
+            (
+                &universal.next_screen_mode,
+                Action::Navigate(Navigation::NextScreenMode),
+            ),
+            (
+                &universal.prev_screen_mode,
+                Action::Navigate(Navigation::PrevScreenMode),
+            ),
         ];
         let jumps = universal_jumps(&self.config.keybinding.universal.jump_to_block);
         (focused, universal.into_iter().chain(jumps).collect())
@@ -122,7 +204,11 @@ impl App {
     fn focused_keys(&self) -> Vec<ViewKey<'_>> {
         let mut focused = if self.focus == Focus::CommandLog {
             let universal = &self.config.keybinding.universal;
-            vec![(&universal.return_, Action::LeaveCommandLog, None)]
+            vec![(
+                &universal.return_,
+                Action::Navigate(Navigation::LeaveCommandLog),
+                None,
+            )]
         } else if !self.main_focused() {
             self.view_keys(self.view(self.focused))
         } else if let Some(tab) = self.review_page() {
@@ -142,38 +228,44 @@ impl App {
     /// Whether the key of `action` is for it: with a rebase or merge under way, the one that merges
     /// a pull request is for the options of that.
     fn offers(&self, action: Action) -> bool {
-        action != Action::MergePullRequest || self.operation().is_none()
+        action != Action::PullRequest(PullRequestAction::Merge) || self.operation().is_none()
     }
 
     /// What the keybindings menu calls `action` where focus is now.
     pub(super) fn describe(&self, action: Action) -> Option<&'static str> {
         let staged = self.focused_pane() == Some(PaneId::Secondary);
         match action {
-            Action::Return
-            | Action::CloseRemote
-            | Action::CloseBranchCommits
-            | Action::CloseFiles => self.escape_hint().or(action.description()),
-            Action::Stage if self.patch_source(PaneId::Main).is_some() => {
+            Action::Navigate(
+                Navigation::Return
+                | Navigation::CloseRemote
+                | Navigation::CloseBranchCommits
+                | Navigation::CloseFiles,
+            ) => self.escape_hint().or(action.description()),
+            Action::Diff(DiffAction::Stage) if self.patch_source(PaneId::Main).is_some() => {
                 Some("Toggle lines in patch")
             }
-            Action::Stage | Action::DiscardLines if staged => Some("Unstage"),
-            Action::DiscardLines if !self.diffs_files() => Some("Remove lines from commit"),
-            Action::StageEntity if staged => Some("Unstage entity"),
-            Action::StageChangeUnit if staged => Some("Unstage change unit"),
-            Action::ToggleTreeView => match self.next_layout() {
+            Action::Diff(DiffAction::Stage | DiffAction::DiscardLines) if staged => Some("Unstage"),
+            Action::Diff(DiffAction::DiscardLines) if !self.diffs_files() => {
+                Some("Remove lines from commit")
+            }
+            Action::Diff(DiffAction::StageEntity) if staged => Some("Unstage entity"),
+            Action::Diff(DiffAction::StageChangeUnit) if staged => Some("Unstage change unit"),
+            Action::File(FileAction::ToggleTreeView) => match self.next_layout() {
                 Some(Layout::Tree) => Some("Show file tree"),
                 Some(Layout::Flat) => Some("Show flat list"),
                 Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
-            Action::CopySelected => Some(match self.view(self.focused) {
+            Action::Copy(CopyAction::Selected) => Some(match self.view(self.focused) {
                 View::Files | View::CommitFiles | View::ReviewFiles => "Copy path to clipboard",
                 View::LocalBranches | View::RemoteBranches => "Copy branch name to clipboard",
                 View::Tags => "Copy tag to clipboard",
                 View::Submodules => "Copy submodule name to clipboard",
                 _ => "Copy commit hash to clipboard",
             }),
-            Action::StartSearch if self.searched().is_some_and(Searched::is_filtered) => {
+            Action::Navigate(Navigation::StartSearch)
+                if self.searched().is_some_and(Searched::is_filtered) =>
+            {
                 Some("Filter the current view by text")
             }
             _ => action.description(),
@@ -303,22 +395,22 @@ impl App {
             View::Status => vec![
                 (
                     &universal.edit,
-                    Action::EditConfig,
+                    Action::Global(GlobalAction::EditConfig),
                     Some("Edit config file"),
                 ),
                 (
                     &keys.status.recent_repos,
-                    Action::RecentRepositories,
+                    Action::Global(GlobalAction::RecentRepositories),
                     Some("Switch to a recent repo"),
                 ),
                 (
                     &keys.status.all_branches_log_graph,
-                    Action::ShowAllBranchesLog { backward: false },
+                    Action::Diff(DiffAction::ShowAllBranchesLog { backward: false }),
                     None,
                 ),
                 (
                     &keys.status.all_branches_log_graph_reverse,
-                    Action::ShowAllBranchesLog { backward: true },
+                    Action::Diff(DiffAction::ShowAllBranchesLog { backward: true }),
                     None,
                 ),
             ],
@@ -328,7 +420,9 @@ impl App {
             View::LocalBranches => self.local_branches_keys(),
             View::Remotes => self.remotes_keys(),
             View::RemoteBranches => self.remote_branches_keys(),
-            View::BranchCommits => self.listed_commits_keys(Action::CloseBranchCommits),
+            View::BranchCommits => {
+                self.listed_commits_keys(Action::Navigate(Navigation::CloseBranchCommits))
+            }
             View::ReviewCommits => self.review_commits_keys(),
             View::Tags => self.tags_keys(),
             View::PullRequests => self.pull_requests_keys(),
@@ -342,25 +436,33 @@ impl App {
             view_keys.extend([
                 (
                     &universal.toggle_range_select,
-                    Action::Select(Move::ToggleRange),
+                    Action::Navigate(Navigation::Select(Move::ToggleRange)),
                     None,
                 ),
                 (
                     &universal.range_select_up,
-                    Action::Select(Move::ExtendUp),
+                    Action::Navigate(Navigation::Select(Move::ExtendUp)),
                     None,
                 ),
                 (
                     &universal.range_select_down,
-                    Action::Select(Move::ExtendDown),
+                    Action::Navigate(Navigation::Select(Move::ExtendDown)),
                     None,
                 ),
             ]);
         }
         if view.switches_tabs() {
             view_keys.extend([
-                (&universal.next_tab, Action::NextTab, None),
-                (&universal.prev_tab, Action::PrevTab, None),
+                (
+                    &universal.next_tab,
+                    Action::Navigate(Navigation::NextTab),
+                    None,
+                ),
+                (
+                    &universal.prev_tab,
+                    Action::Navigate(Navigation::PrevTab),
+                    None,
+                ),
             ]);
         }
         view_keys
@@ -371,37 +473,42 @@ impl App {
     pub(super) fn refusal(&self, action: Action) -> Option<&'static str> {
         let acts_on_one = matches!(
             action,
-            Action::Reword
-                | Action::RewordInEditor
-                | Action::AmendTo
-                | Action::OpenCommitFiles
-                | Action::CheckoutCommitFile
-                | Action::OpenFile
-                | Action::TagCommit
-                | Action::SetFixupMessage
-                | Action::CreateFixupCommit
-                | Action::ToggleDirectory
-                | Action::MergeOptions
-                | Action::IgnoreOptions
-                | Action::ResetToSelected
-                | Action::MarkRebaseBase
-                | Action::UpstreamOptions
-                | Action::SetAsUpstream
-                | Action::CheckoutBranch
-                | Action::ForceCheckout
-                | Action::CheckoutCommit
-                | Action::NewBranch
-                | Action::RenameBranch
-                | Action::RebaseOntoBranch
-                | Action::MergeIntoCurrentBranch
-                | Action::OpenBranchCommits
-                | Action::CreatePullRequest
-                | Action::PullRequestOptions
-                | Action::CopyPullRequestUrl
-                | Action::CopySelected
-                | Action::CopyCommitMenu
-                | Action::OpenCommitInBrowser
-        ) || action == Action::OpenPullRequest
+            Action::Rebase(
+                RebaseAction::Reword
+                    | RebaseAction::RewordInEditor
+                    | RebaseAction::AmendTo
+                    | RebaseAction::SetFixupMessage
+                    | RebaseAction::CreateFixupCommit
+                    | RebaseAction::MarkBase
+            ) | Action::Commit(
+                CommitAction::OpenFiles | CommitAction::Checkout | CommitAction::OpenInBrowser
+            ) | Action::CommitFile(CommitFileAction::Checkout)
+                | Action::File(
+                    FileAction::Open
+                        | FileAction::ToggleDirectory
+                        | FileAction::MergeOptions
+                        | FileAction::IgnoreOptions
+                )
+                | Action::Tag(TagAction::TagCommit)
+                | Action::Branch(
+                    BranchAction::ResetToSelected
+                        | BranchAction::UpstreamOptions
+                        | BranchAction::SetAsUpstream
+                        | BranchAction::Checkout
+                        | BranchAction::ForceCheckout
+                        | BranchAction::New
+                        | BranchAction::Rename
+                        | BranchAction::RebaseOnto
+                        | BranchAction::MergeIntoCurrent
+                        | BranchAction::OpenCommits
+                )
+                | Action::PullRequest(
+                    PullRequestAction::Create
+                        | PullRequestAction::CreateOptions
+                        | PullRequestAction::CopyUrl
+                )
+                | Action::Copy(CopyAction::Selected | CopyAction::CommitMenu)
+        ) || action == Action::PullRequest(PullRequestAction::Open)
             && matches!(
                 self.view(self.focused),
                 View::LocalBranches | View::PullRequests
@@ -415,7 +522,7 @@ impl App {
             return Some(ONLY_ONE);
         }
         // It would overwrite the files hidden too.
-        if action == Action::CheckoutCommitFile
+        if action == Action::CommitFile(CommitFileAction::Checkout)
             && self.selected_commit_file().is_none()
             && self
                 .tree(View::CommitFiles)
@@ -424,110 +531,131 @@ impl App {
             return Some("A directory can't be checked out while its files are filtered");
         }
         match action {
-            Action::SquashDown
-            | Action::Fixup
-            | Action::EditCommit
-            | Action::DropCommit
-            | Action::PickCommit => (self.commit_rules()).edit(
+            Action::Rebase(
+                action @ (RebaseAction::SquashDown
+                | RebaseAction::Fixup
+                | RebaseAction::Edit
+                | RebaseAction::Drop
+                | RebaseAction::Pick),
+            ) => (self.commit_rules()).edit(
                 &self.commits.listed.list.selected_range(),
                 rebase_command(action),
             ),
-            Action::Reword | Action::RewordInEditor => self
+            Action::Rebase(RebaseAction::Reword | RebaseAction::RewordInEditor) => self
                 .commit_rules()
                 .reword(self.commits.listed.list.selected),
-            Action::AmendTo => self.commit_rules().amend(self.commits.listed.list.selected),
-            Action::CopyCommits if self.view(self.focused) == View::Commits => {
+            Action::Rebase(RebaseAction::AmendTo) => {
+                self.commit_rules().amend(self.commits.listed.list.selected)
+            }
+            Action::Commit(CommitAction::Copy) if self.view(self.focused) == View::Commits => {
                 (self.commit_rules()).copy(&self.commits.listed.list.selected_range())
             }
-            Action::MarkRebaseBase => {
+            Action::Rebase(RebaseAction::MarkBase) => {
                 (self.commit_rules()).mark_base(self.commits.listed.list.selected)
             }
-            Action::ResetToSelected if self.view(self.focused) == View::Commits => {
+            Action::Branch(BranchAction::ResetToSelected)
+                if self.view(self.focused) == View::Commits =>
+            {
                 (self.commit_rules()).reset_to(self.commits.listed.list.selected)
             }
-            Action::CheckoutCommit | Action::NewBranch
+            Action::Commit(CommitAction::Checkout) | Action::Branch(BranchAction::New)
                 if self.view(self.focused) == View::Commits =>
             {
                 (self.commit_rules()).check_out(self.commits.listed.list.selected)
             }
-            Action::MoveCommitsToNewBranch => {
+            Action::Branch(BranchAction::MoveCommitsToNew) => {
                 rules::move_commits_refusal(self.checked_out_branch())
             }
-            Action::ResetToUpstream => rules::reset_to_upstream_refusal(self.checked_out_branch()),
-            Action::DeleteBranch | Action::FastForward
+            Action::File(FileAction::ResetToUpstream) => {
+                rules::reset_to_upstream_refusal(self.checked_out_branch())
+            }
+            Action::Branch(BranchAction::Delete | BranchAction::FastForward)
                 if self.view(self.focused) == View::LocalBranches =>
             {
                 (self.branches.selected_items().into_iter()).find_map(rules::branch_refusal)
             }
-            Action::ResetToSelected | Action::RenameBranch | Action::UpstreamOptions
-                if self.view(self.focused) == View::LocalBranches =>
-            {
+            Action::Branch(
+                BranchAction::ResetToSelected
+                | BranchAction::Rename
+                | BranchAction::UpstreamOptions,
+            ) if self.view(self.focused) == View::LocalBranches => {
                 rules::branch_refusal(self.branches.selected()?)
             }
-            Action::SetAsUpstream => rules::set_upstream_refusal(self.checked_out_branch()),
-            Action::DiscardChanges => {
+            Action::Branch(BranchAction::SetAsUpstream) => {
+                rules::set_upstream_refusal(self.checked_out_branch())
+            }
+            Action::File(FileAction::Discard) => {
                 let nodes = self.selected_nodes();
                 let files: Vec<&File> = nodes.iter().flat_map(|node| node.files()).collect();
                 self.nested().discard_refusal(&files)
             }
-            Action::DiscardCommitFiles | Action::TogglePatchFile | Action::TogglePatchAll
-                if self.commit_files.as_ref()?.compared =>
-            {
+            Action::CommitFile(
+                CommitFileAction::Discard
+                | CommitFileAction::TogglePatch
+                | CommitFileAction::TogglePatchAll,
+            ) if self.commit_files.as_ref()?.compared => {
                 Some("Not available for the files of a comparison")
             }
-            Action::DiscardCommitFiles => {
+            Action::CommitFile(CommitFileAction::Discard) => {
                 let commit_files = self.commit_files.as_ref()?;
                 (self.commit_rules()).take_from(&commit_files.hash, commit_files.can_rebase)
             }
-            Action::DiscardLines if !self.diffs_files() => match self.patch_source(PaneId::Main) {
+            Action::Diff(DiffAction::DiscardLines) if !self.diffs_files() => match self
+                .patch_source(PaneId::Main)
+            {
                 Some(source) => (self.commit_rules()).take_from(&source.commit, source.can_rebase),
                 None => Some("Changes cannot be discarded from a multiselection of commits"),
             },
-            Action::EditFiles if self.list_len(self.focused) > 0 => self
+            Action::File(FileAction::Edit) if self.list_len(self.focused) > 0 => self
                 .selected_files()
                 .is_empty()
                 .then_some("Cannot edit directories: you can only edit individual files"),
-            Action::IgnoreOptions => ignore_refusal(self.selected_node()?.path()),
-            Action::MergeOptions => self
+            Action::File(FileAction::IgnoreOptions) => ignore_refusal(self.selected_node()?.path()),
+            Action::File(FileAction::MergeOptions) => self
                 .selected_conflict()
                 .is_none()
                 .then_some("The selected file has no merge conflicts"),
-            Action::RebaseOntoBranch => {
+            Action::Branch(BranchAction::RebaseOnto) => {
                 let is_local = self.view(self.focused) == View::LocalBranches;
                 let branch = self.branches.selected().filter(|_| is_local);
                 rules::rebase_onto_refusal(self.operation(), branch)
             }
-            Action::ReadComments => self
+            Action::Review(ReviewAction::ReadComments) => self
                 .threads_under_review()
                 .iter()
                 .all(|thread| thread.is_outdated)
                 .then_some(NO_COMMENTS),
-            Action::GoToComment | Action::Comment
+            Action::Review(ReviewAction::GoToComment | ReviewAction::Comment)
                 if self.review_page() == Some(reviews::Tab::Comments) =>
             {
                 match self.reviews.selected_item() {
                     None => Some(NO_COMMENTS),
-                    Some(reviews::Item::Remark(_)) if action == Action::Comment => {
+                    Some(reviews::Item::Remark(_))
+                        if action == Action::Review(ReviewAction::Comment) =>
+                    {
                         Some("Only comments on the diff can be replied to here")
                     }
                     Some(reviews::Item::Remark(_)) => Some("This is not on a line of the diff"),
-                    Some(reviews::Item::Thread(thread)) => (action == Action::GoToComment
+                    Some(reviews::Item::Thread(thread)) => (action
+                        == Action::Review(ReviewAction::GoToComment)
                         && thread.is_outdated)
                         .then_some("Its lines have changed since, so the diff no longer has them"),
                 }
             }
-            Action::DeleteComment => self
+            Action::Review(ReviewAction::DeleteComment) => self
                 .selected_pending_comments()
                 .is_empty()
                 .then_some("There is no pending comment here"),
-            Action::OpenPullRequest => self
+            Action::PullRequest(PullRequestAction::Open) => self
                 .pull_request_to_open()
                 .is_none()
                 .then_some(pull_requests::NO_PULL_REQUEST),
-            Action::OpenPullRequestAtLine => self
+            Action::PullRequest(PullRequestAction::OpenAtLine) => self
                 .pull_requests
                 .line_refusal(self.pull_request_diff().as_ref()),
-            Action::MergeIntoCurrentBranch if self.view(self.focused) != View::RemoteBranches => {
+            Action::Branch(BranchAction::MergeIntoCurrent)
+                if self.view(self.focused) != View::RemoteBranches =>
+            {
                 rules::merge_refusal(self.branches.selected()?)
             }
             _ => None,
@@ -539,7 +667,7 @@ impl App {
 fn universal_jumps(keys: &[Keybinding]) -> impl Iterator<Item = (&Keybinding, Action)> {
     keys.iter()
         .zip(Panel::ALL)
-        .map(|(binding, panel)| (binding, Action::JumpToBlock(panel)))
+        .map(|(binding, panel)| (binding, Action::Navigate(Navigation::JumpToBlock(panel))))
 }
 
 #[cfg(test)]
@@ -1002,7 +1130,7 @@ mod tests {
         };
         assert_eq!(
             then("Stage all"),
-            Some(Chosen::Act(Action::ToggleStagedAll))
+            Some(Chosen::Act(Action::File(FileAction::ToggleStagedAll)))
         );
         assert!(
             matches!(

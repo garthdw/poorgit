@@ -24,7 +24,7 @@ use crate::app::tests::{
     selected_review_path, shown_status, side_of, snapshot, text_box, text_row, text_rows,
     type_text, wrapped_rows,
 };
-use crate::app::{Action, Message, Mouse};
+use crate::app::{Action, DiffAction, Message, Mouse};
 use crate::popup::CommitMessage;
 
 fn shown_text(app: &App) -> Option<String> {
@@ -2661,7 +2661,10 @@ fn unstages_with_discards_key_in_the_staged_pane() {
         diff(),
         true,
     );
-    assert_eq!(app.describe(Action::DiscardLines), Some("Unstage"));
+    assert_eq!(
+        app.describe(Action::Diff(DiffAction::DiscardLines)),
+        Some("Unstage")
+    );
     let effects = key(&mut app, "d");
     assert!(
         matches!(&effects[..], [Effect::Core(Command::Change(Change::Stage(files)))] if files[0].file.side == DiffSide::Staged),

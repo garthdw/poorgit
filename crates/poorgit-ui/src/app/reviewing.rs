@@ -21,9 +21,9 @@ use poorgit_hosting::pull_request::{
 
 use super::keys::ViewKey;
 use super::{
-    Action, App, CommitsTab, DELETING, Effect, FINDING_BASE_REMOTES, LOADING_MERGES,
-    LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, SAVING_VIEWED, SENDING, STILL_READING,
-    View,
+    Action, App, CommitsTab, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction,
+    LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation,
+    PullRequestAction, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::keybindings::Key;
 use crate::layout::Panel;
@@ -33,7 +33,58 @@ use crate::scrolling::{self, Scroll};
 use crate::text_input::TextInput;
 use crate::{reviews, status, view};
 
+/// What a key does in the review of a pull request, or with comments on a diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAction {
+    ReadComments,
+    /// Opens the selected pull request's files, to review their diffs.
+    Open,
+    ToggleViewed,
+    ToggleFileViewed,
+    NextUnviewed,
+    /// Chooses which changes of the pull request to show, such as those since a commit.
+    ChangesSince,
+    /// Goes from the comment selected in the comments tab to its lines in the diff.
+    GoToComment,
+    Comment,
+    DeleteComment,
+    Submit,
+}
+
+impl ReviewAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            ReviewAction::ReadComments => "Read comments",
+            ReviewAction::Open => "Review",
+            ReviewAction::ToggleViewed => "Toggle viewed",
+            ReviewAction::ToggleFileViewed => "Toggle file viewed",
+            ReviewAction::NextUnviewed => "Go to next unviewed file",
+            ReviewAction::ChangesSince => "Show changes since",
+            ReviewAction::GoToComment => "Go to the comment's lines",
+            ReviewAction::Comment => "Comment",
+            ReviewAction::DeleteComment => "Delete pending comment",
+            ReviewAction::Submit => "Submit review",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_review(&mut self, action: ReviewAction) -> Vec<Effect> {
+        match action {
+            ReviewAction::ReadComments => return self.read_threads(),
+            ReviewAction::Comment => return self.comment(),
+            ReviewAction::GoToComment => return self.go_to_selected_item(),
+            ReviewAction::DeleteComment => self.delete_selected_comment(),
+            ReviewAction::Submit => self.open_submit_review_menu(),
+            ReviewAction::Open => return self.open_review_files(),
+            ReviewAction::ToggleViewed => return self.toggle_viewed(),
+            ReviewAction::ToggleFileViewed => return self.toggle_file_viewed(),
+            ReviewAction::NextUnviewed => return self.select_next_unviewed(),
+            ReviewAction::ChangesSince => return self.offer_changes_since(),
+        }
+        vec![]
+    }
+
     /// Whether what has focus is over a pull request to review.
     pub(super) fn is_reviewing(&self) -> bool {
         self.view(self.focused).is_of_reviews()
@@ -1023,18 +1074,18 @@ impl App {
         vec![]
     }
 
-    pub(super) fn step_through_review(&mut self, action: Action) {
+    pub(super) fn step_through_review(&mut self, to: Navigation) {
         let selected = self.reviews.item_index();
-        self.select_review_item(match action {
-            Action::PrevItem => selected.saturating_sub(1),
-            Action::NextItem => selected + 1,
-            Action::Select(Move::Top) => 0,
+        self.select_review_item(match to {
+            Navigation::PrevItem => selected.saturating_sub(1),
+            Navigation::NextItem => selected + 1,
+            Navigation::Select(Move::Top) => 0,
             _ => usize::MAX,
         });
     }
 
-    pub(super) fn scroll_review_page(&mut self, action: Action) -> Vec<Effect> {
-        let Some(scroll) = action.scroll(self.page(PaneId::Main)) else {
+    pub(super) fn scroll_review_page(&mut self, to: Navigation) -> Vec<Effect> {
+        let Some(scroll) = to.scroll(self.page(PaneId::Main)) else {
             return vec![];
         };
         self.scroll(PaneId::Main, scroll)
@@ -1128,18 +1179,22 @@ impl App {
 
     pub(super) fn pull_requests_keys(&self) -> Vec<ViewKey<'_>> {
         let keys = &self.config.keybinding;
-        let mut view_keys = vec![(&keys.universal.go_into, Action::Review, Some("Review"))];
+        let mut view_keys = vec![(
+            &keys.universal.go_into,
+            Action::Review(ReviewAction::Open),
+            Some("Review"),
+        )];
         view_keys.extend(self.pull_request_keys());
         let list = &self.reviews.list;
         let can_stack = (list.selected()).is_some_and(|it| reviews::can_stack(&list.items, it));
         view_keys.push((
             &keys.branches.stack_pull_request,
-            Action::StackPullRequest,
+            Action::PullRequest(PullRequestAction::Stack),
             can_stack.then_some("Stack"),
         ));
         view_keys.push((
             &keys.branches.select_base_repository,
-            Action::SelectBaseRepository,
+            Action::PullRequest(PullRequestAction::SelectBaseRepository),
             (self.remotes.items.len() > 1).then_some("Base repository"),
         ));
         view_keys
@@ -1151,32 +1206,32 @@ impl App {
         [
             (
                 &keys.submit_review,
-                Action::SubmitReview,
+                Action::Review(ReviewAction::Submit),
                 Some("Submit review"),
             ),
             (
                 &keys.merge_pull_request,
-                Action::MergePullRequest,
+                Action::PullRequest(PullRequestAction::Merge),
                 Some("Merge"),
             ),
             (
                 &keys.open_pull_request_in_browser,
-                Action::OpenPullRequest,
+                Action::PullRequest(PullRequestAction::Open),
                 Some("Open in browser"),
             ),
             (
                 &keys.show_changes_since,
-                Action::ChangesSince,
+                Action::Review(ReviewAction::ChangesSince),
                 Some("Changes since"),
             ),
         ]
     }
 
     pub(super) fn review_commits_keys(&self) -> Vec<ViewKey<'_>> {
-        let mut view_keys = self.listed_commits_keys(Action::CloseFiles);
+        let mut view_keys = self.listed_commits_keys(Action::Navigate(Navigation::CloseFiles));
         view_keys.push((
             &self.config.keybinding.branches.open_pull_request_in_browser,
-            Action::OpenPullRequest,
+            Action::PullRequest(PullRequestAction::Open),
             None,
         ));
         view_keys
@@ -1188,29 +1243,37 @@ impl App {
         let mut view_keys = vec![
             (
                 &universal.select,
-                Action::ToggleViewed,
+                Action::Review(ReviewAction::ToggleViewed),
                 Some("Toggle viewed"),
             ),
             (
                 &keys.branches.next_unviewed_file,
-                Action::NextUnviewed,
+                Action::Review(ReviewAction::NextUnviewed),
                 Some("Next unviewed"),
             ),
             (
                 &keys.files.toggle_tree_view,
-                Action::ToggleTreeView,
-                self.describe(Action::ToggleTreeView),
+                Action::File(FileAction::ToggleTreeView),
+                self.describe(Action::File(FileAction::ToggleTreeView)),
             ),
         ];
         view_keys.extend(self.pull_request_keys());
         view_keys.extend([
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
             (
-                &keys.files.copy_file_info_to_clipboard,
-                Action::CopyFileMenu,
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
                 None,
             ),
-            (&universal.return_, Action::CloseFiles, None),
+            (
+                &keys.files.copy_file_info_to_clipboard,
+                Action::Copy(CopyAction::FileMenu),
+                None,
+            ),
+            (
+                &universal.return_,
+                Action::Navigate(Navigation::CloseFiles),
+                None,
+            ),
         ]);
         view_keys.extend(self.tree_keys());
         view_keys
@@ -1221,11 +1284,19 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let of_comments = [
-            (&keys.main.comment, Action::Comment, Some("Reply")),
-            (&universal.go_into, Action::GoToComment, Some("Go to lines")),
+            (
+                &keys.main.comment,
+                Action::Review(ReviewAction::Comment),
+                Some("Reply"),
+            ),
+            (
+                &universal.go_into,
+                Action::Review(ReviewAction::GoToComment),
+                Some("Go to lines"),
+            ),
             (
                 &universal.remove,
-                Action::DeleteComment,
+                Action::Review(ReviewAction::DeleteComment),
                 Some("Delete comment"),
             ),
         ];
@@ -1233,8 +1304,16 @@ impl App {
             .into_iter()
             .filter(|_| tab == reviews::Tab::Comments)
             .chain([
-                (&universal.next_tab, Action::NextTab, Some("Next tab")),
-                (&universal.prev_tab, Action::PrevTab, None),
+                (
+                    &universal.next_tab,
+                    Action::Navigate(Navigation::NextTab),
+                    Some("Next tab"),
+                ),
+                (
+                    &universal.prev_tab,
+                    Action::Navigate(Navigation::PrevTab),
+                    None,
+                ),
             ])
             .chain(self.pull_request_keys())
             .collect()

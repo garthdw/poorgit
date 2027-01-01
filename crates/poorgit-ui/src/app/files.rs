@@ -15,7 +15,9 @@ use poorgit_git::{
 use super::changes::{discard_status, stash_status};
 use super::committing::{is_conflicts_menu, menu_key};
 use super::keys::ViewKey;
-use super::{Action, App, Effect, MergeKey, View, tree_options};
+use super::{
+    Action, App, CommitAction, CopyAction, DiffAction, Effect, RemoteAction, View, tree_options,
+};
 use crate::layout::Panel;
 use crate::list::{ListState, StashEntry, rebuild_tree, rebuild_tree_in_view};
 use crate::merge_conflicts::{Conflicts, MergeView};
@@ -24,7 +26,197 @@ use crate::popup::{Chosen, Confirmed, Popup, Prompted, radio_label};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening};
 
+/// What a key does to the selected files, or to the tree they are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    /// Stages or unstages the selected files and directories.
+    ToggleStaged,
+    ToggleStagedAll,
+    ToggleDirectory,
+    CollapseAll,
+    ExpandAll,
+    ToggleTreeView,
+    Discard,
+    /// lazygit's reset menu of the files panel.
+    ResetOptions,
+    ResetToUpstream,
+    IgnoreOptions,
+    StatusFilterOptions,
+    MergeOptions,
+    Edit,
+    Open,
+}
+
+impl FileAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            FileAction::ToggleStaged => "Stage",
+            FileAction::ToggleStagedAll => "Stage all",
+            FileAction::ToggleDirectory => "Toggle directory",
+            FileAction::CollapseAll => "Collapse all files",
+            FileAction::ExpandAll => "Expand all files",
+            FileAction::ToggleTreeView => "Switch between file tree and flat list",
+            FileAction::Discard => "Discard",
+            FileAction::ResetOptions => "Reset",
+            FileAction::ResetToUpstream => "View upstream reset options",
+            FileAction::IgnoreOptions => "Ignore or exclude file",
+            FileAction::StatusFilterOptions => "Filter files by status",
+            FileAction::Edit => "Edit",
+            FileAction::MergeOptions => "View merge conflict options",
+            FileAction::Open => "Open file",
+        }
+    }
+}
+
+/// What a key does with the stash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StashAction {
+    Save(StashKind),
+    SaveOptions,
+    Apply,
+    Pop,
+    Drop,
+    Rename,
+}
+
+impl StashAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            StashAction::Save(_) => "Stash",
+            StashAction::SaveOptions => "View stash options",
+            StashAction::Apply => "Apply",
+            StashAction::Pop => "Pop",
+            StashAction::Drop => "Drop",
+            StashAction::Rename => "Rename stash",
+        }
+    }
+}
+
+/// What a key does with worktrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeAction {
+    Switch,
+    New,
+    Remove,
+}
+
+impl WorktreeAction {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            WorktreeAction::Switch => "Switch",
+            WorktreeAction::New => "New worktree",
+            WorktreeAction::Remove => "Remove",
+        }
+    }
+}
+
+/// What a key does in the merge conflicts view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKey {
+    PickHunk,
+    PickBoth,
+    PrevHunk,
+    NextHunk,
+    PrevConflict,
+    NextConflict,
+    Undo,
+    Edit,
+    OpenFile,
+    Options,
+}
+
+impl MergeKey {
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            MergeKey::Undo => "Undo",
+            MergeKey::Options => "View merge conflict options",
+            MergeKey::OpenFile => "Open file",
+            MergeKey::Edit => "Edit file",
+            MergeKey::PickHunk => "Pick hunk",
+            MergeKey::PickBoth => "Pick both hunks",
+            MergeKey::PrevHunk => "Previous hunk",
+            MergeKey::NextHunk => "Next hunk",
+            MergeKey::PrevConflict => "Previous conflict",
+            MergeKey::NextConflict => "Next conflict",
+        }
+    }
+}
+
 impl App {
+    pub(super) fn act_on_file(&mut self, action: FileAction) -> Vec<Effect> {
+        let resolves = matches!(
+            action,
+            FileAction::ToggleStaged | FileAction::ToggleDirectory | FileAction::MergeOptions
+        );
+        if resolves && self.open_unmarked_menu() {
+            return vec![];
+        }
+        match action {
+            FileAction::ToggleStaged => return self.toggle_staged(&self.selected_nodes()),
+            FileAction::ToggleStagedAll => return self.toggle_staged(&[self.files.tree.root()]),
+            // As lazygit, a conflicted file opens its merge conflicts view, another its diff to
+            // stage its lines, and a commit's file its diff to build a patch from. A pull
+            // request's opens its diff to comment on.
+            FileAction::ToggleDirectory if self.shown_merge().is_some() => {
+                return self.focus_pane(PaneId::Main);
+            }
+            FileAction::ToggleDirectory if self.focused_node().is_some_and(Node::is_file) => {
+                return self.focus_pane(self.main_view_pane());
+            }
+            FileAction::Edit => return self.edit_files(),
+            FileAction::Open => return self.open_file(),
+            FileAction::ToggleDirectory => self.toggle_directory(),
+            FileAction::CollapseAll => return self.change_tree(FileTree::collapse_all),
+            FileAction::ExpandAll => return self.change_tree(FileTree::expand_all),
+            FileAction::ToggleTreeView => return self.change_layout(),
+            FileAction::MergeOptions => {
+                if let Some(file) = self.selected_conflict() {
+                    self.open_merge_options(file.path.to_string());
+                }
+            }
+            FileAction::IgnoreOptions => self.open_ignore_options(),
+            FileAction::StatusFilterOptions => self.open_status_filter_options(),
+            FileAction::Discard => self.discard_changes(),
+            FileAction::ResetOptions => self.open_reset_options(),
+            FileAction::ResetToUpstream => self.reset_to_upstream(),
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_stash(&mut self, action: StashAction) -> Vec<Effect> {
+        match action {
+            StashAction::Save(kind)
+                if !self
+                    .nested()
+                    .has_changes_to_stash(kind, self.files.tree.files()) =>
+            {
+                return self.refuse(match kind {
+                    StashKind::Staged => "You have no tracked/staged files to stash",
+                    _ => "You have no files to stash",
+                });
+            }
+            StashAction::Save(kind) => {
+                self.ask("Stash changes", "", Prompted::Stash(kind));
+            }
+            StashAction::SaveOptions => self.open_stash_options(),
+            StashAction::Apply | StashAction::Pop | StashAction::Drop | StashAction::Rename => {
+                return self.act_on_stash_entry(action);
+            }
+        }
+        vec![]
+    }
+
+    pub(super) fn act_on_worktree(&mut self, action: WorktreeAction) -> Vec<Effect> {
+        match action {
+            WorktreeAction::Switch => return self.switch_worktree(),
+            WorktreeAction::New => {
+                self.ask("New worktree for branch", "", Prompted::NewWorktreeBranch);
+            }
+            WorktreeAction::Remove => return self.remove_worktree(),
+        }
+        vec![]
+    }
+
     pub(super) fn staged(&mut self, result: Result<Vec<String>, String>) -> Vec<Effect> {
         match result {
             Ok(warnings) if !warnings.is_empty() => {
@@ -108,7 +300,7 @@ impl App {
         vec![]
     }
 
-    pub(super) fn act_on_stash(&mut self, action: Action) -> Vec<Effect> {
+    pub(super) fn act_on_stash_entry(&mut self, action: StashAction) -> Vec<Effect> {
         let (Some(index), Some(StashEntry(entry))) =
             (self.stash.selected_index(), self.stash.selected())
         else {
@@ -116,20 +308,20 @@ impl App {
         };
         let hash = entry.hash.clone();
         let (title, prompt, op) = match action {
-            Action::StashApply if self.config.gui.skip_stash_warning => {
+            StashAction::Apply if self.config.gui.skip_stash_warning => {
                 return self.change_stash(StashOp::Apply(hash));
             }
-            Action::StashApply => (
+            StashAction::Apply => (
                 "Stash apply",
                 "Are you sure you want to apply this stash entry?",
                 StashOp::Apply(hash),
             ),
-            Action::StashPop => (
+            StashAction::Pop => (
                 "Stash pop",
                 "Are you sure you want to pop this stash entry?",
                 StashOp::Pop(hash),
             ),
-            Action::StashDrop => (
+            StashAction::Drop => (
                 "Stash drop",
                 "Are you sure you want to drop the selected stash entry(ies)?",
                 StashOp::Drop(hash),
@@ -835,7 +1027,7 @@ impl App {
         self.open_menu(
             "Stash options",
             items.map(|(key, kind)| {
-                let then = Chosen::Act(Action::Stash(kind));
+                let then = Chosen::Act(Action::Stash(StashAction::Save(kind)));
                 (stash_label(kind), Some(key), then)
             }),
         );
@@ -939,52 +1131,88 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let mut view_keys = vec![
-            (&universal.select, Action::ToggleStaged, Some("Stage")),
-            (&keys.files.toggle_staged_all, Action::ToggleStagedAll, None),
+            (
+                &universal.select,
+                Action::File(FileAction::ToggleStaged),
+                Some("Stage"),
+            ),
+            (
+                &keys.files.toggle_staged_all,
+                Action::File(FileAction::ToggleStagedAll),
+                None,
+            ),
         ];
         view_keys.extend(self.commit_keys());
         view_keys.extend([
-            (&universal.edit, Action::EditFiles, Some("Edit")),
+            (
+                &universal.edit,
+                Action::File(FileAction::Edit),
+                Some("Edit"),
+            ),
             (
                 &keys.files.stash_all_changes,
-                Action::Stash(StashKind::Tracked),
+                Action::Stash(StashAction::Save(StashKind::Tracked)),
                 Some("Stash"),
             ),
-            (&keys.files.view_stash_options, Action::StashOptions, None),
-            (&keys.files.ignore_file, Action::IgnoreOptions, None),
             (
-                &keys.files.open_status_filter,
-                Action::StatusFilterOptions,
+                &keys.files.view_stash_options,
+                Action::Stash(StashAction::SaveOptions),
                 None,
             ),
-            (&universal.remove, Action::DiscardChanges, Some("Discard")),
+            (
+                &keys.files.ignore_file,
+                Action::File(FileAction::IgnoreOptions),
+                None,
+            ),
+            (
+                &keys.files.open_status_filter,
+                Action::File(FileAction::StatusFilterOptions),
+                None,
+            ),
+            (
+                &universal.remove,
+                Action::File(FileAction::Discard),
+                Some("Discard"),
+            ),
             (
                 &keys.commits.view_reset_options,
-                Action::ResetToUpstream,
+                Action::File(FileAction::ResetToUpstream),
                 None,
             ),
             (
                 &keys.files.view_reset_options,
-                Action::ResetOptions,
+                Action::File(FileAction::ResetOptions),
                 Some("Reset"),
             ),
             (
                 &keys.files.open_merge_options,
-                Action::MergeOptions,
+                Action::File(FileAction::MergeOptions),
                 Some("View merge conflict options"),
             ),
-            (&universal.open_file, Action::OpenFile, None),
-            (&universal.copy_to_clipboard, Action::CopySelected, None),
-            (&universal.open_diff_tool, Action::OpenDiffTool, None),
+            (&universal.open_file, Action::File(FileAction::Open), None),
             (
-                &keys.files.copy_file_info_to_clipboard,
-                Action::CopyFileMenu,
+                &universal.copy_to_clipboard,
+                Action::Copy(CopyAction::Selected),
                 None,
             ),
-            (&keys.files.toggle_tree_view, Action::ToggleTreeView, None),
+            (
+                &universal.open_diff_tool,
+                Action::Diff(DiffAction::OpenTool),
+                None,
+            ),
+            (
+                &keys.files.copy_file_info_to_clipboard,
+                Action::Copy(CopyAction::FileMenu),
+                None,
+            ),
+            (
+                &keys.files.toggle_tree_view,
+                Action::File(FileAction::ToggleTreeView),
+                None,
+            ),
         ]);
         view_keys.extend(self.tree_keys());
-        view_keys.push((&keys.files.fetch, Action::Fetch, None));
+        view_keys.push((&keys.files.fetch, Action::Remote(RemoteAction::Fetch), None));
         view_keys
     }
 
@@ -992,19 +1220,47 @@ impl App {
     pub(super) fn tree_keys(&self) -> [ViewKey<'_>; 3] {
         let keys = &self.config.keybinding;
         [
-            (&keys.files.collapse_all, Action::CollapseAll, None),
-            (&keys.files.expand_all, Action::ExpandAll, None),
-            (&keys.universal.go_into, Action::ToggleDirectory, None),
+            (
+                &keys.files.collapse_all,
+                Action::File(FileAction::CollapseAll),
+                None,
+            ),
+            (
+                &keys.files.expand_all,
+                Action::File(FileAction::ExpandAll),
+                None,
+            ),
+            (
+                &keys.universal.go_into,
+                Action::File(FileAction::ToggleDirectory),
+                None,
+            ),
         ]
     }
 
     pub(super) fn worktrees_keys(&self) -> Vec<ViewKey<'_>> {
         let universal = &self.config.keybinding.universal;
         vec![
-            (&universal.new, Action::NewWorktree, Some("New worktree")),
-            (&universal.select, Action::SwitchWorktree, Some("Switch")),
-            (&universal.remove, Action::RemoveWorktree, Some("Remove")),
-            (&universal.go_into, Action::SwitchWorktree, None),
+            (
+                &universal.new,
+                Action::Worktree(WorktreeAction::New),
+                Some("New worktree"),
+            ),
+            (
+                &universal.select,
+                Action::Worktree(WorktreeAction::Switch),
+                Some("Switch"),
+            ),
+            (
+                &universal.remove,
+                Action::Worktree(WorktreeAction::Remove),
+                Some("Remove"),
+            ),
+            (
+                &universal.go_into,
+                Action::Worktree(WorktreeAction::Switch),
+                None,
+            ),
         ]
     }
 
@@ -1012,11 +1268,31 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         vec![
-            (&universal.select, Action::StashApply, Some("Apply")),
-            (&keys.stash.pop_stash, Action::StashPop, Some("Pop")),
-            (&universal.remove, Action::StashDrop, Some("Drop")),
-            (&keys.stash.rename_stash, Action::StashRename, None),
-            (&universal.go_into, Action::OpenCommitFiles, None),
+            (
+                &universal.select,
+                Action::Stash(StashAction::Apply),
+                Some("Apply"),
+            ),
+            (
+                &keys.stash.pop_stash,
+                Action::Stash(StashAction::Pop),
+                Some("Pop"),
+            ),
+            (
+                &universal.remove,
+                Action::Stash(StashAction::Drop),
+                Some("Drop"),
+            ),
+            (
+                &keys.stash.rename_stash,
+                Action::Stash(StashAction::Rename),
+                None,
+            ),
+            (
+                &universal.go_into,
+                Action::Commit(CommitAction::OpenFiles),
+                None,
+            ),
         ]
     }
 
@@ -1024,21 +1300,29 @@ impl App {
     pub(super) fn commit_keys(&self) -> [ViewKey<'_>; 5] {
         let keys = &self.config.keybinding.files;
         [
-            (&keys.commit_changes, Action::CommitChanges, Some("Commit")),
+            (
+                &keys.commit_changes,
+                Action::Commit(CommitAction::Create),
+                Some("Commit"),
+            ),
             (
                 &keys.commit_changes_without_hook,
-                Action::CommitWithoutHooks,
+                Action::Commit(CommitAction::CreateWithoutHooks),
                 None,
             ),
-            (&keys.amend_last_commit, Action::AmendLastCommit, None),
+            (
+                &keys.amend_last_commit,
+                Action::Commit(CommitAction::AmendLast),
+                None,
+            ),
             (
                 &keys.commit_changes_with_editor,
-                Action::CommitInEditor,
+                Action::Commit(CommitAction::CreateInEditor),
                 None,
             ),
             (
                 &keys.find_base_commit_for_fixup,
-                Action::FindFixupBase,
+                Action::Commit(CommitAction::FindFixupBase),
                 None,
             ),
         ]
