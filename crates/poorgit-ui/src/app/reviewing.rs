@@ -344,7 +344,7 @@ impl App {
     /// Does as `toggle_viewed`, for the file of the diff that the selection is in.
     pub(super) fn toggle_file_viewed(&mut self) -> Vec<Effect> {
         let height = self.panel_height(self.focused);
-        let Some(shown) = &self.main.shown else {
+        let Some(shown) = self.main.shown() else {
             return vec![];
         };
         // Until the next file's diff shows, pressing the key again would take the mark off the
@@ -355,7 +355,7 @@ impl App {
         }
         let path = self
             .main
-            .selection
+            .selection()
             .and_then(|selection| {
                 let lines = shown.diff_lines();
                 let (path, _) = poorgit_diff::line_to_edit(&lines, selection.cursor)?;
@@ -491,7 +491,7 @@ impl App {
 
     /// Asks for a comment on the selected lines, change unit or entity of the pull request's diff.
     fn comment_in_review(&mut self) -> Vec<Effect> {
-        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
+        let (Some(selection), Some(shown)) = (self.main.selection(), self.main.shown()) else {
             return vec![];
         };
         let Some(review) = self.under_review(&shown.diff.request.source) else {
@@ -555,7 +555,7 @@ impl App {
             Written::Reply(reader) => {
                 const NOT_SHOWN: &str = "The pull request's diff isn't shown yet";
                 let thread = reader.thread().ok_or("There is no comment to reply to")?;
-                let diff = &self.main.shown.as_ref().ok_or(NOT_SHOWN)?.diff;
+                let diff = &self.main.shown().ok_or(NOT_SHOWN)?.diff;
                 let source = &diff.request.source;
                 let review = self.under_review(source).ok_or(NOT_SHOWN)?;
                 let (lines, text) = review.thread_for_agent(&thread.id, diff, text)?;
@@ -607,7 +607,7 @@ impl App {
         pane: PaneId,
         rows: std::ops::Range<usize>,
     ) -> Option<Vec<Option<reviews::Mark>>> {
-        let shown = self.pane(pane).shown.as_ref()?;
+        let shown = self.pane(pane).shown()?;
         let source = &shown.diff.request.source;
         let threads = self.under_review(source)?.threads_on(source);
         let lines = shown.diff_lines();
@@ -622,7 +622,7 @@ impl App {
 
     /// The threads on the pull request whose diff the main pane shows, if it shows one.
     pub(super) fn threads_under_review(&self) -> Vec<&Thread> {
-        let source = (self.main.shown.as_ref()).map(|shown| &shown.diff.request.source);
+        let source = (self.main.shown()).map(|shown| &shown.diff.request.source);
         source
             .and_then(|source| Some(self.under_review(source)?.threads_on(source)))
             .unwrap_or_default()
@@ -634,7 +634,7 @@ impl App {
         if self.review_page() == Some(reviews::Tab::Comments) {
             return self.selected_item_thread().into_iter().collect();
         }
-        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
+        let (Some(selection), Some(shown)) = (self.main.selection(), self.main.shown()) else {
             return Vec::new();
         };
         let lines = shown.diff_lines();
@@ -656,7 +656,7 @@ impl App {
         let Some(pull_request) = self.reviews.list.selected().cloned() else {
             return vec![];
         };
-        let (Some(selection), Some(shown)) = (self.main.selection, &self.main.shown) else {
+        let (Some(selection), Some(shown)) = (self.main.selection(), self.main.shown()) else {
             return vec![];
         };
         let lines = shown.diff_lines();
@@ -745,7 +745,7 @@ impl App {
             return vec![];
         };
         // Until its commits are fetched, the pane shows nothing or the diff of another.
-        let shown = self.main.shown.as_ref();
+        let shown = self.main.shown();
         let review = shown.and_then(|shown| self.under_review(&shown.diff.request.source));
         let (Some(shown), Some(review)) = (shown, review) else {
             self.reviews.go_to(thread);
@@ -767,7 +767,7 @@ impl App {
 
     /// Selects the rows of the pull request's diff that `thread` is on.
     pub(super) fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
-        let shown = self.main.shown.as_ref();
+        let shown = self.main.shown();
         let Some(rows) = shown.and_then(|shown| reviews::rows_of(thread, &shown.diff_lines()))
         else {
             return vec![];

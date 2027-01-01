@@ -1413,7 +1413,7 @@ impl App {
         let (_, in_view) = view::pictures_shown(self);
         PaneId::ALL
             .into_iter()
-            .filter_map(|pane| self.pane(pane).shown.as_ref())
+            .filter_map(|pane| self.pane(pane).shown())
             .flat_map(|shown| &shown.images)
             .chain(in_view.iter().filter_map(|fit| self.pictures.image(fit)))
             .collect()

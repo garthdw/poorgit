@@ -51,8 +51,8 @@ impl App {
             }
             Searched::Pane(id) => {
                 let pane = self.pane(id);
-                let cursor = pane.selection.map(|selection| selection.cursor);
-                Some((pane.search.as_ref()?, cursor))
+                let cursor = pane.selection().map(|selection| selection.cursor);
+                Some((pane.search()?, cursor))
             }
             Searched::Menu => None,
         }
@@ -71,7 +71,7 @@ impl App {
                 let len = self.list_len(self.focused);
                 self.load_all_commits(view, len).into_iter().collect()
             }
-            Searched::Pane(id) => match &self.pane(id).shown {
+            Searched::Pane(id) => match self.pane(id).shown() {
                 Some(shown) if !shown.done => vec![self.pane_mut(id).read_all()],
                 _ => vec![],
             },
@@ -608,11 +608,11 @@ mod tests {
         assert_eq!(current(&app), Some((250, 11)));
         assert!(app.main.visible_rows(app.page(PaneId::Main)).contains(&250));
 
-        let offset = app.main.offset;
+        let offset = app.main.offset();
         let request = refresh(&mut app);
         rendered(&mut app, &request, 0, diff[..260].to_vec(), true);
         assert_eq!(current(&app).map(|(_, count)| count), Some(11));
-        assert_eq!(app.main.offset, offset, "searched where it is");
+        assert_eq!(app.main.offset(), offset, "searched where it is");
 
         key(&mut app, "<esc>");
         assert!(app.main_focused(), "the search ends first");
@@ -625,7 +625,7 @@ mod tests {
         app.main.clear();
         assert_eq!(current(&app), None, "nothing is shown to match");
         key(&mut app, "1");
-        assert!(app.main.search.is_none(), "it ends with the focus");
+        assert!(app.main.search().is_none(), "it ends with the focus");
     }
 
     #[test]
@@ -683,9 +683,9 @@ mod tests {
             .diff_area(PaneId::Main)
             .map_or(0, |area| usize::from(area.width));
         search_for(&mut app, "needle");
-        assert_eq!(app.main.left, 200 - columns / 3);
+        assert_eq!(app.main.left(), 200 - columns / 3);
         key(&mut app, "n");
-        assert_eq!(app.main.left, 0);
+        assert_eq!(app.main.left(), 0);
     }
 
     /// lazygit's `FilterMenu` and `FilterMenuCancelFilterWithEscape`.

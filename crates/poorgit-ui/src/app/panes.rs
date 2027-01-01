@@ -198,21 +198,16 @@ impl App {
         };
         let page = self.page(pane);
         let mut effects = self.pane_mut(pane).rendered(request, update, page);
-        if self
-            .pane(pane)
-            .shown
-            .as_ref()
-            .is_some_and(|shown| shown.done)
-        {
+        if self.pane(pane).shown().is_some_and(|shown| shown.done) {
             effects.extend(self.finish_jump(pane));
         }
         effects.extend(self.carry_on_after_staging(pane));
         if self.focused_pane() == Some(pane)
             && self.carry_on.is_none()
-            && let Some(done) = self.pane(pane).shown.as_ref().map(|shown| shown.done)
+            && let Some(done) = self.pane(pane).shown().map(|shown| shown.done)
         {
             let once_read = self.pane_mut(pane).take_awaited_move();
-            if self.pane(pane).selection.is_none() {
+            if self.pane(pane).selection().is_none() {
                 self.establish_selection(pane);
             }
             effects.extend(self.go_to_thread());
@@ -322,8 +317,7 @@ impl App {
             // isn't known, and the pane takes its share.
             let fitted = self
                 .secondary
-                .shown
-                .as_ref()
+                .shown()
                 .filter(|shown| shown.done)
                 .and_then(|shown| u16::try_from(shown.height().max(1) + 2).ok());
             layout::stacked_panes(section, weights, fitted)
@@ -356,8 +350,7 @@ impl App {
         }
         if let Some(Source::CommitRange { first, last, .. }) = self
             .pane(pane)
-            .shown
-            .as_ref()
+            .shown()
             .map(|shown| &shown.diff.request.source)
             .filter(|_| !self.diffs_files())
         {
@@ -398,9 +391,9 @@ impl App {
     pub(super) fn selected_breadcrumb(&self, pane: PaneId) -> Option<String> {
         let shown = self.pane(pane);
         let selection = shown
-            .selection
+            .selection()
             .filter(|selection| self.focused_pane() == Some(pane) && selection.selects_blocks())?;
-        let headed = shown.shown.as_ref()?.headed_at(selection.cursor)?;
+        let headed = shown.shown()?.headed_at(selection.cursor)?;
         Some(headed.breadcrumb.clone())
     }
 
@@ -416,7 +409,7 @@ impl App {
         };
         let other = focused.other();
         if self.shows(other) {
-            let user_blocks = match self.pane(focused).selection {
+            let user_blocks = match self.pane(focused).selection() {
                 Some(Selection {
                     mode:
                         selection::Mode::Hunk {
@@ -447,7 +440,7 @@ impl App {
     /// Where `pane`'s diff is drawn, beside the gutter if it has one.
     pub fn diff_area(&self, pane: PaneId) -> Option<Rect> {
         let mut area = layout::inner(self.pane_area(pane)?);
-        if let Some(shown) = &self.pane(pane).shown {
+        if let Some(shown) = self.pane(pane).shown() {
             let gutter = self
                 .gutter_width(&shown.diff.request.source)
                 .min(area.width);
@@ -475,11 +468,7 @@ impl App {
 
     /// Whether a selection in `pane` starts as a hunk.
     pub(super) fn hunk_mode(&self, pane: PaneId, rows: &[SelectRow]) -> bool {
-        let complete = self
-            .pane(pane)
-            .shown
-            .as_ref()
-            .is_some_and(|shown| shown.done);
+        let complete = self.pane(pane).shown().is_some_and(|shown| shown.done);
         selection::hunk_mode_applies(rows, self.config.gui.use_hunk_mode_in_diff_view, complete)
     }
 
@@ -507,7 +496,7 @@ impl App {
         if self.carry_on.is_some() || !self.diffs_files() {
             return vec![];
         }
-        let selection = self.pane(self.current_pane()).selection;
+        let selection = self.pane(self.current_pane()).selection();
         if let Some(blocks) = selection
             .filter(Selection::selects_blocks)
             .map(|selection| selection.blocks())
@@ -611,7 +600,7 @@ impl App {
 
     fn comment_on(&self) -> Result<DiffSelection, String> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return Err("There are no lines of a file to comment on".into());
         };
         let files = FileLines::of(shown.selected_lines(selection));
@@ -660,7 +649,7 @@ impl App {
 
     /// The renderer that drew the focused pane, if `can` says it can act.
     fn acting_renderer(&self, can: impl Fn(&DiffRenderer) -> bool) -> Option<usize> {
-        let shown = self.pane(self.current_pane()).shown.as_ref()?;
+        let shown = self.pane(self.current_pane()).shown()?;
         let index = shown.diff.request.renderer?;
         let renderer = self.config.git.diff_renderers.get(index)?;
         can(renderer).then_some(index)
@@ -671,7 +660,7 @@ impl App {
         let renderer = self
             .acting_renderer(|renderer| !renderer.consumers_command.trim().is_empty())
             .ok_or("The diff renderer has no consumersCommand")?;
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return Err(NO_ENTITY);
         };
         let lines = shown.diff_lines();
@@ -714,7 +703,7 @@ impl App {
         let id = self.current_pane();
         let pane = self.pane(id);
         let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection, &pane.shown, self.selected_node())
+            (pane.selection(), pane.shown(), self.selected_node())
         else {
             return Ok(Vec::new());
         };
@@ -733,7 +722,7 @@ impl App {
             .acting_renderer(DiffRenderer::stages_entities)
             .ok_or("The diff renderer has no entityStageCommand or entityPatchCommand")?;
         let (Some(selection), Some(shown), Some(node)) =
-            (pane.selection, &pane.shown, self.selected_node())
+            (pane.selection(), pane.shown(), self.selected_node())
         else {
             return Err(NO_ENTITY.into());
         };
@@ -765,7 +754,7 @@ impl App {
     /// selected, for the selection to carry on there once the changes selected are gone.
     pub(super) fn carry_on_from(&mut self, from: Option<usize>) {
         let pane = self.pane(self.current_pane());
-        self.carry_on = pane.selection.map(|selection| {
+        self.carry_on = pane.selection().map(|selection| {
             let mode = selection.carried_mode();
             let from = from.unwrap_or(selection.rows().start);
             CarryOn {
@@ -795,9 +784,8 @@ impl App {
         let focused = self.focused_pane() == Some(pane);
         let current = self.pane(pane);
         let Some(rendering) = current
-            .shown
-            .as_ref()
-            .filter(|_| focused && current.swaps > swaps[index])
+            .shown()
+            .filter(|_| focused && current.swaps() > swaps[index])
         else {
             return vec![];
         };
@@ -964,7 +952,7 @@ impl App {
     /// Opens the file of the selected row of the focused pane in the editor, at its line.
     pub(super) fn edit_line(&self) -> Vec<Effect> {
         let pane = self.pane(self.current_pane());
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return vec![];
         };
         match poorgit_diff::line_to_edit(&shown.diff_lines(), selection.cursor) {
@@ -980,7 +968,7 @@ impl App {
         path: &str,
         line: Option<u32>,
     ) -> Vec<Effect> {
-        let Some(shown) = &self.pane(pane).shown else {
+        let Some(shown) = self.pane(pane).shown() else {
             return vec![];
         };
         let version = match &shown.diff.request.source {
@@ -1281,7 +1269,7 @@ impl App {
     /// select is scrolled instead.
     pub(super) fn step_in_pane(&mut self, down: bool) -> Vec<Effect> {
         let id = self.current_pane();
-        if self.pane(id).selection.is_some() {
+        if self.pane(id).selection().is_some() {
             let (page, scroll_off) = (self.page(id), self.config.gui.scroll_off());
             return self.pane_mut(id).step_through(down, page, scroll_off);
         }
@@ -1419,13 +1407,13 @@ impl App {
         let keys = &self.config.keybinding;
         let universal = &keys.universal;
         let pane = self.pane(self.current_pane());
-        let selects = pane.selection.is_some();
+        let selects = pane.selection().is_some();
         let of_files = self.diffs_files();
         let of_patch = self.patch_source(PaneId::Main).is_some();
         let of_commits = self.shows_commit_diff();
         let has_entities = pane.has_entities();
         let has_consumers = has_entities
-            && (pane.shown.as_ref())
+            && (pane.shown())
                 .and_then(|shown| shown.diff.request.renderer)
                 .and_then(|renderer| self.config.git.diff_renderers.get(renderer))
                 .is_some_and(|renderer| !renderer.consumers_command.trim().is_empty());
@@ -1586,7 +1574,7 @@ impl App {
     /// made.
     fn select_mode_hint(&self) -> Option<&'static str> {
         let pane = self.pane(self.current_pane());
-        let mode = pane.selection.filter(|_| self.main_focused())?.mode;
+        let mode = pane.selection().filter(|_| self.main_focused())?.mode;
         Some(match mode {
             _ if !pane.has_entities() => match mode {
                 selection::Mode::Hunk { .. } => "Select line-by-line",

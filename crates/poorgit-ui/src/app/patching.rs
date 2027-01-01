@@ -276,7 +276,7 @@ impl App {
     /// the fork's `CommitDiffActions.DiscardSelection`.
     pub(super) fn confirm_discarding_commit_lines(&mut self, source: PatchSource) {
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return;
         };
         if pane.selects_unread() {
@@ -321,7 +321,7 @@ impl App {
         if pane != PaneId::Main {
             return None;
         }
-        let commit = self.patch_commit(&self.pane(pane).shown.as_ref()?.diff.request.source)?;
+        let commit = self.patch_commit(&self.pane(pane).shown()?.diff.request.source)?;
         Some(PatchSource {
             commit: commit.to_owned(),
             can_rebase,
@@ -347,7 +347,7 @@ impl App {
     /// Whether each of `rows` of `pane`'s rendering shows a change line in the custom patch, or
     /// `None` when the pane has no gutter for it.
     pub fn patch_marks(&self, pane: PaneId, rows: std::ops::Range<usize>) -> Option<Vec<bool>> {
-        let shown = self.pane(pane).shown.as_ref()?;
+        let shown = self.pane(pane).shown()?;
         let patch = self.marked_patch(&shown.diff.request.source)?;
         let lines = shown.diff_lines();
         Some(
@@ -370,7 +370,7 @@ impl App {
             return self.refuse_without_context("Creating custom patches");
         }
         let pane = self.pane(PaneId::Main);
-        let (Some(selection), Some(shown)) = (pane.selection, &pane.shown) else {
+        let (Some(selection), Some(shown)) = (pane.selection(), pane.shown()) else {
             return vec![];
         };
         if pane.selects_unread() {
@@ -416,7 +416,7 @@ impl App {
         let mut effects = Vec::new();
         // As lazygit's, the selection moves on past the lines toggled, which are still there.
         if toggle.files.iter().any(|file| file.lines.is_some())
-            && let Some(selection) = self.main.selection
+            && let Some(selection) = self.main.selection()
         {
             let mode = selection.carried_mode();
             let rows = self.main.select_rows();
@@ -782,7 +782,7 @@ mod tests {
                 rows: usize::MAX
             }]
         );
-        assert_eq!(app.main.offset, 0, "not yet read to b.rs");
+        assert_eq!(app.main.offset(), 0, "not yet read to b.rs");
         rendered(
             &mut app,
             &request,
@@ -790,7 +790,7 @@ mod tests {
             text_rows(&lines[page * 2..].join("\n")),
             true,
         );
-        assert_eq!(app.main.offset, b_starts);
+        assert_eq!(app.main.offset(), b_starts);
     }
 
     #[test]
@@ -1171,7 +1171,7 @@ mod tests {
         let mut linked = text_rows(FILE1_DIFF);
         linked[0].link(0..4, "https://example.com");
         rendered(&mut app, &request, 0, linked, true);
-        app.main.offset = 0;
+        app.main.set_offset(0);
         let main = layout::inner(app.areas().main);
         let open = [Effect::OpenLink("https://example.com".into())];
         for (column, links) in [(1, false), (2, true), (5, true), (6, false)] {

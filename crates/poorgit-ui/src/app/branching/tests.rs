@@ -1256,13 +1256,13 @@ fn diffs_the_selected_pull_request_once_its_commits_are_fetched() {
     );
     assert_eq!(shown_status(&app), None);
     assert!(!app.reviews.awaits_list());
-    assert!(app.main.loading);
+    assert!(app.main.is_loading());
     let effects = review_commits_fetched(&mut app, 7, Ok("start"));
     assert_eq!(render_into(&effects, PaneId::Main).source, review_source(7));
 
     // Only the commits of the one stopped at are fetched, once those under way are.
     assert_eq!(key(&mut app, "j").last(), Some(&fetch_review_commits(6)));
-    assert!(app.main.loading);
+    assert!(app.main.is_loading());
     assert_eq!(key(&mut app, "j"), []);
     assert_eq!(
         review_commits_fetched(&mut app, 6, Ok("start")),

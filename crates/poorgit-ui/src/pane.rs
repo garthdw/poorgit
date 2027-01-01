@@ -173,27 +173,27 @@ impl PaneId {
 
 #[derive(Debug)]
 pub struct DiffPane {
-    pub id: PaneId,
-    pub shown: Option<Rendering>,
+    id: PaneId,
+    shown: Option<Rendering>,
     /// An update for anything but `shown` or this is stale.
     pending: Option<Pending>,
     /// The pane says it is loading, in place of content it no longer shows.
-    pub loading: bool,
+    loading: bool,
     /// The first visible row, counting a wrapped one as many times as the rows of the screen it
     /// takes.
-    pub offset: usize,
+    offset: usize,
     /// How many columns the view is scrolled sideways, while the pane has focus.
-    pub left: usize,
+    left: usize,
     /// The selected rows, drawn while the pane has focus. `None` until it is focused, and in a
     /// diff with nothing to select.
-    pub selection: Option<Selection>,
+    selection: Option<Selection>,
     /// A move that waits for the rest of the rendering to arrive, such as `gotoBottom`.
-    pub once_read: Option<Move>,
+    once_read: Option<Move>,
     /// How many renderings have replaced the one shown, to tell when one has.
-    pub swaps: u64,
+    swaps: u64,
     /// The diffstat entry of a file to scroll to once the whole rendering is read.
-    pub jump_to: Option<String>,
-    pub search: Option<Search>,
+    jump_to: Option<String>,
+    search: Option<Search>,
 }
 
 /// Where a pane was, to go back to.
@@ -247,6 +247,38 @@ impl DiffPane {
             jump_to: None,
             search: None,
         }
+    }
+
+    pub fn shown(&self) -> Option<&Rendering> {
+        self.shown.as_ref()
+    }
+
+    /// Whether the pane says it is loading, in place of content it no longer shows.
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The first row of the screen in view.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    /// How many columns the view is scrolled sideways.
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        self.selection
+    }
+
+    pub fn search(&self) -> Option<&Search> {
+        self.search.as_ref()
+    }
+
+    /// How many renderings have replaced the one shown, to tell when one has.
+    pub fn swaps(&self) -> u64 {
+        self.swaps
     }
 
     /// Renders `request` to show in a view `page` rows tall, unless it is being rendered already.
@@ -1188,6 +1220,26 @@ impl DiffPane {
     fn clamp_offset(&mut self) {
         let height = self.shown.as_ref().map_or(0, Rendering::height);
         self.offset = self.offset.min(height.saturating_sub(1));
+    }
+}
+
+#[cfg(test)]
+impl DiffPane {
+    pub fn set_offset(&mut self, offset: usize) {
+        self.offset = offset;
+    }
+
+    pub fn set_left(&mut self, left: usize) {
+        self.left = left;
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut Rendering> {
+        self.shown.as_mut()
+    }
+
+    /// As if another rendering had replaced the one shown.
+    pub fn swap(&mut self) {
+        self.swaps += 1;
     }
 }
 

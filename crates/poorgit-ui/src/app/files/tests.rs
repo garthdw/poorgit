@@ -115,7 +115,7 @@ fn drops_a_rendering_for_a_file_no_longer_selected() {
     let stale = render_request(&effects);
     key(&mut app, "j");
     rendered(&mut app, &stale, 0, rows(5, "a"), true);
-    assert!(app.main.shown.is_none());
+    assert!(app.main.shown().is_none());
     assert!(
         app.main.pending_request().is_some(),
         "b's rendering is still awaited"
@@ -1185,6 +1185,6 @@ fn edits_the_selected_line_of_a_diff() {
     assert_eq!(key(&mut app, "e"), edit(Some(3)), "three");
     key(&mut app, "<");
     assert_eq!(key(&mut app, "e"), edit(None), "the file's header");
-    app.main.selection = None;
+    app.main.start_selection(None);
     assert_eq!(key(&mut app, "e"), []);
 }

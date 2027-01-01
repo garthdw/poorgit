@@ -306,7 +306,7 @@ pub(super) fn plain_rows(diff: &[(String, String)], banner: usize) -> Vec<Row> {
 }
 
 pub(super) fn row_text(app: &App, row: usize) -> Option<String> {
-    let main = app.main.shown.as_ref()?;
+    let main = app.main.shown()?;
     Some(main.diff.rows().get(row)?.text.clone())
 }
 
@@ -535,7 +535,7 @@ pub(super) fn diff_app(configure: impl FnOnce(&mut Config)) -> App {
 }
 
 pub(super) fn selected(app: &App, pane: PaneId) -> Option<(Range<usize>, selection::Mode)> {
-    let selection = app.pane(pane).selection?;
+    let selection = app.pane(pane).selection()?;
     Some((selection.rows(), selection.mode))
 }
 
@@ -2341,8 +2341,7 @@ pub(super) fn into_commit_file(app: &mut App, diff: &str) -> DiffRequest {
     assert!(app.main_focused(), "enter goes into the file's diff");
     let request = app
         .main
-        .shown
-        .as_ref()
+        .shown()
         .map(|shown| shown.diff.request.clone())
         .or_else(|| {
             effects.iter().find_map(|effect| match effect {

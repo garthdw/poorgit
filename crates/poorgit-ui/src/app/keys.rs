@@ -343,7 +343,7 @@ impl App {
     pub(super) fn escape_hint(&self) -> Option<&'static str> {
         const DISMISS_RANGE: &str = "Dismiss range select";
         if let Some(pane) = self.focused_pane() {
-            let selection = self.pane(pane).selection;
+            let selection = self.pane(pane).selection();
             let selection = selection.filter(|_| self.review_page().is_none());
             return Some(match selection.map(|selection| selection.mode) {
                 Some(selection::Mode::Range { .. }) => DISMISS_RANGE,

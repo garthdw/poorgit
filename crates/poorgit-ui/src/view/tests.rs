@@ -1785,11 +1785,11 @@ fn draws_a_scrollbar_on_a_diff_past_its_pane() -> Result<(), Box<dyn std::error:
     assert!(border.ends_with('│'), "{border}");
 
     let page = usize::from(inner(main).height);
-    app.main.offset = 100 - page - 1;
+    app.main.set_offset(100 - page - 1);
     let border = right_border(&screen(&app), main);
     assert!(border.ends_with('│'), "a row is left: {border}");
     for offset in [100 - page, 99] {
-        app.main.offset = offset;
+        app.main.set_offset(offset);
         let border = right_border(&screen(&app), main);
         assert!(border.ends_with('▐'), "the last row is in view: {border}");
     }
@@ -2708,7 +2708,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
         }
     }
     app.focus = Focus::Pane(PaneId::Main);
-    app.main.offset = 10;
+    app.main.set_offset(10);
     let line = poorgit_diff::selection::Selection::line;
     let scenarios = [
         ("the heading", 0, Some(0..1)),
@@ -2716,7 +2716,7 @@ fn highlights_a_pinned_heading_only_where_it_is_selected() {
         ("the row below it", 11, Some(1..2)),
     ];
     for (name, row, expected) in scenarios {
-        app.main.selection = Some(line(row));
+        app.main.start_selection(Some(line(row)));
         let selected = selected_in_view(&app, PaneId::Main, 20);
         assert_eq!(selected.first().cloned(), expected, "{name}");
     }

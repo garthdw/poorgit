@@ -207,7 +207,7 @@ impl App {
         };
         let mut effects = Vec::new();
         if let Some(direction) = drag.autoscroll.direction(generation) {
-            let before = self.pane(drag.pane).offset;
+            let before = self.pane(drag.pane).offset();
             effects = self.scroll(
                 drag.pane,
                 if direction < 0 {
@@ -218,10 +218,9 @@ impl App {
             );
             let reading = self
                 .pane(drag.pane)
-                .shown
-                .as_ref()
+                .shown()
                 .is_some_and(|shown| !shown.done);
-            if self.pane(drag.pane).offset == before && !(direction > 0 && reading) {
+            if self.pane(drag.pane).offset() == before && !(direction > 0 && reading) {
                 drag.autoscroll.cancel();
             } else {
                 self.select_dragged(&drag, drag.autoscroll.pointer());
@@ -249,7 +248,7 @@ impl App {
             .filter(|area| area.contains(position))?;
         let (row, line) =
             (self.pane(pane)).line_at((position.y - area.y).into(), self.page(pane))?;
-        let mut columns = self.pane(pane).left + usize::from(position.x - area.x);
+        let mut columns = self.pane(pane).left() + usize::from(position.x - area.x);
         let (_, format) = row.line(line).find(|(text, _)| {
             let width = text.width();
             let found = columns < width;
@@ -452,9 +451,9 @@ mod tests {
         rendered(&mut app, &render_request(&effects), 0, rows(200, "a"), true);
         let main = app.areas().main;
         mouse(&mut app, Mouse::ScrollDown, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset, 2);
+        assert_eq!(app.main.offset(), 2);
         mouse(&mut app, Mouse::ScrollUp, main.x + 2, main.y + 2);
-        assert_eq!(app.main.offset, 0);
+        assert_eq!(app.main.offset(), 0);
         let (column, row) = files_row(&app, 0);
         for _ in 0..10 {
             mouse(&mut app, Mouse::ScrollDown, column, row);

@@ -566,10 +566,10 @@ fn draw_pane_scrollbar(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         return;
     }
     let pane = app.pane(id);
-    let rows = pane.shown.as_ref().map_or(0, |shown| shown.height());
+    let rows = pane.shown().map_or(0, |shown| shown.height());
     // The thumb is at the end once the last row is in view, though a diff scrolls on until that
     // row is at the top, which lazygit's thumb allows for.
-    draw_scrollbar(frame, area, rows, pane.offset, border);
+    draw_scrollbar(frame, area, rows, pane.offset(), border);
 }
 
 /// lazygit's `[key]─` before a title, naming the key that focuses it.
@@ -866,12 +866,12 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
     };
     let marks = marks.or_else(thread_marks);
     let width = app.diff_area(id).map_or(0, |area| area.width.into());
-    let lines: Vec<Line> = match &pane.shown {
+    let lines: Vec<Line> = match pane.shown() {
         Some(_) => (0..height)
             .map_while(|screen_row| pane.line_at(screen_row, height))
-            .map(|(row, line)| diff_line(row, line, pane.left, width))
+            .map(|(row, line)| diff_line(row, line, pane.left(), width))
             .collect(),
-        None if pane.loading => vec![Line::styled("loading...", app.theme.default_text)],
+        None if pane.is_loading() => vec![Line::styled("loading...", app.theme.default_text)],
         None => Vec::new(),
     };
     frame.render_widget(block, area);
@@ -895,8 +895,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
         frame.render_widget(Paragraph::new(marks), gutter.intersection(inner(area)));
     }
     let blend = pane
-        .shown
-        .as_ref()
+        .shown()
         .and_then(|shown| shown.diff.request.renderer)
         .and_then(|renderer| app.config.git.diff_renderers.get(renderer))
         .map(|renderer| renderer.selected_line_bg_blend)
@@ -946,7 +945,7 @@ fn draw_pane(frame: &mut Frame, app: &App, id: PaneId, area: Rect) {
                 width: area.width.saturating_sub(margin),
                 ..area
             };
-            highlight_matches(frame, app.theme.palette, area, pane.left, text, marks);
+            highlight_matches(frame, app.theme.palette, area, pane.left(), text, marks);
         }
     }
 }
@@ -1685,13 +1684,13 @@ pub fn thread_page_and_rows(area: Rect, thread: &Thread, look: Look) -> (usize, 
 fn selected_in_view(app: &App, id: PaneId, height: usize) -> Vec<Range<usize>> {
     let pane = app.pane(id);
     let (Some(selection), Some(shown)) = (
-        pane.selection
+        pane.selection()
             .filter(|_| app.focused_pane() == Some(id) && app.review_page().is_none()),
-        &pane.shown,
+        pane.shown(),
     ) else {
         return Vec::new();
     };
-    let in_view = |row: usize| row.saturating_sub(pane.offset).min(height);
+    let in_view = |row: usize| row.saturating_sub(pane.offset()).min(height);
     let pinned = pane.pinned_heading(height);
     shown
         .selected_runs(selection)
