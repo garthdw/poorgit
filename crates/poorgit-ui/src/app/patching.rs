@@ -15,7 +15,7 @@ use super::{
     PatchToggle, RESETS_PATCH, STILL_READING, View,
 };
 use crate::layout::Panel;
-use crate::list::{ListState, rebuild_tree};
+use crate::list::ListState;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Purpose};
 use crate::task::{PatchAction, Task};
@@ -106,7 +106,7 @@ impl App {
                 let selected = (self.filtered_path())
                     .and_then(|path| tree.reveal(path.as_ref()))
                     .unwrap_or_default();
-                self.panels.commit_files = Some(CommitFiles {
+                self.panels.show_commit_files(CommitFiles {
                     panel,
                     of_review: view == View::ReviewCommits,
                     parent,
@@ -131,7 +131,7 @@ impl App {
     }
 
     pub(super) fn toggle_patch_files(&mut self, all: bool) -> Vec<Effect> {
-        let Some(commit_files) = &self.panels.commit_files else {
+        let Some(commit_files) = self.panels.commit_files() else {
             return vec![];
         };
         let mut files = Vec::new();
@@ -159,8 +159,8 @@ impl App {
 
     /// Reads the files shown of a commit again.
     pub(super) fn reload_commit_files(&mut self) -> Option<Effect> {
-        let shown = self.panels.commit_files.as_ref()?;
-        let hash = shown.becomes.as_ref().unwrap_or(&shown.hash).clone();
+        let shown = self.panels.commit_files()?;
+        let hash = shown.newest_hash().clone();
         let since = shown.parent.clone().filter(|_| shown.compared);
         Some(self.load_files(hash, since, FilesFor::Reload))
     }
@@ -173,19 +173,11 @@ impl App {
         hash: String,
         result: Result<CommitChanges, String>,
     ) -> Vec<Effect> {
-        let Some(shown) = self
-            .panels
-            .commit_files
-            .as_mut()
-            .filter(|shown| *shown.becomes.as_ref().unwrap_or(&shown.hash) == hash)
+        let Some(shown) = (self.panels.commit_files()).filter(|shown| *shown.newest_hash() == hash)
         else {
             return vec![];
         };
-        let CommitChanges {
-            parent,
-            files,
-            versions,
-        } = match result {
+        let changes = match result {
             Ok(changes) => changes,
             Err(error) => {
                 self.notice = Some(error);
@@ -197,7 +189,7 @@ impl App {
             .as_mut()
             .filter(|patch| patch.commit == shown.hash)
         {
-            if amended::patch_holds(patch, &shown.versions, &versions) {
+            if amended::patch_holds(patch, &shown.versions, &changes.versions) {
                 patch.commit.clone_from(&hash);
             } else {
                 self.patch = None;
@@ -208,12 +200,7 @@ impl App {
             }
         }
         let panel = shown.panel;
-        shown.hash = hash;
-        shown.parent = parent;
-        shown.versions = versions;
-        rebuild_tree(&mut shown.files, &mut shown.list, |tree| {
-            tree.set_files(files);
-        });
+        self.panels.commit_files_reloaded(hash, changes);
         self.clamp_list(panel);
         self.show_in_order(View::CommitFiles)
     }
@@ -221,7 +208,7 @@ impl App {
     /// The place among the commits of commit `hash`.
     pub(super) fn position_of(&self, hash: &str) -> Option<usize> {
         self.panels
-            .commits
+            .commits()
             .listed
             .items
             .iter()
@@ -231,29 +218,21 @@ impl App {
     /// The selected file of the commit's files the commits panel shows.
     pub(super) fn selected_commit_file(&self) -> Option<&File> {
         self.focused_node()
-            .filter(|_| self.view(self.panels.focused) == View::CommitFiles)?
+            .filter(|_| self.view(self.panels.focused()) == View::CommitFiles)?
             .file
             .as_ref()
     }
 
     /// The nodes of the commit's files selected, less those inside a directory also selected.
     fn selected_commit_nodes(&self) -> Vec<&Node> {
-        self.panels
-            .commit_files
-            .as_ref()
-            .map_or_else(Vec::new, |shown| {
-                shown.files.nodes(shown.list.selected_range())
-            })
+        self.panels.commit_files().map_or_else(Vec::new, |shown| {
+            shown.files.nodes(shown.list.selected_range())
+        })
     }
 
     /// Asks before taking the changes to the selected files out of the commit, as lazygit does.
     pub(super) fn confirm_discarding_commit_files(&mut self) {
-        let Some(hash) = self
-            .panels
-            .commit_files
-            .as_ref()
-            .map(|shown| shown.hash.clone())
-        else {
+        let Some(hash) = self.panels.commit_files().map(|shown| shown.hash.clone()) else {
             return;
         };
         // For a rename, the file goes back to its previous path.
@@ -318,13 +297,12 @@ impl App {
     /// The commit whose diff `pane` shows, which a custom patch can be built from: a commit, a
     /// reflog or stash entry, or one of their files.
     pub(super) fn patch_source(&self, pane: PaneId) -> Option<PatchSource> {
-        let view = self.view(self.panels.focused);
+        let view = self.view(self.panels.focused());
         let can_rebase = match view {
             View::Commits => true,
             View::CommitFiles => self
                 .panels
-                .commit_files
-                .as_ref()
+                .commit_files()
                 .is_some_and(|commit_files| commit_files.can_rebase),
             View::BranchCommits | View::ReviewCommits | View::Reflog | View::Stash => false,
             _ => return None,
@@ -343,7 +321,7 @@ impl App {
     pub(super) fn patch_commit<'a>(&'a self, source: &'a Source) -> Option<&'a str> {
         match source {
             Source::Commit(hash) | Source::CommitFile { hash, .. } => Some(hash),
-            Source::Stash(index) => Some(&self.panels.stash.items.get(*index)?.0.hash),
+            Source::Stash(index) => Some(&self.panels.stash().items.get(*index)?.0.hash),
             _ => None,
         }
     }
@@ -482,8 +460,8 @@ impl App {
                     Chosen::Patch(PatchAction::NewCommit { before: true }),
                 ),
             ]);
-            if self.view(self.panels.focused) == View::Commits
-                && let Some(commit) = self.panels.commits.listed.selected()
+            if self.view(self.panels.focused()) == View::Commits
+                && let Some(commit) = self.panels.commits().listed.selected()
                 && commit.hash != patch.commit
             {
                 let short = short_hash(&commit.hash);
@@ -523,7 +501,7 @@ impl App {
                 )))];
             }
             PatchAction::Apply { reverse } => {
-                let stage = choices::files_to_stage_for(patch, self.panels.files.tree.files());
+                let stage = choices::files_to_stage_for(patch, self.panels.files().tree.files());
                 if !stage.is_empty() && !confirmed {
                     self.confirm(
                         "Must stage files",
@@ -564,7 +542,7 @@ impl App {
             PatchAction::IntoIndex => {
                 let has_changes = self
                     .nested()
-                    .has_changes_to_stash(StashKind::Tracked, self.panels.files.tree.files());
+                    .has_changes_to_stash(StashKind::Tracked, self.panels.files().tree.files());
                 if has_changes && !confirmed {
                     self.confirm(
                         "Must stash",
@@ -586,18 +564,15 @@ impl App {
 
     /// Whether `panel` shows a commit's files, opened from its commits.
     pub(super) fn commit_files_in(&self, panel: Panel) -> bool {
-        self.panels
-            .commit_files
-            .as_ref()
-            .is_some_and(|commit_files| {
-                commit_files.panel == panel
-                    && (panel != Panel::Commits
-                        || commit_files.of_review == self.lists_review_commits())
-            })
+        self.panels.commit_files().is_some_and(|commit_files| {
+            commit_files.panel == panel
+                && (panel != Panel::Commits
+                    || commit_files.of_review == self.lists_review_commits())
+        })
     }
 
     pub(super) fn checkout_commit_file(&mut self) -> Vec<Effect> {
-        let (Some(commit_files), Some(node)) = (&self.panels.commit_files, self.focused_node())
+        let (Some(commit_files), Some(node)) = (self.panels.commit_files(), self.focused_node())
         else {
             return vec![];
         };
@@ -611,7 +586,7 @@ impl App {
     }
 
     pub(super) fn open_commit_files(&mut self) -> Vec<Effect> {
-        let panel = self.panels.focused;
+        let panel = self.panels.focused();
         let Some(hash) = self.selected_hash(self.view(panel)) else {
             return vec![];
         };
@@ -625,7 +600,7 @@ impl App {
 
     pub(super) fn close_files(&mut self) -> Vec<Effect> {
         if matches!(
-            self.view(self.panels.focused),
+            self.view(self.panels.focused()),
             View::ReviewFiles | View::ReviewCommits
         ) {
             self.reviews.close_files();
@@ -633,7 +608,7 @@ impl App {
             effects.extend(self.recheck_reviews_listed());
             return effects;
         }
-        self.panels.commit_files = None;
+        self.panels.close_commit_files();
         self.show_selected_diff()
     }
 
@@ -730,7 +705,7 @@ mod tests {
         key(&mut app, "<enter>");
         key(&mut app, "j");
         files_read(&mut app, "c0", Ok(changes("c1", vec![file(b"M ", "a")])));
-        assert!(app.panels.commit_files.is_none());
+        assert!(app.panels.commit_files().is_none());
     }
 
     #[test]
@@ -850,7 +825,7 @@ mod tests {
         refused(&mut app, &effects);
 
         let mut app = commit_files_app();
-        if let Some(shown) = &mut app.panels.commit_files {
+        if let Some(shown) = app.panels.commit_files_mut() {
             shown.branch = Some("another".into());
         }
         let effects = refresh_commits(&mut app, &["new1"], &[("c1", "new1")]);
@@ -880,10 +855,7 @@ mod tests {
         let mut read = |id, hash: &str, result| {
             let hash = hash.into();
             app.update(Message::Core(Event::CommitFilesLoaded { id, hash, result }));
-            app.panels
-                .commit_files
-                .as_ref()
-                .map(|shown| shown.hash.clone())
+            app.panels.commit_files().map(|shown| shown.hash.clone())
         };
         let files = || Ok(changes("c2", vec![file(b"M ", "file1")]));
         assert_eq!(read(2, "new1", files()), Some("c1".into()), "out of date");
@@ -1074,7 +1046,7 @@ mod tests {
             result: Err(RebaseFailure::WouldLose(losses)),
         }));
         app.update(Message::PopupRead(2));
-        app.panels.commits.listed.items.remove(0);
+        app.panels.commits_mut().listed.items.remove(0);
         assert!(
             matches!(
                 &key_with_heads(&mut app, "<enter>")[..],
@@ -1098,7 +1070,7 @@ mod tests {
         assert!(refused(&mut app).contains("merging or rebasing state"));
         let local = "Changes can only be discarded from local commits";
         let mut app = commit_files_app();
-        app.panels.commits.listed.items.remove(1);
+        app.panels.commits_mut().listed.items.remove(1);
         assert_eq!(refused(&mut app), local, "no longer on the branch");
         let mut app = app_with_stash();
         key(&mut app, "5");
@@ -1265,7 +1237,7 @@ mod tests {
     fn builds_a_patch_of_a_reflog_commits_files_which_it_does_not_move() {
         let mut app = app_with_reflog_and_tags();
         // Of the branch too, which lazygit doesn't move a patch out of from the reflog either.
-        app.panels.reflog.items[1].hash = "c1".into();
+        app.panels.reflog_mut().items[1].hash = "c1".into();
         key(&mut app, "4");
         key(&mut app, "]");
         key(&mut app, "j");
@@ -1603,7 +1575,7 @@ mod tests {
     fn applies_the_patch_staging_the_files_it_touches_first() {
         let mut app = patched_app();
         app.update(Message::Core(Event::Refreshed(Ok(Box::new(Snapshot {
-            commits: app.panels.commits.listed.items.clone().into(),
+            commits: app.panels.commits().listed.items.clone().into(),
             ..empty_snapshot(vec![file(b" M", "file1")])
         })))));
         key(&mut app, "<c-p>");
@@ -1649,7 +1621,7 @@ mod tests {
         let (mut app, _) = app_with(files.to_vec());
         key(&mut app, ">");
         key(&mut app, "/");
-        assert_eq!(app.panels.files_list.selected, 0);
+        assert_eq!(app.panels.files_list().selected, 0);
         type_text(&mut app, "apple");
         assert_eq!(
             file_rows(&app),

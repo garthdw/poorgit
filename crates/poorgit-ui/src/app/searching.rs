@@ -19,12 +19,12 @@ impl App {
             Some(_) => return None,
             None => {}
         }
-        match self.panels.focus {
+        match self.panels.focus() {
             Focus::CommandLog => None,
             Focus::Pane(pane) => (self.shown_merge().is_none() && self.review_page().is_none())
                 .then_some(Searched::Pane(pane)),
             Focus::SidePanel => {
-                let view = self.view(self.panels.focused);
+                let view = self.view(self.panels.focused());
                 (view != View::Status).then_some(Searched::View(view))
             }
         }
@@ -68,8 +68,9 @@ impl App {
         self.popups.start_search(searched);
         match searched {
             Searched::View(view) if !searched.is_filtered() => {
-                let len = self.list_len(self.panels.focused);
-                self.load_all_commits(view, len).into_iter().collect()
+                let len = self.list_len(self.panels.focused());
+                let rest = self.panels.read_rest(view, len);
+                rest.map(Effect::Core).into_iter().collect()
             }
             Searched::Pane(id) => match self.pane(id).shown() {
                 Some(shown) if !shown.done => vec![self.diffs.pane_mut(id).read_all()],
@@ -201,7 +202,7 @@ impl App {
                     }
                     return vec![];
                 };
-                self.focus_side_panel_at(self.panels.focused, |list, len, height| {
+                self.focus_side_panel_at(self.panels.focused(), |list, len, height| {
                     list.select_only(row, len, height);
                 })
             }
@@ -275,7 +276,7 @@ mod tests {
         files_read(&mut commit, "c0", Ok(changes("c1", files)));
         for app in [&mut app, &mut commit] {
             let selected = |app: &App| {
-                let (tree, list) = app.tree(app.view(app.panels.focused))?;
+                let (tree, list) = app.tree(app.view(app.panels.focused()))?;
                 let rows = tree.rows();
                 Some(rows.get(list.selected)?.node.path().to_string())
             };
@@ -357,7 +358,7 @@ mod tests {
     fn filters_what_a_refresh_finds() {
         let mut app = app_with_branches();
         let names = |app: &App| -> Vec<String> {
-            let shown = app.panels.branches.shown_from(0);
+            let shown = app.panels.branches().shown_from(0);
             shown.map(|branch| branch.name.clone()).collect()
         };
         let refresh = |app: &mut App, branches: &[&str]| {
@@ -373,7 +374,7 @@ mod tests {
         assert_eq!(names(&app), ["to-a", "to-b", "to-c"]);
         let selected = |app: &App| {
             app.panels
-                .branches
+                .branches()
                 .selected()
                 .map(|branch| branch.name.clone())
         };
@@ -442,7 +443,7 @@ mod tests {
             assert!(app.patch.is_none());
         }
         key(&mut app, "<esc>");
-        assert!(app.panels.commit_files.is_some(), "only the filter ends");
+        assert!(app.panels.commit_files().is_some(), "only the filter ends");
         assert_eq!(file_rows(&app).len(), 5);
     }
 
@@ -508,7 +509,7 @@ mod tests {
         key(&mut app, "4");
         key(&mut app, "j");
         search_for(&mut app, "c1");
-        let selected = |app: &App| app.panels.commits.listed.list.selected;
+        let selected = |app: &App| app.panels.commits().listed.list.selected;
         assert_eq!(selected(&app), 1, "the first from the selected one on");
         assert_eq!(app.list_len(Panel::Commits), 400, "all still listed");
         let shown = key(&mut app, "n");
@@ -525,7 +526,7 @@ mod tests {
         search_for(&mut app, "SUBJECT");
         assert_eq!(selected(&app), 200, "nothing has it in capitals");
         search_for(&mut app, "subject c5");
-        assert_eq!(app.panels.commits.listed.list.selected_range(), 5..=5);
+        assert_eq!(app.panels.commits().listed.list.selected_range(), 5..=5);
     }
 
     #[test]
@@ -540,7 +541,7 @@ mod tests {
         let started = |text: &str| {
             let mut app = app_with_commits(300, Some(300));
             key(&mut app, "4");
-            app.panels.commits.listed.list.selected = 150;
+            app.panels.commits_mut().listed.list.selected = 150;
             let effects = search_for(&mut app, text);
             assert_eq!(
                 effects.first(),
@@ -550,22 +551,24 @@ mod tests {
         };
         let mut app = started("c10");
         assert_eq!(
-            app.panels.commits.listed.list.selected, 150,
+            app.panels.commits().listed.list.selected,
+            150,
             "it may not be the next"
         );
         load(&mut app);
-        assert_eq!(app.panels.commits.listed.list.selected, 1000);
+        assert_eq!(app.panels.commits().listed.list.selected, 1000);
         load(&mut app);
-        assert_eq!(app.panels.commits.listed.list.selected, 1000, "only once");
+        assert_eq!(app.panels.commits().listed.list.selected, 1000, "only once");
 
         let mut app = started("c5000");
         load(&mut app);
-        assert_eq!(app.panels.commits.listed.list.selected, 5000);
+        assert_eq!(app.panels.commits().listed.list.selected, 5000);
         assert_eq!(pending_request(&app).source, Source::Commit("c5000".into()));
 
         let app = started("c200");
         assert_eq!(
-            app.panels.commits.listed.list.selected, 200,
+            app.panels.commits().listed.list.selected,
+            200,
             "found already"
         );
 
@@ -574,7 +577,8 @@ mod tests {
             key(&mut app, done);
             load(&mut app);
             assert_eq!(
-                app.panels.commits.listed.list.selected, selected,
+                app.panels.commits().listed.list.selected,
+                selected,
                 "after {done}"
             );
         }

@@ -135,7 +135,7 @@ impl App {
     pub(super) fn too_late_for(&self, popup: &Popup) -> Option<&'static str> {
         let exists = |name: &String| {
             self.panels
-                .branches
+                .branches()
                 .items
                 .iter()
                 .any(|branch| branch.name == *name)
@@ -197,7 +197,7 @@ impl App {
                 self.view(Panel::Branches) == View::LocalBranches
                     && self
                         .panels
-                        .branches
+                        .branches()
                         .visible(height)
                         .any(|branch| &branch.name == name)
             }
@@ -205,13 +205,13 @@ impl App {
                 self.view(Panel::Branches) == View::Remotes
                     && self
                         .panels
-                        .remotes
+                        .remotes()
                         .visible(height)
                         .any(|remote| &remote.name == name)
             }
             Item::RemoteBranch(_) => {
                 self.view(Panel::Branches) == View::RemoteBranches
-                    && self.panels.remote_branches.as_ref().is_some_and(|open| {
+                    && self.panels.remote_branches().is_some_and(|open| {
                         open.branches
                             .visible(height)
                             .any(|branch| Item::remote_branch(&open.remote, &branch.name) == *item)
@@ -221,7 +221,7 @@ impl App {
                 self.view(Panel::Branches) == View::Tags
                     && self
                         .panels
-                        .tags
+                        .tags()
                         .visible(height)
                         .any(|tag| &tag.name == name)
             }
@@ -229,7 +229,7 @@ impl App {
                 self.view(Panel::Files) == View::Worktrees
                     && self
                         .panels
-                        .worktrees
+                        .worktrees()
                         .visible(self.panel_height(Panel::Files))
                         .any(|worktree| &worktree.path == path)
             }
@@ -895,7 +895,7 @@ mod tests {
             op: op.clone(),
             result: Err(poorgit_core::LossFailure::Losing(accepted.clone())),
         }));
-        assert_eq!(app.panels.focused, Panel::Stash, "nothing is popped yet");
+        assert_eq!(app.panels.focused(), Panel::Stash, "nothing is popped yet");
         assert_eq!(confirm_title(&app), Some("Pop stash"));
         assert_eq!(
             key(&mut app, "<enter>"),
@@ -909,15 +909,16 @@ mod tests {
     #[test]
     fn deletes_the_selected_remote_branches_at_once() {
         let mut app = app_with_branches();
-        app.panels.remote_branches = app.panels.remotes.items.first().map(|remote| {
-            let mut remote = remote.clone();
-            remote.branches.push(poorgit_git::RemoteBranch {
-                name: "other".into(),
-                hash: "other-hash".into(),
-                timestamp: 0,
-            });
-            RemoteBranches::of(&remote)
-        });
+        app.panels
+            .set_remote_branches(app.panels.remotes().items.first().map(|remote| {
+                let mut remote = remote.clone();
+                remote.branches.push(poorgit_git::RemoteBranch {
+                    name: "other".into(),
+                    hash: "other-hash".into(),
+                    timestamp: 0,
+                });
+                RemoteBranches::of(&remote)
+            }));
         key(&mut app, "]");
         key(&mut app, "v");
         key(&mut app, "j");

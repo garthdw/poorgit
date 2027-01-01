@@ -22,13 +22,12 @@ use super::committing::commit_range;
 use super::files::reset_item;
 use super::keys::ViewKey;
 use super::{
-    Action, App, BRANCH_GONE, BranchCommits, BranchesTab, CommitAction, CopyAction, DiffAction,
-    Effect, NO_BASE_BRANCH, Navigation, RemoteBranches, View,
+    Action, App, BRANCH_GONE, BranchCommits, CommitAction, CopyAction, DiffAction, Effect,
+    NO_BASE_BRANCH, Navigation, View,
 };
 use crate::branches::{self, BranchLook};
 use crate::commits::CommitList;
 use crate::layout::{self, Panel};
-use crate::list::ListState;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, CommitMessage, Confirmed, Popup, Prompted, Purpose};
 use crate::status;
@@ -209,14 +208,13 @@ impl App {
             RemoteAction::Edit => self.ask_to_edit_remote(),
             RemoteAction::Remove => self.confirm_removing_remote(),
             RemoteAction::FetchSelected => {
-                if let Some(remote) = self.panels.remotes.selected() {
+                if let Some(remote) = self.panels.remotes().selected() {
                     return self.sync(SyncOp::FetchRemote(remote.name.clone()));
                 }
             }
             RemoteAction::DeleteBranches => self.delete_selected_remote_branches(),
             RemoteAction::Open => {
-                if let Some(remote) = self.panels.remotes.selected() {
-                    self.panels.remote_branches = Some(RemoteBranches::of(remote));
+                if self.panels.open_remote() {
                     return self.show_selected_diff();
                 }
             }
@@ -230,7 +228,7 @@ impl App {
     pub(super) fn act_on_tag(&mut self, action: TagAction) -> Vec<Effect> {
         match action {
             TagAction::TagCommit => {
-                if let Some(commit) = self.panels.commits.listed.selected() {
+                if let Some(commit) = self.panels.commits().listed.selected() {
                     self.open_tag_popup(Some(commit.hash.clone()));
                 }
             }
@@ -247,7 +245,7 @@ impl App {
         self.popups
             .close_if(|popup| matches!(popup, Popup::Credential { .. }));
         match (result, op) {
-            (Ok(()), SyncOp::DeleteBranches(_)) => self.panels.branches.list.collapse_to_top(),
+            (Ok(()), SyncOp::DeleteBranches(_)) => self.panels.collapse_branches(),
             (Ok(()), _) => {}
             (Err(SyncFailure::Deleting(failure)), SyncOp::DeleteBranches(deletion)) => {
                 self.deletion_failed(failure, deletion);
@@ -285,7 +283,7 @@ impl App {
         result: Result<GraphedCommits, String>,
     ) -> Vec<Effect> {
         if !reload {
-            if (self.panels.branch_commits_wanted.as_ref()).is_some_and(|wanted| *wanted != of) {
+            if !self.panels.awaits_branch_commits(&of) {
                 return vec![];
             }
             if of.filter.as_ref() != self.log_filter() {
@@ -299,45 +297,33 @@ impl App {
             }
             _ => HashSet::new(),
         };
-        let shown = self
-            .panels
-            .branch_commits
-            .as_mut()
-            .filter(|shown| shown.of == of);
-        match (result, shown) {
+        let is_shown = (self.panels.branch_commits()).is_some_and(|shown| shown.of == of);
+        match result {
             // Closed, or another opened, while a refresh read them.
-            (_, None) if reload => {}
-            (Ok(_), Some(shown)) if reload && shown.commits.has_more_than(limit) => {}
-            (Ok(read), Some(shown)) if reload => {
-                // Commits fetched come in above the local ones.
-                let moved = shown.local_from.is_some() && shown.follow_selected(&read.commits);
-                shown.local_from = read.local_from;
-                shown.commits.set(read, limit, height);
-                shown.commits.stack_branch_heads = stack_branch_heads;
-                if moved {
-                    let listed = &mut shown.commits.listed;
-                    listed.list.scroll_as_little(listed.items.len(), height);
-                }
+            _ if reload && !is_shown => {}
+            Ok(read) if reload => {
+                self.panels
+                    .branch_commits_reloaded(&of, read, limit, height, stack_branch_heads);
             }
-            (Ok(read), _) => {
+            Ok(read) => {
                 let local_from = read.local_from;
                 let mut commits = CommitList {
                     stack_branch_heads,
                     ..CommitList::default()
                 };
                 commits.set(read, limit, height);
-                self.panels.branch_commits = Some(BranchCommits {
+                self.panels.show_branch_commits(BranchCommits {
                     of,
                     commits,
                     local_from,
                 });
             }
             // The branch is gone, deleted say.
-            (Err(error), _) if reload => {
-                self.panels.branch_commits = None;
+            Err(error) if reload => {
+                self.panels.close_branch_commits();
                 self.notice = Some(error);
             }
-            (Err(error), _) => {
+            Err(error) => {
                 self.alert(error);
                 return vec![];
             }
@@ -356,18 +342,17 @@ impl App {
         match (result, op) {
             (Ok(()), BranchOp::Checkout(_)) => {
                 // The branch checked out comes first.
-                self.panels.branches_tab = BranchesTab::Local;
-                self.panels.remote_branches = None;
-                self.panels.branches.list = ListState::default();
+                self.panels.show_local_branches();
+                self.panels.select_first_branch();
             }
-            (Ok(()), BranchOp::Delete(_)) => self.panels.branches.list.collapse_to_top(),
+            (Ok(()), BranchOp::Delete(_)) => self.panels.collapse_branches(),
             (Ok(()), _) => {}
             (Err(failure), BranchOp::Delete(deletion)) => {
                 self.deletion_failed(failure, deletion);
             }
             // As lazygit's `checkoutByName`, the branch can be made off the selected one.
             (Err(BranchFailure::NotFound), BranchOp::Checkout(CheckoutOp::Checkout(name))) => {
-                let base = self.panels.branches.selected().and_then(Branch::revision);
+                let base = self.panels.branches().selected().and_then(Branch::revision);
                 self.open(Popup::confirm(
                     "Branch not found",
                     format!("Branch not found. Create a new branch named {name}?"),
@@ -419,18 +404,18 @@ impl App {
                 .map(|(reference, _)| CheckoutOp::Checkout(reference)),
             View::RemoteBranches => self
                 .selected_as_upstream()
-                .map(|branch| choices::checkout_remote(&self.panels.branches.items, branch)),
+                .map(|branch| choices::checkout_remote(&self.panels.branches().items, branch)),
             _ => {
                 let Some(branch) = self
                     .panels
-                    .branches
+                    .branches()
                     .selected()
                     .filter(|branch| !branch.head)
                 else {
                     return vec![];
                 };
                 // git refuses to check out a branch another worktree has checked out.
-                if let Some(worktree) = branch.other_worktree(&self.panels.worktrees.items) {
+                if let Some(worktree) = branch.other_worktree(&self.panels.worktrees().items) {
                     let path = worktree.path.clone();
                     if self.config.gui.skip_switch_worktree_on_checkout_warning {
                         return self.leave(Leaving::Open(Opening {
@@ -460,7 +445,7 @@ impl App {
     }
 
     pub(super) fn copy_pull_request_url(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.panels.branches.selected() else {
+        let Some(branch) = self.panels.branches().selected() else {
             return vec![];
         };
         let url = match self.repository.pull_requests().of(&branch.name) {
@@ -527,11 +512,11 @@ impl App {
     /// The pull request `G` opens: the one selected, or the selected branch's in the branches
     /// panel, else the checked-out branch's.
     pub(super) fn pull_request_to_open(&self) -> Option<&PullRequest> {
-        let branch = match self.view(self.panels.focused) {
+        let branch = match self.view(self.panels.focused()) {
             View::PullRequests | View::ReviewFiles | View::ReviewCommits => {
-                return Some(&self.reviews.list.selected()?.summary);
+                return Some(&self.reviews.list().selected()?.summary);
             }
-            View::LocalBranches => self.panels.branches.selected(),
+            View::LocalBranches => self.panels.branches().selected(),
             _ => self.checked_out_branch(),
         }?;
         self.repository.pull_requests().of(&branch.name)
@@ -549,7 +534,7 @@ impl App {
     /// it, from the panel beneath: lazygit's `PullRequestDiffContext`. That is the commits panel
     /// of the checked-out branch, a local branch's commits, or the files of a commit of either.
     pub(super) fn pull_request_diff(&self) -> Option<PullRequestDiff<'_>> {
-        let of_branch = match (self.view(self.panels.focused), &self.panels.commit_files) {
+        let of_branch = match (self.view(self.panels.focused()), self.panels.commit_files()) {
             (View::Commits, _) => false,
             (View::BranchCommits, _) => true,
             (View::CommitFiles, Some(files)) if files.panel == Panel::Branches => true,
@@ -564,10 +549,10 @@ impl App {
         // has them.
         let (commits, ranged, listed) = if of_branch {
             // Which branch of a stack a commit is on shows only among all of its commits.
-            if self.panels.filtering.is_some() {
+            if self.log_filter().is_some() {
                 return None;
             }
-            let branch_commits = self.panels.branch_commits.as_ref()?;
+            let branch_commits = self.panels.branch_commits()?;
             let ranged = commit_range(&branch_commits.commits.listed).is_some()
                 && !branch_commits.selects_both_sides();
             let listed = branch_commits.of.reference.strip_prefix("refs/heads/")?;
@@ -575,8 +560,8 @@ impl App {
         } else {
             let listed = self.checked_out_branch()?.name.as_str();
             (
-                &self.panels.commits.listed,
-                commit_range(&self.panels.commits.listed).is_some(),
+                &self.panels.commits().listed,
+                commit_range(&self.panels.commits().listed).is_some(),
                 listed,
             )
         };
@@ -585,12 +570,12 @@ impl App {
         } else {
             commits.list.selected..=commits.list.selected
         };
-        if self.panels.filtering.is_none() {
+        if self.log_filter().is_none() {
             return self.repository.pull_requests().diff(
                 &commits.items,
                 range,
                 listed,
-                &self.panels.branches.items,
+                &self.panels.branches().items,
             );
         }
         let all = &self.all_commits().listed.items;
@@ -599,7 +584,7 @@ impl App {
             all.iter().position(|commit| commit.hash == *hash)
         };
         let range = place(*range.start())?..=place(*range.end())?;
-        (self.repository.pull_requests()).diff(all, range, listed, &self.panels.branches.items)
+        (self.repository.pull_requests()).diff(all, range, listed, &self.panels.branches().items)
     }
 
     /// The page of the pull request that shows the main pane's diff, at its selected line.
@@ -621,8 +606,8 @@ impl App {
         pull_requests::page_to_create(
             from,
             into,
-            &self.panels.branches.items,
-            &self.panels.remotes.items,
+            &self.panels.branches().items,
+            &self.panels.remotes().items,
             &self.config.services,
         )
     }
@@ -646,7 +631,7 @@ impl App {
     pub(super) fn open_pull_request_menu(&mut self) {
         let Some(selected) = self
             .panels
-            .branches
+            .branches()
             .selected()
             .map(|branch| branch.name.clone())
         else {
@@ -672,7 +657,12 @@ impl App {
             ]
         };
         let mut items = Vec::new();
-        let checked_out = self.panels.branches.items.iter().find(|branch| branch.head);
+        let checked_out = self
+            .panels
+            .branches()
+            .items
+            .iter()
+            .find(|branch| branch.head);
         if let Some(checked_out) = checked_out.filter(|branch| branch.name != selected) {
             items.push((
                 format!("{} → {selected}", checked_out.name),
@@ -691,17 +681,17 @@ impl App {
     /// Offers the remotes for local branch `from`'s pull request to go into, or the branches of
     /// the only one.
     pub(super) fn pick_pull_request_remote(&mut self, from: String) -> Vec<Effect> {
-        if let Err(error) = pull_requests::upstream_of(&self.panels.branches.items, &from) {
+        if let Err(error) = pull_requests::upstream_of(&self.panels.branches().items, &from) {
             self.alert(error);
             return vec![];
         }
-        if let [only] = &self.panels.remotes.items[..] {
+        if let [only] = &self.panels.remotes().items[..] {
             let remote = only.name.clone();
             return self.pick_pull_request_branch(from, &remote);
         }
         let items: Vec<_> = self
             .panels
-            .remotes
+            .remotes()
             .items
             .iter()
             .map(|remote| {
@@ -719,8 +709,13 @@ impl App {
     /// Offers the branches of `remote` for local branch `from`'s pull request to go into.
     pub(super) fn pick_pull_request_branch(&mut self, from: String, remote: &str) -> Vec<Effect> {
         let upstream =
-            pull_requests::upstream_of(&self.panels.branches.items, &from).map(str::to_owned);
-        let found = self.panels.remotes.items.iter().find(|r| r.name == remote);
+            pull_requests::upstream_of(&self.panels.branches().items, &from).map(str::to_owned);
+        let found = self
+            .panels
+            .remotes()
+            .items
+            .iter()
+            .find(|r| r.name == remote);
         let (upstream, remote) = match (upstream, found) {
             (Ok(upstream), Some(found)) => (upstream, found),
             (Err(error), _) => {
@@ -749,14 +744,14 @@ impl App {
     }
 
     pub(super) fn checked_out_branch(&self) -> Option<&Branch> {
-        rules::checked_out(&self.panels.branches.items)
+        rules::checked_out(&self.panels.branches().items)
     }
 
     /// The branches that pushing and pulling act on: those selected in the local branches, unlike
     /// lazygit, which acts on the checked-out one everywhere. Fails with why there are none.
     fn synced_branches(&self) -> Result<Vec<Branch>, &'static str> {
-        let selected = if self.view(self.panels.focused) == View::LocalBranches {
-            self.panels.branches.selected_items()
+        let selected = if self.view(self.panels.focused()) == View::LocalBranches {
+            self.panels.branches().selected_items()
         } else {
             self.checked_out_branch().into_iter().collect()
         };
@@ -772,7 +767,7 @@ impl App {
 
     pub(super) fn remote(&self, name: &str) -> Option<&Remote> {
         self.panels
-            .remotes
+            .remotes()
             .items
             .iter()
             .find(|remote| remote.name == name)
@@ -787,7 +782,7 @@ impl App {
     fn upstream_prompt(&self, title: &str, branch: &str, then: Prompted) -> Popup {
         let suggested = format!(
             "{} {branch}",
-            choices::suggested_remote(&self.panels.remotes.items)
+            choices::suggested_remote(&self.panels.remotes().items)
         );
         let title = format!("{title} as '<remote> <branchname>'");
         Popup::prompt(title, &suggested, then)
@@ -926,10 +921,10 @@ impl App {
     /// The full name of the branch or tag selected, which no other ref can be taken for, and its
     /// short one.
     pub(super) fn selected_ref(&self) -> Option<(String, String)> {
-        match self.view(self.panels.focused) {
+        match self.view(self.panels.focused()) {
             View::LocalBranches => self
                 .panels
-                .branches
+                .branches()
                 .selected()
                 .filter(|branch| !branch.detached)
                 .map(|branch| (format!("refs/heads/{}", branch.name), branch.name.clone())),
@@ -938,7 +933,7 @@ impl App {
                 .map(|branch| (format!("refs/remotes/{branch}"), branch)),
             View::Tags => self
                 .panels
-                .tags
+                .tags()
                 .selected()
                 .map(|tag| (format!("refs/tags/{}", tag.name), tag.name.clone())),
             _ => None,
@@ -951,7 +946,7 @@ impl App {
             filter: self.log_filter().cloned(),
             ..of
         };
-        self.panels.branch_commits_wanted = Some(of.clone());
+        self.panels.await_branch_commits(of.clone());
         Effect::Core(Command::LoadBranchCommits {
             of,
             limit: Some(COMMIT_LIMIT),
@@ -978,11 +973,11 @@ impl App {
     /// lazygit's merge of the selected branch into the checked-out one, once the repository says
     /// how it would go.
     pub(super) fn merge_into_current_branch(&mut self) -> Vec<Effect> {
-        let branch = match self.view(self.panels.focused) {
+        let branch = match self.view(self.panels.focused()) {
             View::RemoteBranches => self.selected_remote_branch(),
             _ => self
                 .panels
-                .branches
+                .branches()
                 .selected()
                 .map(|branch| branch.name.clone()),
         };
@@ -1051,7 +1046,7 @@ impl App {
     /// lazygit's `viewUpstreamOptions` menu, for local branch `name` and its `base_branch`. As there,
     /// it is the checked-out branch that is reset or rebased, so each item says which it changes.
     pub(super) fn open_upstream_options(&mut self, name: &str, base_branch: Option<String>) {
-        let mut branches = self.panels.branches.items.iter();
+        let mut branches = self.panels.branches().items.iter();
         let Some(branch) = branches.find(|branch| branch.is_real() && branch.name == name) else {
             self.notice = Some(BRANCH_GONE.into());
             return;
@@ -1132,7 +1127,7 @@ impl App {
             plan,
             branch,
             self.branch_worked_on().unwrap_or("HEAD"),
-            self.panels.files.tree.files(),
+            self.panels.files().tree.files(),
             &self.config.git.merging.squash_merge_message,
         );
         let items = merges
@@ -1199,7 +1194,7 @@ impl App {
     /// lazygit's `delete` menu for the selected branches: deleting them, their remote branches
     /// or both.
     pub(super) fn offer_branch_deletion(&mut self) {
-        let branches = self.panels.branches.selected_items();
+        let branches = self.panels.branches().selected_items();
         let (title, several) = match branches.as_slice() {
             [] => return,
             [branch] => (format!("Delete branch '{}'?", branch.name), false),
@@ -1234,8 +1229,9 @@ impl App {
     /// kept if that fails. Unlike there, branches checked out in other worktrees can be deleted
     /// several at a time.
     pub(super) fn delete_branches(&mut self, upstreams: Vec<NewUpstream>) -> Vec<Effect> {
-        let branches = self.panels.branches.selected_items();
-        let deletion = choices::local_deletion(&branches, upstreams, &self.panels.worktrees.items);
+        let branches = self.panels.branches().selected_items();
+        let deletion =
+            choices::local_deletion(&branches, upstreams, &self.panels.worktrees().items);
         let (by, remove, detach) = match deletion {
             LocalDeletion::Free(deletion) => {
                 let prompt = match (deletion.names.as_slice(), deletion.upstreams.as_slice()) {
@@ -1355,11 +1351,10 @@ impl App {
     /// Sends `checkout`, a change that checks out, once the local branches are focused for its
     /// status to show there, as lazygit's `CheckoutRef`.
     pub(super) fn show_local_branches_and_send(&mut self, checkout: Change) -> Vec<Effect> {
-        self.panels.branches_tab = BranchesTab::Local;
-        self.panels.remote_branches = None;
-        self.panels.branch_commits = None;
+        self.panels.show_local_branches();
+        self.panels.close_branch_commits();
         if self.commit_files_in(Panel::Branches) {
-            self.panels.commit_files = None;
+            self.panels.close_commit_files();
         }
         let mut effects = self.focus_side_panel(Panel::Branches);
         // Focusing renders only a changed selection, not what the tab shows in place of another.
@@ -1369,7 +1364,7 @@ impl App {
     }
 
     fn selected_as_upstream(&self) -> Option<NewUpstream> {
-        let open = self.panels.remote_branches.as_ref()?;
+        let open = self.panels.remote_branches()?;
         Some(NewUpstream {
             remote: open.remote.clone(),
             branch: open.branches.selected()?.name.clone(),
@@ -1401,7 +1396,7 @@ impl App {
     pub(super) fn show_pull_request_header(&mut self) -> Vec<Effect> {
         let log = self.selected_branch_log();
         let rendered = self.diffs.main().latest_request();
-        if self.view(self.panels.focused) == View::LocalBranches
+        if self.view(self.panels.focused()) == View::LocalBranches
             && self.compared_range().is_none()
             && rendered.map(|request| &request.source) != log.as_ref()
         {
@@ -1423,7 +1418,7 @@ impl App {
     /// The log of the selected branch, under its pull request's header, or a remote branch's.
     fn selected_branch_log(&self) -> Option<Source> {
         match self.view(Panel::Branches) {
-            View::LocalBranches => self.panels.branches.selected().and_then(|branch| {
+            View::LocalBranches => self.panels.branches().selected().and_then(|branch| {
                 let header = self
                     .repository
                     .pull_requests()
@@ -1450,8 +1445,8 @@ impl App {
 
     /// Asks for the name of a branch off the selected branch or commit.
     pub(super) fn ask_for_new_branch(&mut self) {
-        let from = match self.view(self.panels.focused) {
-            View::LocalBranches => (self.panels.branches.selected())
+        let from = match self.view(self.panels.focused()) {
+            View::LocalBranches => (self.panels.branches().selected())
                 .map(|branch| (branch.name.clone(), branch.revision())),
             view => (self.selected_commit_name(view)).map(|(hash, subject)| {
                 let name = format!("{} {subject}", short_hash(hash));
@@ -1464,7 +1459,7 @@ impl App {
     }
 
     pub(super) fn ask_to_rename_branch(&mut self) {
-        if let Some(branch) = self.panels.branches.selected() {
+        if let Some(branch) = self.panels.branches().selected() {
             self.ask(
                 "Enter new branch name for branch",
                 branch.name.clone(),
@@ -1477,7 +1472,7 @@ impl App {
 
     /// lazygit's `CreateCheckoutMenu`: the selected commit, or a branch at it.
     pub(super) fn offer_commit_checkout(&mut self) {
-        let Some((hash, _)) = self.selected_commit_name(self.view(self.panels.focused)) else {
+        let Some((hash, _)) = self.selected_commit_name(self.view(self.panels.focused())) else {
             return;
         };
         let checkout = |name: &str| {
@@ -1490,7 +1485,7 @@ impl App {
             Some('d'),
             checkout(hash),
         )];
-        let branches = (self.panels.branches.items.iter())
+        let branches = (self.panels.branches().items.iter())
             .filter(|branch| branch.is_real() && !branch.head && branch.hash == hash);
         items.extend(branches.enumerate().map(|(index, branch)| {
             let label = format!("Checkout branch '{}'", branch.name);
@@ -1507,7 +1502,7 @@ impl App {
     pub(super) fn force_checkout_selected(&mut self) -> Vec<Effect> {
         let branch = self
             .panels
-            .branches
+            .branches()
             .selected()
             .filter(|branch| branch.is_real());
         branch
@@ -1565,7 +1560,7 @@ impl App {
     }
 
     pub(super) fn ask_to_edit_remote(&mut self) {
-        if let Some(remote) = self.panels.remotes.selected() {
+        if let Some(remote) = self.panels.remotes().selected() {
             let name = remote.name.clone();
             self.ask(
                 format!("Enter updated remote name for {name}:"),
@@ -1576,7 +1571,7 @@ impl App {
     }
 
     pub(super) fn confirm_removing_remote(&mut self) {
-        if let Some(remote) = self.panels.remotes.selected() {
+        if let Some(remote) = self.panels.remotes().selected() {
             self.confirm(
                 "Remove remote",
                 "Are you sure you want to remove remote?",
@@ -1586,7 +1581,7 @@ impl App {
     }
 
     pub(super) fn delete_selected_remote_branches(&mut self) {
-        if let Some(open) = &self.panels.remote_branches {
+        if let Some(open) = self.panels.remote_branches() {
             let branches = open
                 .branches
                 .selected_items()
@@ -1601,7 +1596,7 @@ impl App {
     }
 
     pub(super) fn confirm_deleting_tag(&mut self) {
-        if let Some(tag) = self.panels.tags.selected() {
+        if let Some(tag) = self.panels.tags().selected() {
             self.confirm(
                 format!("Delete tag '{}'?", tag.name),
                 "Are you sure you want to delete the local tag?",
@@ -1611,10 +1606,10 @@ impl App {
     }
 
     pub(super) fn ask_where_to_push_tag(&mut self) {
-        if let Some(tag) = self.panels.tags.selected() {
+        if let Some(tag) = self.panels.tags().selected() {
             self.ask(
                 format!("Remote to push tag '{}' to:", tag.name),
-                choices::suggested_remote(&self.panels.remotes.items).to_owned(),
+                choices::suggested_remote(&self.panels.remotes().items).to_owned(),
                 Prompted::PushTag {
                     tag: tag.name.clone(),
                 },
@@ -1623,7 +1618,7 @@ impl App {
     }
 
     pub(super) fn fast_forward_selected(&mut self) -> Vec<Effect> {
-        let branches: Vec<_> = (self.panels.branches.selected_items().into_iter())
+        let branches: Vec<_> = (self.panels.branches().selected_items().into_iter())
             .cloned()
             .collect();
         if branches.is_empty() {
@@ -1634,8 +1629,8 @@ impl App {
 
     pub(super) fn plan_rebase_onto_selected(&mut self) -> Vec<Effect> {
         let detached = || {
-            let branch = self.panels.branches.selected()?;
-            (branch.detached && self.view(self.panels.focused) == View::LocalBranches)
+            let branch = self.panels.branches().selected()?;
+            (branch.detached && self.view(self.panels.focused()) == View::LocalBranches)
                 .then(|| ("HEAD".to_owned(), branch.name.clone()))
         };
         self.selected_ref()
@@ -1646,7 +1641,7 @@ impl App {
     }
 
     pub(super) fn plan_upstream_options(&mut self) -> Vec<Effect> {
-        let branch = self.panels.branches.selected();
+        let branch = self.panels.branches().selected();
         branch
             .map(|branch| Effect::Core(Command::FindBaseBranch(branch.name.clone())))
             .into_iter()
@@ -1654,7 +1649,7 @@ impl App {
     }
 
     pub(super) fn create_pull_request_of_selected(&mut self) -> Vec<Effect> {
-        let Some(branch) = self.panels.branches.selected() else {
+        let Some(branch) = self.panels.branches().selected() else {
             return vec![];
         };
         let from = branch.name.clone();
@@ -1702,7 +1697,7 @@ impl App {
     }
 
     pub(super) fn reset_to_selected(&mut self) {
-        let commit = self.selected_hash(self.view(self.panels.focused));
+        let commit = self.selected_hash(self.view(self.panels.focused()));
         let commit = commit.map(|hash| (hash.to_owned(), short_hash(hash).to_owned()));
         if let Some((reference, name)) = commit.or_else(|| self.selected_ref()) {
             self.open_reset_menu(&name, &reference);

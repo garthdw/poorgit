@@ -238,7 +238,7 @@ git detaches `HEAD` at the commit to test, so its log would lack the newer half 
 
 ## Filtering the log
 
-`Command::LoadFilteredCommits` reads what a `LogFilter` leaves of the log, on a repository of its own, as following a file through a long history can take seconds. A `Snapshot` always has all the commits, because `HEAD`, undo and the rules of what can be rebased depend on them. The TUI keeps those aside while it lists the filtered ones, and reads the filtered ones again after a refresh that found other commits, refs or bisect, one read at a time (`app/filtering.rs`). `CommitRules::filtered_from` tells the rules about both lists.
+`Command::LoadFilteredCommits` reads what a `LogFilter` leaves of the log, on a repository of its own, as following a file through a long history can take seconds. A `Snapshot` always has all the commits, because `HEAD`, undo and the rules of what can be rebased depend on them. The TUI keeps those aside while it lists the filtered ones, and reads the filtered ones again after a refresh that found other commits, refs or bisect, one read at a time (`CommitLog`). `CommitRules::filtered_from` tells the rules about both lists.
 
 By path, `git log --follow` lists the commits. A commit that changed the file under another name has it in `renamed_paths`, for its diff to show.
 
@@ -254,4 +254,4 @@ All repository operations now run through `Session`. `poorgit-ui`'s run loop onl
 
 `App` keeps only the TUI's state: what it shows of the latest `Snapshot`, selections, popups and modes such as the marked base and copied commits. What an operation under way has left to do is the session's.
 
-`src/app.rs` has that state, and `update`, which passes each message and action on. What each does is in `src/app/`, a file for each area with its keys, such as `branching.rs` and `reviewing.rs`: an area has an enum of its actions, such as `BranchAction`, beside the function that carries them out. State that only changes by rules of its own is in a struct with private fields, such as `Popups`, whose methods say what the rest has to do. Its tests are in the same file, or in [one beside it](../testing.md#choose-a-test), such as `branching/tests.rs`.
+`src/app.rs` has that state, and `update`, which passes each message and action on. What each does is in `src/app/`, a file for each area with its keys, such as `branching.rs` and `reviewing.rs`: an area has an enum of its actions, such as `BranchAction`, beside the function that carries them out. State that only changes by rules of its own is in a struct with private fields, whose methods say what the rest has to do: `Panels` for the side panels and the focus, `Diffs` for the panes, `Repository` for what a refresh says of the repository, `Reviews` and `Drafts`, and `Popups`. `App` reads from several of them, but each changes only itself. Its tests are in the same file, or in [one beside it](../testing.md#choose-a-test), such as `branching/tests.rs`.

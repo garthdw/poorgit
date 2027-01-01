@@ -23,7 +23,7 @@ use crate::app::tests::{
     rendered, review_commits_fetched, review_source, reviewable, shown_status, text_rows,
     topic_on_fork, tracking, tracking_on, type_text,
 };
-use crate::app::{CommitsTab, Message, Mouse};
+use crate::app::{BranchesTab, CommitsTab, Message, Mouse};
 use crate::status::Item;
 
 #[test]
@@ -43,7 +43,8 @@ fn checks_out_the_selected_branch_but_not_the_checked_out_one() {
     }));
     assert_eq!(effects, []);
     assert_eq!(
-        app.panels.branches.list.selected, 0,
+        app.panels.branches().list.selected,
+        0,
         "the branch checked out comes first"
     );
 }
@@ -88,7 +89,7 @@ fn checks_out_a_commit_or_a_branch_at_it_or_branches_off_it() {
         hash: hash.into(),
         ..branch(name, head)
     };
-    app.panels.branches.items = vec![
+    app.panels.branches_mut().items = vec![
         at("main", "c1", true),
         at("topic", "c1", false),
         at("other", "c2", false),
@@ -106,7 +107,7 @@ fn checks_out_a_commit_or_a_branch_at_it_or_branches_off_it() {
         ["Checkout commit c0 as detached head", "Checkout branch"]
     );
     checks_out(key(&mut app, "d"), "c0");
-    assert_eq!(app.panels.focused, Panel::Branches);
+    assert_eq!(app.panels.focused(), Panel::Branches);
 
     key(&mut app, "4");
     key(&mut app, "j");
@@ -136,7 +137,7 @@ fn checks_out_a_commit_or_a_branch_at_it_or_branches_off_it() {
         key(&mut app, "<enter>").last(),
         Some(&Effect::Core(Command::Change(Change::Branch(created))))
     );
-    assert_eq!(app.panels.focused, Panel::Branches, "where it will be");
+    assert_eq!(app.panels.focused(), Panel::Branches, "where it will be");
 }
 
 #[test]
@@ -368,7 +369,7 @@ fn deletes_both_branches_of_one_checked_out_in_another_worktree() {
             },
         ),
     ]);
-    app.panels.worktrees.items = vec![Worktree {
+    app.panels.worktrees_mut().items = vec![Worktree {
         name: "linked".into(),
         path: "/code/linked".into(),
         branch: Some("feature".into()),
@@ -427,7 +428,7 @@ fn deletes_branches_checked_out_in_other_worktrees() {
         current: false,
         missing: false,
     };
-    app.panels.worktrees.items = vec![linked("a"), linked("b")];
+    app.panels.worktrees_mut().items = vec![linked("a"), linked("b")];
     let paths = |names: &[&str]| -> Vec<PathBuf> {
         names
             .iter()
@@ -516,7 +517,7 @@ fn deletes_branches_checked_out_in_other_worktrees() {
 #[test]
 fn offers_to_switch_to_the_worktree_that_has_a_branch_checked_out() {
     let mut app = app_with_branches();
-    app.panels.worktrees.items = vec![Worktree {
+    app.panels.worktrees_mut().items = vec![Worktree {
         name: "linked".into(),
         path: "/code/linked".into(),
         branch: Some("feature".into()),
@@ -551,7 +552,7 @@ fn offers_to_switch_to_the_worktree_that_has_a_branch_checked_out() {
 #[test]
 fn detaches_no_worktree_with_a_rebase_or_bisect_under_way() {
     let mut app = app_with_branches();
-    app.panels.worktrees.items = vec![Worktree {
+    app.panels.worktrees_mut().items = vec![Worktree {
         name: "linked".into(),
         path: "/code/linked".into(),
         branch: Some("feature".into()),
@@ -631,7 +632,7 @@ fn deletes_a_range_of_branches() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.panels.branches.list.selected_range(),
+        app.panels.branches().list.selected_range(),
         1..=1,
         "on what came after"
     );
@@ -665,7 +666,7 @@ fn deletes_a_branch_forcing_it_only_once_confirmed() {
 fn checks_out_a_remote_branch_from_the_remotes_tab() {
     let mut app = app_with_branches();
     assert_eq!(log_render(&key(&mut app, "]")), None, "a remote has no log");
-    assert_eq!(app.panels.branches_tab, BranchesTab::Remotes);
+    assert_eq!(app.panels.branches_tab(), BranchesTab::Remotes);
     let effects = key(&mut app, "<enter>");
     assert_eq!(
         log_render(&effects).as_deref(),
@@ -678,20 +679,20 @@ fn checks_out_a_remote_branch_from_the_remotes_tab() {
         ))))
     );
     assert!(
-        app.panels.remote_branches.is_none(),
+        app.panels.remote_branches().is_none(),
         "as lazygit leaves them"
     );
     app.update(Message::Core(Event::BranchDone {
         op: BranchOp::Checkout(CheckoutOp::CheckoutRemote("origin/topic".into())),
         result: Ok(()),
     }));
-    assert_eq!(app.panels.branches_tab, BranchesTab::Local);
-    assert!(app.panels.remote_branches.is_none());
+    assert_eq!(app.panels.branches_tab(), BranchesTab::Local);
+    assert!(app.panels.remote_branches().is_none());
     key(&mut app, "]");
     key(&mut app, "<enter>");
     key(&mut app, "<esc>");
     assert!(
-        app.panels.remote_branches.is_none(),
+        app.panels.remote_branches().is_none(),
         "escape goes back to the remotes"
     );
 }
@@ -762,7 +763,7 @@ fn checks_out_a_branch_by_name_or_the_previous_one() {
 #[test]
 fn checks_out_the_local_branch_of_a_remote_branchs_name() {
     let mut app = app_with_branches();
-    if let Some(origin) = app.panels.remotes.items.first_mut() {
+    if let Some(origin) = app.panels.remotes_mut().items.first_mut() {
         origin.branches.insert(
             0,
             poorgit_git::RemoteBranch {
@@ -908,7 +909,7 @@ fn refuses_a_pull_request_from_a_branch_with_no_upstream() {
 #[test]
 fn says_when_origin_is_on_no_hosting_service_it_knows() {
     let mut app = app_with_pull_requests();
-    app.panels.remotes.items[0].url = "git@example.com:fork/repo.git".into();
+    app.panels.remotes_mut().items[0].url = "git@example.com:fork/repo.git".into();
     assert_eq!(key(&mut app, "o"), []);
     assert_eq!(alert_message(&app), Some("Unsupported git service"));
     app.popups.close();
@@ -978,7 +979,7 @@ fn offers_the_pull_requests_of_the_selected_and_checked_out_branches() {
 #[test]
 fn picks_the_target_branch_of_the_only_remote_at_once() {
     let mut app = app_with_pull_requests();
-    app.panels.remotes.items.truncate(1);
+    app.panels.remotes_mut().items.truncate(1);
     key(&mut app, "O");
     key(&mut app, "j");
     key(&mut app, "<enter>");
@@ -986,7 +987,7 @@ fn picks_the_target_branch_of_the_only_remote_at_once() {
         matches!(app.popups.shown(), Some(Popup::Menu(menu)) if menu.title == "main → origin/")
     );
     app.popups.close();
-    app.panels.branches.items[0].upstream = None;
+    app.panels.branches_mut().items[0].upstream = None;
     key(&mut app, "O");
     key(&mut app, "j");
     key(&mut app, "<enter>");
@@ -1053,8 +1054,8 @@ fn opens_the_checked_out_branchs_pull_request_from_the_commits() {
         app.notice.as_deref(),
         Some("No pull request found for this branch")
     );
-    app.panels.branches.items[0].head = false;
-    app.panels.branches.items[1].head = true;
+    app.panels.branches_mut().items[0].head = false;
+    app.panels.branches_mut().items[1].head = true;
     assert_eq!(
         key(&mut app, "G"),
         [Effect::OpenLink(
@@ -1083,7 +1084,7 @@ fn opens_a_pull_requests_diff_at_the_selected_line() {
     );
 
     let mut app = app_over_a_pull_requests_diff();
-    app.panels.commits.listed.items[0].status = CommitStatus::Unpushed;
+    app.panels.commits_mut().listed.items[0].status = CommitStatus::Unpushed;
     assert_eq!(key(&mut app, "G"), []);
     assert_eq!(
         app.notice.as_deref(),
@@ -1298,7 +1299,7 @@ fn refuses_upstream_options_that_need_an_upstream() {
     });
     for (upstream, unsets) in [(None, false), (gone, true)] {
         let mut app = app_with_branches();
-        app.panels.branches.items[1].upstream = upstream;
+        app.panels.branches_mut().items[1].upstream = upstream;
         for item in ["<enter>", "g", "r"] {
             assert_eq!(pick_upstream_option(&mut app, item), []);
             assert_eq!(
@@ -1311,7 +1312,7 @@ fn refuses_upstream_options_that_need_an_upstream() {
             );
         }
         assert_eq!(!pick_upstream_option(&mut app, "u").is_empty(), unsets);
-        app.panels.branches.items[1].upstream = tracking(0, 0);
+        app.panels.branches_mut().items[1].upstream = tracking(0, 0);
         app.stop_in(Operation::Merge);
         assert_eq!(pick_upstream_option(&mut app, "r"), []);
         assert_eq!(
@@ -1319,7 +1320,7 @@ fn refuses_upstream_options_that_need_an_upstream() {
             Some("Cannot rebase while rebasing or merging")
         );
 
-        app.panels.branches.items.truncate(1);
+        app.panels.branches_mut().items.truncate(1);
         pick_upstream_option(&mut app, "<f1>");
         assert_eq!(app.popups.shown(), None, "the branch is gone");
     }
@@ -1348,7 +1349,7 @@ fn makes_a_remote_branch_the_upstream_once_confirmed() {
             }
         )))]
     );
-    app.panels.branches.items[0].head = false;
+    app.panels.branches_mut().items[0].head = false;
     assert_eq!(key(&mut app, "u"), []);
     assert_eq!(app.popups.shown(), None);
     assert_eq!(app.notice.as_deref(), Some(rules::NO_BRANCH_CHECKED_OUT));
@@ -1423,7 +1424,7 @@ fn rebases_no_branch_onto_itself_but_onto_its_base_branch() {
 fn rebases_a_detached_head_onto_its_base_branch() {
     let mut app = app_with_branches();
     app.repository.set_head(Some(Head::Detached("abc".into())));
-    app.panels.branches.items[0].detached = true;
+    app.panels.branches_mut().items[0].detached = true;
     assert_eq!(
         key(&mut app, "r"),
         [Effect::Core(Command::PlanRebase {
@@ -1483,12 +1484,12 @@ fn rebases_from_the_marked_base_which_is_then_unmarked() {
 #[test]
 fn shows_the_todos_of_an_interactive_rebase_onto_a_branch() {
     let mut app = app_with_branches();
-    app.panels.commits_tab = CommitsTab::Reflog;
+    app.panels.set_commits_tab(CommitsTab::Reflog);
     app.update(Message::Core(Event::Rebased {
         op: rebase_onto("refs/heads/feature", None, true),
         result: Ok(()),
     }));
-    assert_eq!(app.panels.focused, Panel::Commits);
+    assert_eq!(app.panels.focused(), Panel::Commits);
     assert_eq!(app.view(Panel::Commits), View::Commits);
 }
 
@@ -1534,7 +1535,7 @@ fn asks_before_a_rebase_onto_a_branch_or_a_merge_loses_anything() {
 fn copies_from_one_list_at_a_time() {
     let mut app = commits_panel(2);
     key(&mut app, "C");
-    app.panels.reflog.items = vec![ReflogEntry {
+    app.panels.reflog_mut().items = vec![ReflogEntry {
         hash: "r0".into(),
         timestamp: 0,
         message: String::new(),
@@ -1548,7 +1549,10 @@ fn copies_from_one_list_at_a_time() {
 #[test]
 fn refuses_to_squash_merge_over_staged_changes() {
     let mut app = app_with_branches();
-    app.panels.files.tree.set_files(vec![file(b"M ", "a")]);
+    app.panels
+        .files_mut()
+        .tree
+        .set_files(vec![file(b"M ", "a")]);
     key(&mut app, "j");
     merge_planned(&mut app, true, FastForwardPreference::Either);
     assert_eq!(key(&mut app, "s"), []);
@@ -1611,8 +1615,7 @@ fn shows_a_branchs_commits_in_place_of_the_branches() {
     );
     assert_eq!(
         app.panels
-            .branch_commits
-            .as_ref()
+            .branch_commits()
             .map(|commits| commits.commits.listed.list.range),
         Some(None)
     );
@@ -1673,7 +1676,7 @@ fn selects_among_the_commits_of_a_divergence() {
         }))
     };
     let selected = |app: &App| {
-        let commits = &app.panels.branch_commits.as_ref()?.commits.listed;
+        let commits = &app.panels.branch_commits()?.commits.listed;
         commits.selected().map(|commit| commit.hash.clone())
     };
     load(&mut app, false, &["r1", "r0"], &["l1", "l0"]);
@@ -1693,8 +1696,7 @@ fn selects_among_the_commits_of_a_divergence() {
     load(&mut app, true, &["r2", "r1", "r0"], &["l2", "l1", "l0"]);
     assert_eq!(
         app.panels
-            .branch_commits
-            .as_ref()
+            .branch_commits()
             .map(|shown| shown.commits.listed.list.selected_range()),
         Some(2..=4),
         "commits fetched leave the same ones selected"
@@ -1709,7 +1711,7 @@ fn selects_among_the_commits_of_a_divergence() {
     let long: Vec<String> = (0..50).map(|index| format!("r{index}")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
     let offset = |app: &App| {
-        let shown = app.panels.branch_commits.as_ref();
+        let shown = app.panels.branch_commits();
         shown.map(|shown| {
             (
                 shown.commits.listed.list.selected,
@@ -1782,7 +1784,7 @@ fn reads_all_of_a_branchs_commits_once_the_selection_nears_the_last_read() {
     key(&mut app, "<enter>");
     load(&mut app, 300, Some(300), true);
     load(&mut app, 400, None, true);
-    let shown = app.panels.branch_commits.as_ref();
+    let shown = app.panels.branch_commits();
     assert_eq!(
         shown.map(|shown| shown.commits.listed.list.selected),
         Some(350)
@@ -1815,7 +1817,7 @@ fn reads_a_branchs_commits_again_on_a_refresh() {
         reload: true,
     })));
     loaded(&mut app, true, Ok(commits(&["f2", "f1", "f0"])));
-    let shown = app.panels.branch_commits.as_ref().map(|shown| {
+    let shown = app.panels.branch_commits().map(|shown| {
         (
             shown.commits.listed.items.len(),
             shown.commits.listed.list.selected,
@@ -1825,12 +1827,12 @@ fn reads_a_branchs_commits_again_on_a_refresh() {
     key(&mut app, "<esc>");
     loaded(&mut app, true, Ok(commits(&["f2"])));
     assert!(
-        app.panels.branch_commits.is_none(),
+        app.panels.branch_commits().is_none(),
         "closed meanwhile, it stays closed"
     );
     loaded(&mut app, false, Ok(commits(&["f1"])));
     loaded(&mut app, true, Err("there is no refs/heads/feature".into()));
-    assert!(app.panels.branch_commits.is_none(), "deleted, it closes");
+    assert!(app.panels.branch_commits().is_none(), "deleted, it closes");
     assert_eq!(
         app.notice.as_deref(),
         Some("there is no refs/heads/feature")
@@ -2024,7 +2026,7 @@ fn focuses_the_local_branches_to_check_out() {
     key(&mut app, "[");
     assert_eq!(app.view(Panel::Branches), View::Tags);
     let effects = key(&mut app, "<space>");
-    assert_eq!(app.panels.focused, Panel::Branches);
+    assert_eq!(app.panels.focused(), Panel::Branches);
     assert_eq!(app.view(Panel::Branches), View::LocalBranches);
     assert_eq!(log_render(&effects).as_deref(), Some("refs/heads/main"));
     assert_eq!(
@@ -2039,7 +2041,7 @@ fn focuses_the_local_branches_to_check_out() {
     assert_eq!(app.view(Panel::Commits), View::Reflog);
     key(&mut app, "<space>");
     let effects = key(&mut app, "d");
-    assert_eq!(app.panels.focused, Panel::Branches);
+    assert_eq!(app.panels.focused(), Panel::Branches);
     assert_eq!(
         effects.last(),
         Some(&Effect::Core(Command::Change(Change::Branch(
@@ -2188,7 +2190,7 @@ fn asks_before_force_pushing_over_what_rejected_a_push() {
         op: SyncOp::Fetch,
         result: Ok(()),
     }));
-    app.panels.branches.items[0].head = false;
+    app.panels.branches_mut().items[0].head = false;
     app.update(rejected());
     assert!(
         matches!(app.popups.shown(), Some(Popup::Confirm { .. })),
@@ -2200,7 +2202,7 @@ fn asks_before_force_pushing_over_what_rejected_a_push() {
         op: SyncOp::Fetch,
         result: Ok(()),
     }));
-    app.panels.branches.items.clear();
+    app.panels.branches_mut().items.clear();
     app.update(rejected());
     assert_eq!(app.popups.shown(), None, "the branch is gone by now");
     assert!(app.notice.is_some());
@@ -2313,7 +2315,7 @@ fn shows_and_checks_out_the_reflog() {
     key(&mut app, "4");
     assert_eq!(app.panel_title(Panel::Commits), "Commits");
     assert_eq!(commit_render(&key(&mut app, "]")).as_deref(), Some("r0"));
-    assert_eq!(app.panels.commits_tab, CommitsTab::Reflog);
+    assert_eq!(app.panels.commits_tab(), CommitsTab::Reflog);
     assert_eq!(commit_render(&key(&mut app, "j")).as_deref(), Some("r1"));
     assert_eq!(key(&mut app, "<space>"), [], "asks first");
     assert_eq!(
@@ -2350,7 +2352,7 @@ fn creates_tags_of_head_or_a_commit_annotated_with_a_message() {
     key(&mut app, "3");
     key(&mut app, "]");
     key(&mut app, "]");
-    assert_eq!(app.panels.branches_tab, BranchesTab::Tags);
+    assert_eq!(app.panels.branches_tab(), BranchesTab::Tags);
     key(&mut app, "n");
     type_text(&mut app, "light");
     assert_eq!(
@@ -2370,7 +2372,7 @@ fn checks_out_deletes_and_pushes_a_tag() {
     key(&mut app, "3");
     key(&mut app, "[");
     let effects = key(&mut app, "[");
-    assert_eq!(app.panels.branches_tab, BranchesTab::Tags);
+    assert_eq!(app.panels.branches_tab(), BranchesTab::Tags);
     assert_eq!(log_render(&effects).as_deref(), Some("refs/tags/v1"));
     assert_eq!(
         key(&mut app, "<space>").last(),
@@ -2422,7 +2424,7 @@ fn adds_edits_removes_and_fetches_remotes() {
     let mut app = app_with_reflog_and_tags();
     key(&mut app, "3");
     key(&mut app, "]");
-    assert_eq!(app.panels.branches_tab, BranchesTab::Remotes);
+    assert_eq!(app.panels.branches_tab(), BranchesTab::Remotes);
     key(&mut app, "n");
     type_text(&mut app, "fork");
     key(&mut app, "<enter>");
@@ -2619,7 +2621,7 @@ fn selects_the_commit_reset_to_once_reset() {
         op: op.clone(),
         result: Ok(()),
     }));
-    assert_eq!(app.panels.commits.listed.list.selected, 0);
+    assert_eq!(app.panels.commits().listed.list.selected, 0);
     assert_eq!(shown_status(&app), None);
 }
 

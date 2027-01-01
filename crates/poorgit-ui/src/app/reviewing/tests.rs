@@ -68,7 +68,7 @@ fn keeps_the_selected_pull_request_as_the_list_is_loaded_again() {
     key(&mut app, "j");
     load_reviews(&mut app, &[8, 5, 6, 7]);
     let selected = |app: &App| {
-        let selected = app.reviews.list.selected();
+        let selected = app.reviews.list().selected();
         selected.map(|it| it.summary.number)
     };
     assert_eq!(selected(&app), Some(6));
@@ -100,12 +100,12 @@ fn shows_the_pull_requests_cached_while_they_are_loaded() {
     );
     assert!(!app.reviews.awaits_list());
     assert!(
-        app.reviews.list.items.len() == 2 && !app.reviews.start_listing(),
+        app.reviews.list().items.len() == 2 && !app.reviews.start_listing(),
         "still loading"
     );
     key(&mut app, "j");
     load_reviews(&mut app, &[8, 7, 6]);
-    let selected = app.reviews.list.selected().map(|it| it.summary.number);
+    let selected = app.reviews.list().selected().map(|it| it.summary.number);
     assert_eq!(selected, Some(6), "what is selected stays so");
 }
 
@@ -187,9 +187,9 @@ fn lists_new_pull_requests_after_a_background_fetch() {
     ));
     assert_eq!(shown_status(&app), None, "nobody asked for it");
     load_reviews(&mut app, &[8, 7, 6]);
-    let selected = app.reviews.list.selected();
+    let selected = app.reviews.list().selected();
     assert_eq!(selected.map(|it| it.summary.number), Some(6));
-    assert_eq!(app.reviews.list.items.len(), 3);
+    assert_eq!(app.reviews.list().items.len(), 3);
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn lists_new_pull_requests_on_going_back_to_the_list() {
         let effects = key(&mut app, "<esc>");
         assert!(!effects.contains(&reload), "it is still being loaded");
         load_reviews(&mut app, &[8, 7, 6]);
-        let selected = app.reviews.list.selected();
+        let selected = app.reviews.list().selected();
         assert_eq!(selected.map(|it| it.summary.number), Some(7));
     }
 }
@@ -218,7 +218,7 @@ fn leaves_a_pull_request_being_read_alone_unless_asked_to_load() {
     let fetched = || Message::Core(Event::FetchedInBackground);
     let reload = Effect::Core(Command::Review(ReviewCommand::LoadReviews));
     let numbers = |app: &App| -> Vec<u64> {
-        let listed = app.reviews.list.items.iter();
+        let listed = app.reviews.list().items.iter();
         listed.map(|it| it.summary.number).collect()
     };
     let mut app = app_with_review_files(&[]);
@@ -234,7 +234,7 @@ fn leaves_a_pull_request_being_read_alone_unless_asked_to_load() {
 
     let mut app = app_reviewing(&[7, 6]);
     app.update(fetched());
-    app.panels.focus = Focus::Pane(PaneId::Main);
+    app.panels.set_focus(Focus::Pane(PaneId::Main));
     load_reviews(&mut app, &[8, 6]);
     assert_eq!(numbers(&app), [7, 6], "its diff is being read");
 
@@ -256,7 +256,7 @@ fn leaves_the_pull_requests_alone_after_a_background_fetch_unless_their_list_is_
     assert_eq!(app.update(fetched()), [], "another tab is shown");
 
     let mut app = app_reviewing(&[7]);
-    app.panels.focus = Focus::Pane(PaneId::Main);
+    app.panels.set_focus(Focus::Pane(PaneId::Main));
     assert_eq!(app.update(fetched()), [], "its diff is being read");
 
     let mut app = app_reviewing(&[7]);
@@ -2137,8 +2137,8 @@ fn offers_another_branch_to_a_pull_request_on_a_merged_one() {
 #[test]
 fn says_whose_branch_a_pull_request_merges_into() {
     let mut app = app_reviewing(&[5, 7]);
-    app.reviews.list.items[0].based_on = Some(4);
-    app.reviews.list.items[0].base_ref_name = "trunk".into();
+    app.reviews.list_mut().items[0].based_on = Some(4);
+    app.reviews.list_mut().items[0].base_ref_name = "trunk".into();
     let based = Reviewable {
         base_ref_name: "fix".into(),
         based_on: Some(5),
@@ -2258,14 +2258,14 @@ fn says_which_pull_requests_merge_with_one_in_a_stack() {
 #[test]
 fn stacks_a_pull_request_as_its_hosting_service_has_it_now() {
     let mut app = app_reviewing(&[5, 6, 7]);
-    app.reviews.list.items[0].based_on = Some(6);
+    app.reviews.list_mut().items[0].based_on = Some(6);
     let member = |number| StackMember {
         number,
         title: String::new(),
     };
     let loaded = |app: &mut App, link| {
         let load = Command::Review(ReviewCommand::LoadStackLink {
-            pull_request: Box::new(app.reviews.list.items[0].clone()),
+            pull_request: Box::new(app.reviews.list().items[0].clone()),
             likely_below: vec![reviewable(app, 6).id],
         });
         assert_eq!(key(app, "s"), [Effect::Core(load)]);
@@ -2352,12 +2352,12 @@ fn leaves_the_merge_key_to_a_rebase_under_way() {
 #[test]
 fn filters_the_pull_requests_by_title_author_and_number() {
     let mut app = app_reviewing(&[17, 26, 5]);
-    app.reviews.list.items[2].author = "somebody".into();
+    app.reviews.list_mut().items[2].author = "somebody".into();
     for (filter, shown) in [("PR 2", vec![26]), ("somebody", vec![5]), ("17", vec![17])] {
         app.set_filter(Searched::View(View::PullRequests), filter, true);
         let numbers: Vec<_> = app
             .reviews
-            .list
+            .list()
             .shown_from(0)
             .map(|it| it.summary.number)
             .collect();
@@ -2410,7 +2410,7 @@ fn commits_listed(app: &App) -> Vec<&str> {
 #[test]
 fn lists_a_pull_requests_commits_in_place_of_the_branchs_while_it_is_open() {
     let mut app = app_reviewing(&[7, 6]);
-    app.panels.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits_mut().listed = vec![git_commit("own", &[])].into();
     assert_eq!(commits_listed(&app), ["own"], "it is only selected");
     key(&mut app, "<enter>");
     assert_eq!(app.view(Panel::Commits), View::ReviewCommits);
@@ -2422,7 +2422,7 @@ fn lists_a_pull_requests_commits_in_place_of_the_branchs_while_it_is_open() {
 #[test]
 fn shows_the_commits_of_a_pull_request_and_their_files() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.panels.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits_mut().listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     assert_eq!(pending_request(&app).source, Source::Commit("head7".into()));
     key(&mut app, "j");
@@ -2437,12 +2437,7 @@ fn shows_the_commits_of_a_pull_request_and_their_files() {
         Ok(changes("first", vec![file(b"M ", "file1")])),
     );
     assert_eq!(app.view(Panel::Commits), View::CommitFiles);
-    assert!(
-        app.panels
-            .commit_files
-            .as_ref()
-            .is_some_and(|it| !it.can_rebase)
-    );
+    assert!(app.panels.commit_files().is_some_and(|it| !it.can_rebase));
 
     key(&mut app, "3");
     key(&mut app, "<esc>");
@@ -2456,10 +2451,10 @@ fn shows_the_commits_of_a_pull_request_and_their_files() {
 #[test]
 fn escape_in_a_pull_requests_commits_goes_back_to_the_branchs() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.panels.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits_mut().listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     key(&mut app, "<esc>");
-    assert_eq!(app.panels.focused, Panel::Commits);
+    assert_eq!(app.panels.focused(), Panel::Commits);
     assert_eq!(app.view(Panel::Commits), View::Commits);
     assert_eq!(app.view(Panel::Branches), View::PullRequests);
     assert_eq!(pending_request(&app).source, Source::Commit("own".into()));
@@ -2468,7 +2463,7 @@ fn escape_in_a_pull_requests_commits_goes_back_to_the_branchs() {
 #[test]
 fn does_not_rewrite_the_commits_of_a_pull_request() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.panels.commits.listed =
+    app.panels.commits_mut().listed =
         vec![git_commit("own", &["below"]), git_commit("below", &[])].into();
     key(&mut app, "4");
     for binding in ["s", "f", "r", "d", "e", "A", "<ctrl+j>"] {
@@ -2513,7 +2508,7 @@ fn keeps_the_commit_selected_when_a_pull_request_has_new_ones() {
 #[test]
 fn shows_the_branchs_commits_once_the_pull_request_is_no_longer_open() {
     let mut app = app_with_review_files(&UNVIEWED);
-    app.panels.commits.listed = vec![git_commit("own", &[])].into();
+    app.panels.commits_mut().listed = vec![git_commit("own", &[])].into();
     key(&mut app, "4");
     let other = reviewable(&app, 6);
     reviews_loaded(&mut app, vec![other]);

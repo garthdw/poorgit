@@ -159,7 +159,7 @@ impl App {
                             remote: remote.into(),
                             branch: branch.into(),
                         };
-                        choices::checkout_remote(&self.panels.branches.items, branch)
+                        choices::checkout_remote(&self.panels.branches().items, branch)
                     }
                     _ => CheckoutOp::Checkout(name.into()),
                 };
@@ -201,12 +201,12 @@ impl App {
                 self.sync(SyncOp::PushTag { remote, tag })
             }
             Prompted::NewWorktreeBranch => {
-                let branches = &self.panels.branches.items;
-                let branch = match WorktreeBranch::typed(text, branches, &self.panels.remotes.items)
-                {
-                    Ok(branch) => branch,
-                    Err(refused) => return self.refuse(refused),
-                };
+                let branches = &self.panels.branches().items;
+                let branch =
+                    match WorktreeBranch::typed(text, branches, &self.panels.remotes().items) {
+                        Ok(branch) => branch,
+                        Err(refused) => return self.refuse(refused),
+                    };
                 let title = match &branch {
                     WorktreeBranch::Local(branch) => format!("Worktree for branch '{branch}':"),
                     WorktreeBranch::Tracking { branch, upstream } => {
@@ -216,7 +216,7 @@ impl App {
                         format!("New branch '{branch}' from '{}':", short_ref_name(base))
                     }
                 };
-                let path = branch.suggested_path(&self.panels.worktrees.items);
+                let path = branch.suggested_path(&self.panels.worktrees().items);
                 self.ask(title, path, Prompted::NewWorktreePath(branch));
                 vec![]
             }
@@ -784,7 +784,7 @@ impl App {
             Chosen::FocusCommandLog => {
                 self.command_log.set_shown(true);
                 let left_main = self.release_main();
-                self.panels.focus = Focus::CommandLog;
+                self.panels.set_focus(Focus::CommandLog);
                 if left_main {
                     self.show_selected_diff()
                 } else {
@@ -792,7 +792,7 @@ impl App {
                 }
             }
             Chosen::ViewConflicts => {
-                self.panels.files_tab = FilesTab::Files;
+                self.panels.show_files_tab(FilesTab::Files);
                 self.focus_side_panel(Panel::Files)
             }
         }
@@ -1491,7 +1491,7 @@ mod tests {
     #[test]
     fn offers_upstream_options_for_the_selected_branch() {
         let mut app = app_with_branches();
-        app.panels.branches.items[1].upstream = tracking(1, 0);
+        app.panels.branches_mut().items[1].upstream = tracking(1, 0);
         key(&mut app, "j");
         assert_eq!(
             key(&mut app, "u"),

@@ -2,6 +2,7 @@ mod app;
 mod autoscroll;
 mod branches;
 mod command_log;
+mod commit_log;
 mod commits;
 mod consumers;
 mod diffs;

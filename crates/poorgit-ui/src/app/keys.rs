@@ -202,7 +202,7 @@ impl App {
     /// The keys what has focus takes, those the options bar names first, in the order it names
     /// them.
     fn focused_keys(&self) -> Vec<ViewKey<'_>> {
-        let mut focused = if self.panels.focus == Focus::CommandLog {
+        let mut focused = if self.panels.focus() == Focus::CommandLog {
             let universal = &self.config.keybinding.universal;
             vec![(
                 &universal.return_,
@@ -210,7 +210,7 @@ impl App {
                 None,
             )]
         } else if !self.main_focused() {
-            self.view_keys(self.view(self.panels.focused))
+            self.view_keys(self.view(self.panels.focused()))
         } else if let Some(tab) = self.review_page() {
             self.review_page_keys(tab)
         } else if self.shown_merge().is_some() {
@@ -256,7 +256,7 @@ impl App {
                 Some(Layout::Ordered) => Some("Show dependency order"),
                 None => action.description(),
             },
-            Action::Copy(CopyAction::Selected) => Some(match self.view(self.panels.focused) {
+            Action::Copy(CopyAction::Selected) => Some(match self.view(self.panels.focused()) {
                 View::Files | View::CommitFiles | View::ReviewFiles => "Copy path to clipboard",
                 View::LocalBranches | View::RemoteBranches => "Copy branch name to clipboard",
                 View::Tags => "Copy tag to clipboard",
@@ -320,10 +320,10 @@ impl App {
     /// The options bar's names for the keys of what has focus, with their bindings, left out where
     /// they wouldn't do anything, as lazygit leaves out disabled ones.
     pub fn focused_hints(&self) -> Vec<(&'static str, &Keybinding)> {
-        if self.panels.focus == Focus::CommandLog {
+        if self.panels.focus() == Focus::CommandLog {
             return Vec::new();
         }
-        let selects_nothing = !self.main_focused() && self.list_len(self.panels.focused) == 0;
+        let selects_nothing = !self.main_focused() && self.list_len(self.panels.focused()) == 0;
         let names_escape = !self.main_focused() || self.shown_merge().is_none();
         self.focused_keys()
             .into_iter()
@@ -354,12 +354,12 @@ impl App {
             });
         }
         if self
-            .list(self.panels.focused)
+            .list(self.panels.focused())
             .is_some_and(|list| list.range.is_some())
         {
             return Some(DISMISS_RANGE);
         }
-        match self.view(self.panels.focused) {
+        match self.view(self.panels.focused()) {
             view if view.is_subview() => Some("Exit subview"),
             _ => match self.mode() {
                 Some(Mode::Comparing) => Some("Exit diff mode"),
@@ -379,8 +379,8 @@ impl App {
         let view = self.view(panel);
         let searched = Searched::View(view);
         view.is_subview()
-            && self.panels.focused == panel
-            && self.panels.focus == Focus::SidePanel
+            && self.panels.focused() == panel
+            && self.panels.focus() == Focus::SidePanel
             && self.list(panel).is_none_or(|list| list.range.is_none())
             && self.filter(searched).is_none()
             && self.search(searched).is_none()
@@ -510,13 +510,13 @@ impl App {
                 | Action::Copy(CopyAction::Selected | CopyAction::CommitMenu)
         ) || action == Action::PullRequest(PullRequestAction::Open)
             && matches!(
-                self.view(self.panels.focused),
+                self.view(self.panels.focused()),
                 View::LocalBranches | View::PullRequests
             );
         if acts_on_one
             && !self.main_focused()
             && self
-                .list(self.panels.focused)
+                .list(self.panels.focused())
                 .is_some_and(ListState::selects_several)
         {
             return Some(ONLY_ONE);
@@ -538,32 +538,32 @@ impl App {
                 | RebaseAction::Drop
                 | RebaseAction::Pick),
             ) => (self.commit_rules()).edit(
-                &self.panels.commits.listed.list.selected_range(),
+                &self.panels.commits().listed.list.selected_range(),
                 rebase_command(action),
             ),
             Action::Rebase(RebaseAction::Reword | RebaseAction::RewordInEditor) => self
                 .commit_rules()
-                .reword(self.panels.commits.listed.list.selected),
+                .reword(self.panels.commits().listed.list.selected),
             Action::Rebase(RebaseAction::AmendTo) => self
                 .commit_rules()
-                .amend(self.panels.commits.listed.list.selected),
+                .amend(self.panels.commits().listed.list.selected),
             Action::Commit(CommitAction::Copy)
-                if self.view(self.panels.focused) == View::Commits =>
+                if self.view(self.panels.focused()) == View::Commits =>
             {
-                (self.commit_rules()).copy(&self.panels.commits.listed.list.selected_range())
+                (self.commit_rules()).copy(&self.panels.commits().listed.list.selected_range())
             }
             Action::Rebase(RebaseAction::MarkBase) => {
-                (self.commit_rules()).mark_base(self.panels.commits.listed.list.selected)
+                (self.commit_rules()).mark_base(self.panels.commits().listed.list.selected)
             }
             Action::Branch(BranchAction::ResetToSelected)
-                if self.view(self.panels.focused) == View::Commits =>
+                if self.view(self.panels.focused()) == View::Commits =>
             {
-                (self.commit_rules()).reset_to(self.panels.commits.listed.list.selected)
+                (self.commit_rules()).reset_to(self.panels.commits().listed.list.selected)
             }
             Action::Commit(CommitAction::Checkout) | Action::Branch(BranchAction::New)
-                if self.view(self.panels.focused) == View::Commits =>
+                if self.view(self.panels.focused()) == View::Commits =>
             {
-                (self.commit_rules()).check_out(self.panels.commits.listed.list.selected)
+                (self.commit_rules()).check_out(self.panels.commits().listed.list.selected)
             }
             Action::Branch(BranchAction::MoveCommitsToNew) => {
                 rules::move_commits_refusal(self.checked_out_branch())
@@ -572,16 +572,17 @@ impl App {
                 rules::reset_to_upstream_refusal(self.checked_out_branch())
             }
             Action::Branch(BranchAction::Delete | BranchAction::FastForward)
-                if self.view(self.panels.focused) == View::LocalBranches =>
+                if self.view(self.panels.focused()) == View::LocalBranches =>
             {
-                (self.panels.branches.selected_items().into_iter()).find_map(rules::branch_refusal)
+                (self.panels.branches().selected_items().into_iter())
+                    .find_map(rules::branch_refusal)
             }
             Action::Branch(
                 BranchAction::ResetToSelected
                 | BranchAction::Rename
                 | BranchAction::UpstreamOptions,
-            ) if self.view(self.panels.focused) == View::LocalBranches => {
-                rules::branch_refusal(self.panels.branches.selected()?)
+            ) if self.view(self.panels.focused()) == View::LocalBranches => {
+                rules::branch_refusal(self.panels.branches().selected()?)
             }
             Action::Branch(BranchAction::SetAsUpstream) => {
                 rules::set_upstream_refusal(self.checked_out_branch())
@@ -595,11 +596,11 @@ impl App {
                 CommitFileAction::Discard
                 | CommitFileAction::TogglePatch
                 | CommitFileAction::TogglePatchAll,
-            ) if self.panels.commit_files.as_ref()?.compared => {
+            ) if self.panels.commit_files()?.compared => {
                 Some("Not available for the files of a comparison")
             }
             Action::CommitFile(CommitFileAction::Discard) => {
-                let commit_files = self.panels.commit_files.as_ref()?;
+                let commit_files = self.panels.commit_files()?;
                 (self.commit_rules()).take_from(&commit_files.hash, commit_files.can_rebase)
             }
             Action::Diff(DiffAction::DiscardLines) if !self.diffs_files() => match self
@@ -608,7 +609,7 @@ impl App {
                 Some(source) => (self.commit_rules()).take_from(&source.commit, source.can_rebase),
                 None => Some("Changes cannot be discarded from a multiselection of commits"),
             },
-            Action::File(FileAction::Edit) if self.list_len(self.panels.focused) > 0 => self
+            Action::File(FileAction::Edit) if self.list_len(self.panels.focused()) > 0 => self
                 .selected_files()
                 .is_empty()
                 .then_some("Cannot edit directories: you can only edit individual files"),
@@ -618,8 +619,8 @@ impl App {
                 .is_none()
                 .then_some("The selected file has no merge conflicts"),
             Action::Branch(BranchAction::RebaseOnto) => {
-                let is_local = self.view(self.panels.focused) == View::LocalBranches;
-                let branch = self.panels.branches.selected().filter(|_| is_local);
+                let is_local = self.view(self.panels.focused()) == View::LocalBranches;
+                let branch = self.panels.branches().selected().filter(|_| is_local);
                 rules::rebase_onto_refusal(self.operation(), branch)
             }
             Action::Review(ReviewAction::ReadComments) => self
@@ -657,9 +658,9 @@ impl App {
                 .pull_requests()
                 .line_refusal(self.pull_request_diff().as_ref()),
             Action::Branch(BranchAction::MergeIntoCurrent)
-                if self.view(self.panels.focused) != View::RemoteBranches =>
+                if self.view(self.panels.focused()) != View::RemoteBranches =>
             {
-                rules::merge_refusal(self.panels.branches.selected()?)
+                rules::merge_refusal(self.panels.branches().selected()?)
             }
             _ => None,
         }
@@ -770,7 +771,7 @@ mod tests {
         ] {
             key(&mut app, panel);
             for (view, hints) in tabs {
-                assert_eq!(app.view(app.panels.focused), view);
+                assert_eq!(app.view(app.panels.focused()), view);
                 assert_eq!(hint_names(&app), hints, "{view:?}");
                 key(&mut app, "]");
             }
@@ -782,13 +783,13 @@ mod tests {
         let mut app = empty_app();
         key(&mut app, "3");
         key(&mut app, "]");
-        app.panels.remotes.items.push(Remote {
+        app.panels.remotes_mut().items.push(Remote {
             name: "origin".into(),
             url: String::new(),
             branches: Vec::new(),
         });
         key(&mut app, "<enter>");
-        assert_eq!(app.view(app.panels.focused), View::RemoteBranches);
+        assert_eq!(app.view(app.panels.focused()), View::RemoteBranches);
         assert_eq!(hint_names(&app), ["Exit subview"]);
     }
 
@@ -915,7 +916,7 @@ mod tests {
             if item.detached {
                 hints.insert(2, "Rebase");
             }
-            app.panels.branches.items[1] = item;
+            app.panels.branches_mut().items[1] = item;
             assert_eq!(hint_names(&app), hints);
             for label in ["d", "R", "f", "g"] {
                 assert_eq!(key(&mut app, label), []);
@@ -931,11 +932,11 @@ mod tests {
     #[test]
     fn expects_no_commits_of_an_unborn_branch() {
         let mut app = app_with_branches();
-        app.panels.branches.items[0].hash.clear();
+        app.panels.branches_mut().items[0].hash.clear();
         key(&mut app, "j");
         assert_eq!(log_render(&key(&mut app, "k")), None);
         for upstream in [None, tracking(0, 3)] {
-            app.panels.branches.items[0].upstream = upstream;
+            app.panels.branches_mut().items[0].upstream = upstream;
             assert_eq!(key(&mut app, "P"), []);
             assert_eq!(app.popups.shown(), None);
             assert_eq!(
@@ -972,7 +973,7 @@ mod tests {
                 "Copy (cherry-pick)"
             ]
         );
-        app.panels.reflog.items = vec![ReflogEntry {
+        app.panels.reflog_mut().items = vec![ReflogEntry {
             hash: "r0".into(),
             timestamp: 0,
             message: String::new(),
@@ -983,7 +984,7 @@ mod tests {
             hint_names(&app),
             ["Checkout", "Reset", "Copy (cherry-pick)"]
         );
-        app.panels.branch_commits = Some(BranchCommits {
+        app.panels.show_branch_commits(BranchCommits {
             local_from: None,
             of: CommitsOf::new("refs/heads/topic"),
             commits: CommitList {
@@ -1080,14 +1081,14 @@ mod tests {
             let bindings = keys.map(|(binding, action, _)| (binding, action)).collect();
             tables.push(keybindings_table(heading, bindings));
         }
-        app.panels.focus = Focus::Pane(PaneId::Main);
+        app.panels.set_focus(Focus::Pane(PaneId::Main));
         let mut commits = app_over_a_pull_requests_diff();
-        commits.panels.focus = Focus::Pane(PaneId::Main);
+        commits.panels.set_focus(Focus::Pane(PaneId::Main));
         let mut reviewing = app_reviewing(&[7]);
         reviewing.reviews.show_tab(reviews::Tab::Diff);
-        reviewing.panels.focus = Focus::Pane(PaneId::Main);
+        reviewing.panels.set_focus(Focus::Pane(PaneId::Main));
         let mut reviewing_files = app_with_review_files(&UNVIEWED);
-        reviewing_files.panels.focus = Focus::Pane(PaneId::Main);
+        reviewing_files.panels.set_focus(Focus::Pane(PaneId::Main));
         let diff = [&app, &commits, &reviewing, &reviewing_files]
             .into_iter()
             .flat_map(|app| app.bindings().0);
@@ -1096,7 +1097,7 @@ mod tests {
         let comments = reviewing.bindings().0;
         tables.push(keybindings_table("Comments of a pull request", comments));
         let mut merging = merging_app();
-        merging.panels.focus = Focus::Pane(PaneId::Main);
+        merging.panels.set_focus(Focus::Pane(PaneId::Main));
         let conflicts = merging.bindings().0.into_iter();
         tables.push(keybindings_table(
             "Merge conflicts",
@@ -1251,14 +1252,14 @@ mod tests {
 
         assert_eq!(app.start(), [Effect::Core(Command::Refresh)]);
 
-        app.panels.focused = Panel::Branches;
+        app.panels.focus_panel(Panel::Branches);
         for expected in [BranchesTab::Remotes, BranchesTab::Tags, BranchesTab::Local] {
             key(&mut app, "]");
-            assert_eq!(app.panels.branches_tab, expected);
+            assert_eq!(app.panels.branches_tab(), expected);
         }
 
-        app.panels.focused = Panel::Files;
-        app.panels.focus = Focus::Pane(PaneId::Main);
+        app.panels.focus_panel(Panel::Files);
+        app.panels.set_focus(Focus::Pane(PaneId::Main));
         key(&mut app, "t");
         assert_eq!(app.notice.as_deref(), Some("Agents are disabled"));
         key(&mut app, "i");
