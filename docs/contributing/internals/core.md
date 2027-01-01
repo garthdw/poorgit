@@ -254,4 +254,4 @@ All repository operations now run through `Session`. `poorgit-ui`'s run loop onl
 
 `App` keeps only the TUI's state: what it shows of the latest `Snapshot`, selections, popups and modes such as the marked base and copied commits. What an operation under way has left to do is the session's.
 
-`src/app.rs` has that state, and `update`, which passes each message and action on. What each does is in `src/app/`, a file for each area with its keys, such as `branching.rs` and `reviewing.rs`. Its tests are in the same file, or in [one beside it](../testing.md#choose-a-test), such as `branching/tests.rs`.
+`src/app.rs` has that state, and `update`, which passes each message and action on. What each does is in `src/app/`, a file for each area with its keys, such as `branching.rs` and `reviewing.rs`: an area has an enum of its actions, such as `BranchAction`, beside the function that carries them out. State that only changes by rules of its own is in a struct with private fields, such as `Popups`, whose methods say what the rest has to do. Its tests are in the same file, or in [one beside it](../testing.md#choose-a-test), such as `branching/tests.rs`.
