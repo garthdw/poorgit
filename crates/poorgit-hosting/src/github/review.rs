@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::HostedRepo;
-use crate::github::{self, Gh, Login, NODE_FIELDS};
+use crate::github::{self, Gh, Login, NODE_FIELDS, RequestError};
 use crate::pull_request::{
     AutoMerge, BuildsOn, Comment, DiffLine, Merge, MergeMessage, MergeMethod, MergeOffer,
     MergedBase, Place, Remark, RemarkKind, ReviewChange, ReviewRequest, Reviewable, Stack,
@@ -600,9 +600,9 @@ impl Gh {
         stack_fields: &str,
         query: impl Fn(&str) -> String,
         variables: &[(&str, &str)],
-    ) -> Result<T> {
+    ) -> Result<T, RequestError> {
         match self.graphql(host, &query(stack_fields), variables) {
-            Err(error) if has_no_stacks(&error) => self.graphql(host, &query(""), variables),
+            Err(RequestError::NoStacks(_)) => self.graphql(host, &query(""), variables),
             answer => answer,
         }
     }
@@ -1111,14 +1111,17 @@ impl Gh {
             &variables,
         );
         match result {
-            Err(error) if merge.when_ready && has_become_ready(&error) => self.merge(
+            Err(RequestError::AlreadyMergeable(_)) if merge.when_ready => self.merge(
                 pull_request,
                 &Merge {
                     when_ready: false,
                     ..merge.clone()
                 },
             ),
-            result => result.map(|_| ()),
+            result => {
+                result?;
+                Ok(())
+            }
         }
     }
 
@@ -1174,15 +1177,13 @@ impl Gh {
         let mut arguments = vec!["--method", "POST"];
         // `-F` sends them as numbers.
         arguments.extend(fields.iter().flat_map(|field| ["-F", field]));
-        self.rest::<serde_json::Value>(&repo.web_domain, &path, &arguments)
-            .map_err(|error| {
-                if error.to_string().contains("(HTTP 404)") {
-                    anyhow!(not_found)
-                } else {
-                    error
-                }
-            })?;
-        Ok(())
+        match self.rest::<serde_json::Value>(&repo.web_domain, &path, &arguments) {
+            Err(RequestError::NotFound(_)) => bail!(not_found),
+            result => {
+                result?;
+                Ok(())
+            }
+        }
     }
 
     /// Adds a comment at `place` to the user's pending review of `pull_request`.
@@ -1391,31 +1392,6 @@ fn method_name(method: MergeMethod) -> Option<&'static str> {
         MergeMethod::Rebase => Some("rebase"),
         MergeMethod::Queue => None,
     }
-}
-
-/// Whether GitHub refused to turn on auto-merge with `error` as nothing is left to wait for.
-fn has_become_ready(error: &anyhow::Error) -> bool {
-    let error = error.to_string();
-    [
-        "is in clean status",
-        "is in unstable status",
-        "is in has_hooks status",
-        // In a stack.
-        "requested pull requests are already mergeable",
-    ]
-    .iter()
-    .any(|refusal| error.contains(refusal))
-}
-
-/// Whether `error` is that of an older GitHub Enterprise Server asked about stacks.
-fn has_no_stacks(error: &anyhow::Error) -> bool {
-    let error = error.to_string();
-    [
-        "Field 'stack' doesn't exist",
-        "doesn't accept argument 'includeStack'",
-    ]
-    .iter()
-    .any(|refusal| error.contains(refusal))
 }
 
 fn cant_turn_off(number: u64) -> String {

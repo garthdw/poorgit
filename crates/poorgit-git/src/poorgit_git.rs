@@ -44,7 +44,7 @@ mod worktrees;
 
 pub use bisect::{Bisect, BisectMark, BisectState, BisectTerms, FoundCommit, RepoBisect};
 pub use branches::{
-    Branch, ChangesInTheWay, MainComparison, RepoBranches, Upstream, UpstreamStatus, WouldLose,
+    Branch, CheckoutError, MainComparison, RepoBranches, Upstream, UpstreamStatus,
     stack_branch_heads, update_ref_branches,
 };
 pub use command::{Commands, DiffOptions, DiffSide, GitCommand, IndexCopy, OrderFile, ToolDiff};
@@ -84,7 +84,7 @@ pub use stash::{RepoStash, StashKind};
 pub use status::{File, RepoWorkingTree};
 pub use submodules::{RepoSubmodules, Submodule};
 pub use sync::{
-    Credential, Diverged, FastForward, NewUpstream, Push, PushTarget, Reconcile, RemoteTip,
+    Credential, FastForward, NewUpstream, PullError, Push, PushTarget, Reconcile, RemoteTip,
     RepoSync, Stopper, Unpushed,
 };
 pub use tags::{RepoTags, Tag};
