@@ -412,10 +412,14 @@ impl RepoBranches<'_> {
                     self.repo.history().reachable([upstream], &[tip])?.len(),
                 ));
             };
-            let counts = self
-                .repo
-                .gix
-                .ahead_behind_counts_with_graph(tip, upstream, graph)?;
+            let counts = self.repo.gix.ahead_behind_counts_with_graph(
+                tip,
+                upstream,
+                graph,
+                gix::revision::plumbing::ahead_behind_counts::Options {
+                    require_exact: true,
+                },
+            )?;
             Ok((counts.ahead, counts.behind))
         };
         let mut branches = Vec::new();
