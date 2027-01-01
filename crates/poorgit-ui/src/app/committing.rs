@@ -1701,7 +1701,7 @@ impl App {
     }
 
     pub(super) fn act_on_message(&mut self, action: MessageAction) -> Vec<Effect> {
-        let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
+        let Some(Popup::CommitMessage(popup)) = self.popups.shown() else {
             return vec![];
         };
         match action {
@@ -1717,7 +1717,7 @@ impl App {
                 }];
             }
             MessageAction::Paste => return vec![Effect::ReadClipboard],
-            MessageAction::Clear => popup.clear(),
+            MessageAction::Clear => self.popups.replace_message(""),
         }
         vec![]
     }
@@ -1758,7 +1758,7 @@ impl App {
             return;
         }
         if popup.whole_message().is_empty() {
-            self.replace_message(message);
+            self.popups.replace_message(message);
             return;
         }
         self.popups.show_over(Popup::confirm(
@@ -1766,13 +1766,6 @@ impl App {
             "Pasting will overwrite the current commit message, continue?",
             Confirmed::ReplaceMessage(message.to_owned()),
         ));
-    }
-
-    pub(super) fn replace_message(&mut self, message: &str) {
-        if let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() {
-            popup.clear();
-            popup.paste(message);
-        }
     }
 
     pub(super) fn unstaged_found(

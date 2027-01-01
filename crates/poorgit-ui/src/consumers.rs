@@ -36,10 +36,9 @@ pub struct ConsumersPopup {
     pub selected: usize,
 }
 
-/// What a key does in the popup.
+/// What picking an item of the popup, or a key that changes it, does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Stay,
     Close,
     Edit { path: String, line: u32 },
     Find(ConsumersRequest),

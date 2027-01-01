@@ -19,17 +19,15 @@ use super::panes::{ELSEWHERE, agent_item};
 use super::reviewing::merge_question;
 use super::{App, Comparison, DELETING, Effect, FilesTab, Focus, SENDING_COMMENT, TerminalUser};
 use crate::keybindings::{Key, KeyCode};
-use crate::layout::{self, Panel};
-use crate::list::List;
+use crate::layout::Panel;
 use crate::popup::{
-    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, Written, menu_list,
+    Chosen, CommitMessage, Confirmed, Menu, MenuItem, Popup, Prompted, Purpose, TextBox, Written,
 };
-use crate::popups::Waiting;
+use crate::popups::{Answer, Waiting};
 use crate::status;
 use crate::task::{Going, Leaving, OpenOn, Opening, Task};
 use crate::text_input::TextInput;
-use crate::widgets::message_box::MessageBox;
-use crate::widgets::{Outcome, text_field};
+use crate::view;
 
 impl App {
     /// Answers the questions whose popups have closed: the one that was being `answered` with the
@@ -177,9 +175,7 @@ impl App {
                 self.start_rebase(RebaseOp::AmendAttribute { hashes, attribute })
             }
             Prompted::CoAuthor => {
-                if let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() {
-                    popup.add_co_author(text.trim());
-                }
+                self.popups.add_co_author(text.trim());
                 vec![]
             }
             Prompted::RenameBranch { from } => self.send_change(Change::Branch(BranchOp::Rename {
@@ -477,96 +473,55 @@ impl App {
             effects.extend(self.prompt_key(key));
             return effects;
         }
+        self.press_in_popup(key)
+    }
+
+    /// Has the popup in use take `key`, and does what was answered.
+    pub(super) fn press_in_popup(&mut self, key: &Key) -> Vec<Effect> {
         let body = self.body_area();
-        let keys = &self.config.keybinding.universal;
-        match self.popups.shown_mut() {
-            Some(Popup::Consumers(_)) => self.consumers_key(key),
-            Some(Popup::Confirm {
-                title,
-                prompt,
-                offset,
-                then,
-            }) => {
-                let outcome = MessageBox::new(title, prompt)
-                    .with_rows_above(then.rows_above(prompt, body))
-                    .key(keys, key, body, offset);
-                let title = title.clone();
-                let then = then.clone();
-                match outcome {
-                    Outcome::Confirmed => {
-                        self.popups.close();
-                        self.confirmed(then)
-                    }
-                    Outcome::Closed => {
-                        self.popups.close();
-                        if let Confirmed::LosingRebase { op, .. } = then {
-                            self.reopen_message(op);
-                        }
-                        vec![]
-                    }
-                    Outcome::Stays => {
-                        if keys.edit.contains(key)
-                            && let Some((pull_request, merge, message)) = then.merge_with_message()
-                        {
-                            let written = Written::Merge {
-                                pull_request: pull_request.clone(),
-                                merge: merge.clone(),
-                            };
-                            self.popups.close();
-                            self.write_from(title, &merging::message_text(message), written);
-                        }
-                        vec![]
-                    }
-                }
-            }
-            Some(Popup::Alert {
-                title,
-                message,
-                offset,
-            }) => {
-                match MessageBox::new(title, message).key(keys, key, body, offset) {
-                    Outcome::Confirmed | Outcome::Closed => {
-                        self.popups.close();
-                    }
-                    Outcome::Stays => {}
-                }
-                vec![]
-            }
-            Some(Popup::CommitMessage(_)) => self.commit_message_key(key),
-            Some(Popup::TextBox(_)) => self.text_box_key(key),
-            Some(Popup::Threads(_)) => self.threads_key(key),
-            Some(Popup::Menu(_)) => self.menu_key(key),
-            Some(Popup::Credential { input, .. }) => {
-                // As lazygit, closing the popup answers with nothing rather than stopping git.
-                let answer = match text_field::key(input, key, &keys.confirm, &keys.return_) {
-                    Outcome::Confirmed => input.text().to_owned(),
-                    Outcome::Closed => String::new(),
-                    Outcome::Stays => return vec![],
-                };
-                self.popups.close();
-                vec![Effect::Core(Command::AnswerCredential(answer))]
-            }
-            Some(Popup::Prompt { input, then, .. }) => {
-                let older = keys.prev_item.contains(key);
-                if (older || keys.next_item.contains(key)) && !key.types_text() {
-                    self.popups.recall_shell_command(older);
+        let keys = &self.config.keybinding;
+        let answer = match self.popups.shown() {
+            Some(Popup::Threads(reader)) => {
+                let Some(thread) = reader.thread() else {
                     return vec![];
-                }
-                match text_field::key(input, key, &keys.confirm, &keys.return_) {
-                    Outcome::Confirmed => {
-                        let (text, then) = (input.text().to_owned(), then.clone());
-                        self.popups.close();
-                        self.prompted(&text, then)
-                    }
-                    Outcome::Closed => {
-                        self.popups.close();
-                        vec![]
-                    }
-                    Outcome::Stays => vec![],
-                }
+                };
+                let size = view::thread_page_and_rows(body, thread, self.look());
+                self.popups.threads_key(key, keys, size)
             }
-            None => vec![],
+            _ => self.popups.key(key, keys, body),
+        };
+        self.answered(answer)
+    }
+
+    fn answered(&mut self, answer: Answer) -> Vec<Effect> {
+        match answer {
+            Answer::Nothing => {}
+            Answer::Refused(why) => return self.refuse(why),
+            Answer::Confirmed(then) => return self.confirmed(then),
+            Answer::Declined(Confirmed::LosingRebase { op, .. }) => self.reopen_message(op),
+            Answer::Declined(_) => {}
+            Answer::Chosen(chosen) => return self.chosen(chosen),
+            Answer::Search => return self.start_search(),
+            Answer::Prompted { text, then } => return self.prompted(&text, then),
+            Answer::Credential(answer) => {
+                return vec![Effect::Core(Command::AnswerCredential(answer))];
+            }
+            Answer::Consumers(outcome) => return self.consumer_picked(outcome),
+            Answer::Message(message) => return self.use_message(message),
+            Answer::MessageMenu => self.open_commit_message_menu(),
+            Answer::Write {
+                title,
+                suggested,
+                then,
+            } => self.write_from(title, &suggested, then),
+            Answer::Sent(text_box) => return self.send(text_box),
+            Answer::Unsent(text_box) => self.keep_unsent(text_box),
+            Answer::ForAgent(text_box) => return self.give_to_agent(text_box),
+            Answer::Reply(reader) => self.reply(reader),
+            Answer::Turned(thread) => return self.select_thread(&thread),
+            Answer::Read(before) => self.main.go_back(before),
         }
+        vec![]
     }
 
     /// Does what was asked about, now that the answer is yes.
@@ -595,7 +550,7 @@ impl App {
             }
             Confirmed::SendReview(request) => self.send_review(*request),
             Confirmed::ReplaceMessage(message) => {
-                self.replace_message(&message);
+                self.popups.replace_message(&message);
                 vec![]
             }
             Confirmed::SelectFixupBase { hash, stage_all } => {
@@ -839,107 +794,30 @@ impl App {
         }
     }
 
-    /// A key while a menu is open: picking an item, moving through them, or closing it.
-    pub(super) fn menu_key(&mut self, key: &Key) -> Vec<Effect> {
-        let body = self.body_area();
-        let keys = &self.config.keybinding.universal;
-        let Some(Popup::Menu(menu)) = self.popups.shown_mut() else {
-            return vec![];
-        };
-        let by_key = menu
-            .items
-            .items
-            .iter()
-            .filter(|_| !menu.filters_as_typed)
-            .find(|item| item.keys.contains(key));
-        let page = layout::popup_rows(body).saturating_sub(menu.filter_rows().into());
-        let chosen = if let Some(item) = by_key {
-            Some(item.then.clone())
-        } else if keys.confirm.contains(key) {
-            menu.items.selected().map(|item| item.then.clone())
-        } else {
-            let list = menu_list(&menu.rows(body));
-            let selected = list
-                .row(menu.items.list.selected)
-                .and_then(|row| list.index(list.key(keys, key, row, page)?));
-            if let Some(selected) = selected {
-                menu.items.list.selected = selected;
-            } else if keys.scroll_left.contains(key) {
-                menu.left = menu.left.saturating_sub(layout::popup_text_width(body) / 3);
-            } else if keys.scroll_right.contains(key) {
-                menu.left += layout::popup_text_width(body) / 3;
-            } else if keys.start_search.contains(key) {
-                return self.start_search();
-            } else if keys.return_.contains(key) {
-                if menu.items.filter().is_some() {
-                    menu.items.set_filter(None);
-                } else {
-                    self.popups.close();
-                }
-            }
-            None
-        };
-        match chosen {
-            Some(chosen) => {
-                self.popups.close();
-                self.chosen(chosen)
-            }
-            None => vec![],
+    /// Keeps what was typed in a box that closed without sending it. A reply then goes back to the
+    /// comments it is to, and a merge to the question that shows the message suggested.
+    fn keep_unsent(&mut self, text_box: TextBox) {
+        if let Written::Reply(reader) = &text_box.then
+            && self.review_page().is_none()
+        {
+            self.popups.show(Popup::Threads(reader.clone()));
+        }
+        if let Written::Merge {
+            pull_request,
+            merge,
+        } = &text_box.then
+        {
+            let title = text_box.title.clone();
+            self.popups
+                .show(merge_question(title, pull_request.clone(), merge.clone()));
+        }
+        if !text_box.input.text().trim().is_empty() {
+            self.unsent = Some(text_box);
         }
     }
 
-    /// A key while a box to type text in is open: typing, sending it, or closing it with the text
-    /// kept for next time. A reply then goes back to the comments it is to, and a merge to the
-    /// question that shows the message suggested.
-    fn text_box_key(&mut self, key: &Key) -> Vec<Effect> {
-        let keys = &self.config.keybinding.universal;
-        let Some(Popup::TextBox(text_box)) = self.popups.shown_mut() else {
-            return vec![];
-        };
-        if text_box.offers_agent && self.config.keybinding.main.send_to_agent.contains(key) {
-            return match self.popups.close() {
-                Some(Popup::TextBox(text_box)) => self.give_to_agent(text_box),
-                _ => vec![],
-            };
-        }
-        let sends = match text_field::key(
-            &mut text_box.input,
-            key,
-            &keys.confirm_in_editor,
-            &keys.return_,
-        ) {
-            Outcome::Confirmed => true,
-            Outcome::Closed => false,
-            Outcome::Stays => return vec![],
-        };
-        let Some(Popup::TextBox(text_box)) = self.popups.close() else {
-            return vec![];
-        };
-        let is_empty = text_box.input.text().trim().is_empty();
-        if !sends {
-            if let Written::Reply(reader) = &text_box.then
-                && self.review_page().is_none()
-            {
-                self.popups.show(Popup::Threads(reader.clone()));
-            }
-            if let Written::Merge {
-                pull_request,
-                merge,
-            } = &text_box.then
-            {
-                let title = text_box.title.clone();
-                self.popups
-                    .show(merge_question(title, pull_request.clone(), merge.clone()));
-            }
-            if !is_empty {
-                self.unsent = Some(text_box);
-            }
-            return vec![];
-        }
-        if let Some(refused) = text_box.then.refuses_empty().filter(|_| is_empty) {
-            self.popups.show(Popup::TextBox(text_box));
-            return self.refuse(refused);
-        }
+    /// Sends what was typed in `text_box`.
+    fn send(&mut self, text_box: TextBox) -> Vec<Effect> {
         let text = text_box.input.text().trim().to_owned();
         let (pull_request, change) = match &text_box.then {
             Written::AgentComment(_) => return self.give_to_agent(text_box),
@@ -991,97 +869,65 @@ impl App {
         self.send_review(request)
     }
 
-    /// A key while the commit message popup is open: typing, switching between the summary
-    /// and the description, committing, or closing it with the message kept for next time.
-    fn commit_message_key(&mut self, key: &Key) -> Vec<Effect> {
-        if (self.config.keybinding.commit_message.commit_menu).contains(key) {
-            self.open_commit_message_menu();
-            return vec![];
-        }
-        let Some(Popup::CommitMessage(popup)) = self.popups.shown_mut() else {
-            return vec![];
-        };
-        let keys = &self.config.keybinding.universal;
-        let confirm = keys.confirm_in_editor.contains(key)
-            || (!popup.in_description && keys.confirm.contains(key));
-        if keys.return_.contains(key) {
-            let is_commit = matches!(popup.purpose, Purpose::Commit { .. });
-            let message = popup.message();
-            if is_commit && message != popup.initial {
-                self.popups.keep_message(message);
+    /// Does what the message typed in the commit message popup is for, which closes it.
+    fn use_message(&mut self, popup: CommitMessage) -> Vec<Effect> {
+        let skip_hooks = popup.skips_hooks(&self.config.git.skip_hook_prefix);
+        let (summary, description) = popup.message();
+        let op = match popup.purpose {
+            Purpose::Tag { at } => {
+                self.popups.close();
+                return self.send_change(Change::Tag(TagOp::Create {
+                    name: summary.trim().to_owned(),
+                    at,
+                    message: description,
+                }));
             }
-            self.popups.close();
-        } else if keys.toggle_panel.contains(key) {
-            popup.in_description = !popup.in_description;
-        } else if let (true, Purpose::Tag { at }) = (confirm, &popup.purpose) {
-            let (name, message) = popup.message();
-            if name.trim().is_empty() {
-                return self.refuse("A tag needs a name");
-            }
-            let op = TagOp::Create {
-                name: name.trim().to_owned(),
-                at: at.clone(),
-                message,
-            };
-            self.popups.close();
-            return self.send_change(Change::Tag(op));
-        } else if confirm {
-            if popup.summary.text().trim().is_empty() {
-                return self.refuse("You cannot commit without a commit message");
-            }
-            let skip_hooks = popup.skips_hooks(&self.config.git.skip_hook_prefix);
-            let (summary, description) = popup.message();
-            let op = match popup.purpose.clone() {
-                Purpose::Reword { hash } => RebaseOp::Reword {
-                    hash,
+            Purpose::Commit { .. } => {
+                self.popups.close();
+                // Kept until the commit succeeds, so that a failing hook doesn't lose it.
+                self.popups
+                    .keep_message((summary.clone(), description.clone()));
+                return self.send_change(Change::Commit(CommitOp::Commit {
                     summary,
                     description,
+                    skip_hooks,
+                }));
+            }
+            Purpose::Reword { hash } => RebaseOp::Reword {
+                hash,
+                summary,
+                description,
+            },
+            Purpose::AmendCommit { hash, with_changes } => RebaseOp::CreateAmend {
+                hash,
+                summary,
+                description,
+                content: if with_changes {
+                    AmendContent::WithChanges
+                } else {
+                    AmendContent::MessageOnly
                 },
-                Purpose::AmendCommit { hash, with_changes } => RebaseOp::CreateAmend {
-                    hash,
-                    summary,
-                    description,
-                    content: if with_changes {
-                        AmendContent::WithChanges
-                    } else {
-                        AmendContent::MessageOnly
-                    },
-                },
-                Purpose::PatchCommit { before } => {
-                    let Some(patch) = self.patch.clone() else {
-                        return self.refuse("There is no patch any more");
-                    };
-                    RebaseOp::Patch {
-                        patch,
-                        op: PatchOp::NewCommit {
-                            placement: if before {
-                                CommitPlacement::Before
-                            } else {
-                                CommitPlacement::After
-                            },
-                            summary,
-                            description,
+            },
+            Purpose::PatchCommit { before } => {
+                let Some(patch) = self.patch.clone() else {
+                    return self.refuse("There is no patch any more");
+                };
+                RebaseOp::Patch {
+                    patch,
+                    op: PatchOp::NewCommit {
+                        placement: if before {
+                            CommitPlacement::Before
+                        } else {
+                            CommitPlacement::After
                         },
-                    }
-                }
-                Purpose::Commit { .. } | Purpose::Tag { .. } => {
-                    self.popups.close();
-                    // Kept until the commit succeeds, so that a failing hook doesn't lose it.
-                    self.popups
-                        .keep_message((summary.clone(), description.clone()));
-                    return self.send_change(Change::Commit(CommitOp::Commit {
                         summary,
                         description,
-                        skip_hooks,
-                    }));
+                    },
                 }
-            };
-            self.popups.close();
-            return self.start_rebase(op);
-        } else {
-            popup.focused_mut().key(key);
-        }
-        vec![]
+            }
+        };
+        self.popups.close();
+        self.start_rebase(op)
     }
 
     pub(super) fn open_command_log_menu(&mut self) {
@@ -1240,6 +1086,8 @@ mod tests {
         stopped_at, tracking, type_text,
     };
     use crate::app::{COMMITTING, CONFLICTS, Copied, Message};
+    use crate::layout;
+    use crate::list::List;
     use crate::pane::PaneId;
     use crate::status::Item;
     use crate::task::MessageFor;
@@ -1273,11 +1121,14 @@ mod tests {
     fn goes_on_asking_a_question_as_its_popup_changes() {
         let mut app = app_with_branches();
         app.update(branch_not_found());
-        let Some(Popup::Confirm { prompt, .. }) = app.popups.shown_mut() else {
-            panic!("{:?}", app.popups.shown());
-        };
-        prompt.push_str(" Its remote has changed.");
-        assert_eq!(app.update(Message::PopupRead(1)), [], "still asked");
+        app.update(Message::PopupRead(1));
+        app.update(Message::Resize {
+            width: 20,
+            height: 5,
+        });
+        let before = app.popups.shown().cloned();
+        assert_eq!(key(&mut app, "j"), [], "still asked");
+        assert_ne!(app.popups.shown().cloned(), before, "it has scrolled");
         assert_eq!(key(&mut app, "<esc>"), [answer(None)]);
     }
 
@@ -1769,7 +1620,7 @@ mod tests {
         key(&mut app, "0");
         let effects = key(&mut app, "i");
         find_consumers(&mut app, &effects);
-        let Some(Popup::Consumers(popup)) = app.popups.shown_mut() else {
+        let Some(Popup::Consumers(mut popup)) = app.popups.close() else {
             panic!("expected the consumers popup");
         };
         let dependents = [r#"{"name": "legacy"}"#; 8].join(",");
@@ -1779,6 +1630,7 @@ mod tests {
                 "dependents": [{dependents}]}}"#
         ))
         .unwrap_or_else(|error| panic!("{error}"));
+        app.popups.show(Popup::Consumers(popup));
         app.update(Message::Resize {
             width: 80,
             height: 8,

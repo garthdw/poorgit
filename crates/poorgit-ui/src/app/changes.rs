@@ -95,21 +95,11 @@ impl App {
         let waiting = &self.unfinished.waiting;
         self.statuses
             .queue(waiting.iter().map(|sent| sent.change.name()).collect());
-        if let Some(Popup::Confirm {
-            prompt,
-            then: Confirmed::Leave(_),
-            ..
-        }) = self.popups.shown_mut()
-        {
-            *prompt = leaving_prompt(waiting);
-        }
+        self.popups.update_leaving(leaving_prompt(waiting));
         let height = layout::popup_rows(self.body_area());
-        if let Some(Popup::Menu(menu)) = self.popups.shown_mut()
-            && menu.title == QUEUE_MENU
-        {
-            let shown = std::mem::take(&mut menu.items.items);
-            menu.items.set(queue_items(&self.unfinished, shown), height);
-        }
+        self.popups.update_menu(QUEUE_MENU, height, |shown| {
+            queue_items(&self.unfinished, shown)
+        });
         for sent in waiting {
             if let Some((status, items)) = change_status(&sent.change) {
                 self.statuses.mark_queued_on(status, &items);

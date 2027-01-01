@@ -6,7 +6,7 @@ use poorgit_search::Filter;
 use super::{App, Effect, Focus, Move, View};
 use crate::keybindings::Key;
 use crate::layout::Panel;
-use crate::list::{FilterOn, List, ListState, rebuild_tree};
+use crate::list::{List, ListState, rebuild_tree};
 use crate::popup::Popup;
 use crate::popups::Searching;
 use crate::search::{Match, Search, Searched};
@@ -82,7 +82,7 @@ impl App {
     pub(super) fn prompt_key(&mut self, key: &Key) -> Vec<Effect> {
         let keys = &self.config.keybinding.universal;
         if self.popups.drives_filtered_menu(key, keys) {
-            return self.menu_key(key);
+            return self.press_in_popup(key);
         }
         match self.popups.prompt_key(key, keys) {
             Searching::Typed => self.filter_as_typed(),
@@ -122,30 +122,13 @@ impl App {
             text: text.to_owned(),
             fuzzy: self.config.gui.filter_mode == FilterMode::Fuzzy,
         });
-        let view = match (searched, self.popups.shown_mut()) {
-            (Searched::View(view), _) => view,
-            (Searched::Menu, Some(Popup::Menu(menu))) => {
-                // As the fork's keybindings menu, `@` filters by the items' keys.
-                let by_keys =
-                    filter
-                        .as_ref()
-                        .filter(|_| menu.filters_as_typed)
-                        .and_then(|filter| {
-                            Some(Filter {
-                                text: filter.text.strip_prefix('@')?.to_owned(),
-                                fuzzy: filter.fuzzy,
-                            })
-                        });
-                match by_keys {
-                    Some(by_keys) => menu.items.set_filter_on(Some(by_keys), FilterOn::Keys),
-                    None => menu.items.set_filter(filter),
-                }
-                if first {
-                    menu.items.list = ListState::default();
-                }
+        let view = match searched {
+            Searched::View(view) => view,
+            Searched::Menu => {
+                self.popups.filter_menu(filter, first);
                 return vec![];
             }
-            _ => return vec![],
+            Searched::Pane(_) => return vec![],
         };
         if let Some((tree, list)) = self.tree_mut(view) {
             if first {

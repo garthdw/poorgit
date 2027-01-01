@@ -25,11 +25,10 @@ use super::{
     LOADING_MERGES, LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation,
     PullRequestAction, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
-use crate::keybindings::Key;
 use crate::layout::Panel;
 use crate::pane::PaneId;
 use crate::popup::{Chosen, Confirmed, Popup, TextBox, ThreadReader, Written};
-use crate::scrolling::{self, Scroll};
+use crate::scrolling;
 use crate::text_input::TextInput;
 use crate::{reviews, status, view};
 
@@ -738,7 +737,7 @@ impl App {
     }
 
     /// Asks for a reply to the thread that `reader` shows.
-    fn reply(&mut self, reader: ThreadReader) {
+    pub(super) fn reply(&mut self, reader: ThreadReader) {
         if let Some(thread) = reader.thread() {
             let title = format!(
                 "Reply on #{} · {}",
@@ -784,7 +783,7 @@ impl App {
     }
 
     /// Selects the rows of the pull request's diff that `thread` is on.
-    fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
+    pub(super) fn select_thread(&mut self, thread: &Thread) -> Vec<Effect> {
         let shown = self.main.shown.as_ref();
         let Some(rows) = shown.and_then(|shown| reviews::rows_of(thread, &shown.diff_lines()))
         else {
@@ -1028,50 +1027,6 @@ impl App {
         effects.extend(self.load_reviews());
         effects.push(self.toast(merging::done(request), status::Kind::Toast));
         effects
-    }
-
-    /// A key while comments are read: scrolling, showing the next thread, replying to the one
-    /// shown, or closing them.
-    pub(super) fn threads_key(&mut self, key: &Key) -> Vec<Effect> {
-        let Some(Popup::Threads(reader)) = self.popups.shown() else {
-            return vec![];
-        };
-        let Some(thread) = reader.thread() else {
-            return vec![];
-        };
-        if self.config.keybinding.main.comment.contains(key) {
-            let reader = reader.clone();
-            self.reply(reader);
-            return vec![];
-        }
-        let (page, rows) = view::thread_page_and_rows(self.body_area(), thread, self.look());
-        let keys = &self.config.keybinding.universal;
-        let Some(Popup::Threads(reader)) = self.popups.shown_mut() else {
-            return vec![];
-        };
-        let Some(scroll) = Scroll::by_key(keys, key, page) else {
-            let last = reader.threads.len() - 1;
-            let shown = if keys.prev_block.contains(key) {
-                reader.shown.saturating_sub(1)
-            } else if keys.next_block.contains(key) {
-                (reader.shown + 1).min(last)
-            } else {
-                if keys.return_.contains(key) || keys.confirm.contains(key) {
-                    self.main.go_back(reader.before);
-                    self.popups.close();
-                }
-                return vec![];
-            };
-            if shown == reader.shown {
-                return vec![];
-            }
-            reader.shown = shown;
-            reader.offset = 0;
-            let thread = reader.threads[shown].clone();
-            return self.select_thread(&thread);
-        };
-        reader.offset = scroll.apply(reader.offset, page, rows);
-        vec![]
     }
 
     pub(super) fn send_review(&mut self, request: ReviewRequest) -> Vec<Effect> {
