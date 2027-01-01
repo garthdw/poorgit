@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -117,7 +117,7 @@ impl Gh {
         host: &str,
         query: &str,
         variables: &[(&str, &str)],
-    ) -> Result<T> {
+    ) -> Result<T, RequestError> {
         let mut command = poorgit_platform::command(&self.program);
         command
             .args(["api", "graphql", "--hostname", host])
@@ -126,17 +126,24 @@ impl Gh {
         for (name, value) in variables {
             command.arg("-f").arg(format!("{name}={value}"));
         }
-        parse_response(&output_within(command, self.timeout)?)
+        Ok(parse_response(&output_within(command, self.timeout)?)?)
     }
 
     /// The answer of GitHub's REST API at `path`, asked with gh's `arguments`.
-    fn rest<T: DeserializeOwned>(&self, host: &str, path: &str, arguments: &[&str]) -> Result<T> {
+    fn rest<T: DeserializeOwned>(
+        &self,
+        host: &str,
+        path: &str,
+        arguments: &[&str],
+    ) -> Result<T, RequestError> {
         let mut command = poorgit_platform::command(&self.program);
         command
             .args(["api", path, "--hostname", host])
             .args(arguments);
-        serde_json::from_slice(&output_within(command, self.timeout)?)
-            .context("reading GitHub's response")
+        Ok(
+            serde_json::from_slice(&output_within(command, self.timeout)?)
+                .context("reading GitHub's response")?,
+        )
     }
 
     /// The image at `url` as GitHub's pages show it: one attached to a private repository is only
@@ -171,7 +178,7 @@ impl Gh {
         );
         let mut command = poorgit_platform::command(&self.program);
         command.args(["api", "--hostname", host, &source.replace("&amp;", "&")]);
-        output_within(command, self.timeout)
+        Ok(output_within(command, self.timeout)?)
     }
 }
 
@@ -330,8 +337,59 @@ impl From<Node> for PullRequest {
     }
 }
 
-/// Runs `command` for its standard output, killing it once `timeout` has passed.
-fn output_within(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
+/// Why a request to GitHub failed, with what gh said.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RequestError {
+    /// GitHub didn't turn on auto-merge, as nothing is left to wait for.
+    #[error("{0}")]
+    AlreadyMergeable(String),
+    /// An older GitHub Enterprise Server was asked about stacks.
+    #[error("{0}")]
+    NoStacks(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
+}
+
+impl RequestError {
+    /// The error that `said` is the text of, as gh gives no more than that.
+    fn from_text(said: &str) -> Self {
+        let says = |texts: &[&str]| texts.iter().any(|text| said.contains(text));
+        if says(&[
+            "is in clean status",
+            "is in unstable status",
+            "is in has_hooks status",
+            // In a stack.
+            "requested pull requests are already mergeable",
+        ]) {
+            Self::AlreadyMergeable(said.to_owned())
+        } else if says(&[
+            "Field 'stack' doesn't exist",
+            "doesn't accept argument 'includeStack'",
+        ]) {
+            Self::NoStacks(said.to_owned())
+        } else if says(&["(HTTP 404)"]) {
+            Self::NotFound(said.to_owned())
+        } else {
+            Self::Other(anyhow!(said.to_owned()))
+        }
+    }
+}
+
+/// What gh prints when run as `command`, killing it once `timeout` has passed.
+fn output_within(command: Command, timeout: Duration) -> Result<Vec<u8>, RequestError> {
+    let output = run_within(command, timeout)?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(RequestError::from_text(said.trim()))
+    }
+}
+
+/// Runs `command`, killing it once `timeout` has passed.
+fn run_within(mut command: Command, timeout: Duration) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -373,13 +431,11 @@ fn output_within(mut command: Command, timeout: Duration) -> Result<Vec<u8>> {
             .map_err(|_| anyhow!("reading gh's output panicked"))?
             .context("reading gh's output")
     };
-    let (stdout, stderr) = (joined(stdout)?, joined(stderr)?);
-    ensure!(
-        status.success(),
-        "{}",
-        String::from_utf8_lossy(&stderr).trim()
-    );
-    Ok(stdout)
+    Ok(Output {
+        status,
+        stdout: joined(stdout)?,
+        stderr: joined(stderr)?,
+    })
 }
 
 impl Forge for Gh {
