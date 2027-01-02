@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::PathBuf;
 
 use poorgit_core::{
     AgentCommand, Changes, Command, DiffRange, DiffSelection, FetchedCommits, Review,
@@ -22,8 +23,8 @@ use poorgit_hosting::pull_request::{
 use super::keys::ViewKey;
 use super::{
     Action, App, CopyAction, DELETING, Effect, FINDING_BASE_REMOTES, FileAction, LOADING_MERGES,
-    LOADING_REVIEWS, LOADING_STACK_LINK, Move, NO_COMMENTS, Navigation, PullRequestAction,
-    SAVING_VIEWED, SENDING, STILL_READING, View,
+    LOADING_REVIEWS, LOADING_STACK_LINK, LOADING_VIDEO, Move, NO_COMMENTS, Navigation,
+    PullRequestAction, SAVING_VIEWED, SENDING, STILL_READING, View,
 };
 use crate::layout::Panel;
 use crate::pane::PaneId;
@@ -114,11 +115,44 @@ impl App {
                 return self.viewed_files_loaded(&id, viewed);
             }
             ReviewEvent::ImageLoaded { url, image } => self.pictures.loaded(url, image),
+            ReviewEvent::VideoLoaded { url, video } => return self.video_loaded(url, video),
             ReviewEvent::MarkedViewed { id, marks, result } => {
                 return self.marked_viewed(&id, marks, result);
             }
         }
         vec![]
+    }
+
+    /// Loads the video at `url` in the text of the selected pull request to play it, unless it is
+    /// being loaded already, as after a double click.
+    pub(super) fn load_video(&mut self, url: &str) -> Vec<Effect> {
+        let Some(repo) = self.reviews.list().selected().map(|it| it.repo.clone()) else {
+            return vec![];
+        };
+        if !self.reviews.start_loading_video(url) {
+            return vec![];
+        }
+        self.statuses.start(LOADING_VIDEO);
+        vec![Effect::Core(Command::Review(ReviewCommand::LoadVideo {
+            repo,
+            url: url.to_owned(),
+        }))]
+    }
+
+    /// Plays the video, or leaves it to the browser if it couldn't be loaded.
+    fn video_loaded(&mut self, url: String, video: Result<PathBuf, String>) -> Vec<Effect> {
+        self.reviews.video_loaded(&url);
+        self.statuses.stop(LOADING_VIDEO);
+        match video {
+            Ok(path) => vec![Effect::PlayVideo(path)],
+            Err(error) => {
+                let message = format!("Opening the video in the browser: {error}");
+                vec![
+                    self.toast(message, status::Kind::ErrorToast),
+                    Effect::OpenLink(url),
+                ]
+            }
+        }
     }
 
     pub(super) fn act_on_review(&mut self, action: ReviewAction) -> Vec<Effect> {

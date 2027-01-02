@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,6 +19,7 @@ use poorgit_hosting::pull_request::{
     Thread, ThreadState, Threads, ViewedState, in_stacks, stack_link,
 };
 use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
 
 use crate::lock;
 use crate::pull_requests::{hosted_remotes, log_cache_error, pull_request_line};
@@ -111,6 +112,8 @@ pub(crate) struct Reviews {
     /// Held while a comment, review or mark is sent: GitHub allows one pending review, which two
     /// comments sent at once would both try to start.
     sending: Mutex<()>,
+    /// Holds the videos downloaded, once one has been, and is deleted with the session.
+    videos: Mutex<Option<TempDir>>,
 }
 
 impl Reviews {
@@ -127,6 +130,7 @@ impl Reviews {
             log,
             has_loaded: AtomicBool::new(false),
             sending: Mutex::new(()),
+            videos: Mutex::new(None),
         }
     }
 
@@ -274,6 +278,20 @@ impl Reviews {
     /// The file of the image at `url` in the text of a pull request into `repo`.
     pub(crate) fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
         self.forges.for_repo(repo)?.image(repo, url)
+    }
+
+    /// Downloads the video at `url` in the text of a pull request into `repo`.
+    pub(crate) fn video(&self, repo: &HostedRepo, url: &str) -> Result<PathBuf> {
+        let forge = self.forges.for_repo(repo)?;
+        let directory = {
+            let mut videos = lock(&self.videos);
+            let directory = match videos.take() {
+                Some(directory) => directory,
+                None => tempfile::tempdir()?,
+            };
+            videos.insert(directory).path().to_owned()
+        };
+        forge.video(repo, url, &directory)
     }
 }
 

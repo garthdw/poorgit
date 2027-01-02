@@ -137,6 +137,17 @@ impl poorgit_hosting::forge::Forge for FakeForge {
         Ok(url.into())
     }
 
+    fn video(
+        &self,
+        _repo: &poorgit_hosting::HostedRepo,
+        url: &str,
+        directory: &Path,
+    ) -> Result<PathBuf> {
+        let path = directory.join("video.mp4");
+        std::fs::write(&path, url)?;
+        Ok(path)
+    }
+
     fn line_url(
         &self,
         _pull_request: &poorgit_hosting::pull_request::PullRequest,
@@ -628,6 +639,18 @@ async fn loads_reviews_threads_and_sends_and_deletes_review_comments() -> Result
         Event::Review(Re::ImageLoaded { url, image: Ok(image) })
             if url == "https://a.dev/cat" && image == url.as_bytes()
     ));
+
+    session.send(Command::Review(Rc::LoadVideo {
+        repo: pr.repo.clone(),
+        url: "https://a.dev/clip".into(),
+    }));
+    let Event::Review(Re::VideoLoaded {
+        video: Ok(video), ..
+    }) = next(&mut events).await?
+    else {
+        anyhow::bail!("expected the video to be loaded");
+    };
+    assert_eq!(std::fs::read(&video)?, b"https://a.dev/clip");
 
     session.send(Command::Review(Rc::DeleteComment {
         pull_request: Box::new(pr),

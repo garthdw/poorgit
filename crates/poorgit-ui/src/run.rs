@@ -560,6 +560,12 @@ impl Runner {
         self.session.commands()
     }
 
+    /// Opens the file or directory at `path` in its default program.
+    fn open_file(&self, path: &Path) {
+        let description = format!("open {}", path.display());
+        run_in_background(&self.sender, self.os.open_command(path), description);
+    }
+
     fn copy(&self, text: String, what: Cow<'static, str>) {
         let os = self.os.clone();
         let sender = self.sender.clone();
@@ -704,14 +710,13 @@ impl Runner {
                 match paths_to_open(self.commands().workdir(), &[path], diff.as_ref()) {
                     Ok(paths) => {
                         for path in paths {
-                            let command = self.os.open_command(&path);
-                            let description = format!("open {}", path.display());
-                            run_in_background(&self.sender, command, description);
+                            self.open_file(&path);
                         }
                     }
                     Err(error) => send(&self.sender, Message::Notice(error_text(error))),
                 }
             }
+            Effect::PlayVideo(path) => self.open_file(&path),
             Effect::FitPicture(fitting) => {
                 let sender = self.sender.clone();
                 tokio::task::spawn_blocking(move || {

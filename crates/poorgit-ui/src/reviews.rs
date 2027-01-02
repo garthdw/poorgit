@@ -1,7 +1,7 @@
 //! The open pull requests to review, and the commits their diffs are between
 //! (`docs/contributing/internals/pull-requests.md`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 pub use poorgit_core::reviews::{Commits, Loaded, Mark, Rechecks, rows_of};
@@ -159,9 +159,20 @@ pub struct Reviews {
     loading_threads: Option<u64>,
     /// Whether the key being held marks files as viewed, or as not, once it has marked any.
     held_mark: Option<bool>,
+    /// The URLs of the videos being loaded to play.
+    loading_videos: HashSet<String>,
 }
 
 impl Reviews {
+    /// Whether to load the video at `url` now, as it isn't being loaded already.
+    pub fn start_loading_video(&mut self, url: &str) -> bool {
+        self.loading_videos.insert(url.to_owned())
+    }
+
+    pub fn video_loaded(&mut self, url: &str) {
+        self.loading_videos.remove(url);
+    }
+
     /// The pull requests that the branches panel lists.
     pub fn list(&self) -> &Listed<Reviewable> {
         &self.list

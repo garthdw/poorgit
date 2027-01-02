@@ -755,6 +755,14 @@ impl Session {
                     Event::Review(Re::ImageLoaded { url, image })
                 });
             }
+            Rc::LoadVideo { repo, url } => {
+                self.shared.spawn_detached(move |shared| {
+                    let video = (shared.reviews())
+                        .and_then(|reviews| reviews.video(&repo, &url))
+                        .map_err(error_text);
+                    Event::Review(Re::VideoLoaded { url, video })
+                });
+            }
             Rc::MarkViewed {
                 pull_request,
                 paths,

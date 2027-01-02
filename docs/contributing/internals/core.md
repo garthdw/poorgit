@@ -51,6 +51,7 @@ A `Session` is one repository open in a frontend. `Session::open` takes the repo
 | `LoadStackLink` | `StackLinkLoaded`, reading how to put a pull request in a stack with those that it builds on, or why it can't be in one |
 | `Review` | `Reviewed`, sending a comment, reply, review or merge, or turning off auto-merge, one at a time |
 | `LoadImage` | `ImageLoaded`, loading an image in the text of a pull request |
+| `LoadVideo` | `VideoLoaded`, saving a video in the text of a pull request to a file that lasts as long as the session |
 | `LoadReviewFiles` | `ReviewFilesLoaded`, listing the files that a pull request changes from its merge base, or from what `FindReviewStart` found |
 | `FindReviewStart` | `ReviewStartFound`, finding [the commit that the diff of a pull request starts from](pull-requests.md#changes-since) to show only the changes since an earlier head, with `CredentialRequested` if needed |
 | `OrderFiles` | `FilesOrdered`, with the order to read the files that change between two commits in, from the first renderer with a `fileOrderCommand` |

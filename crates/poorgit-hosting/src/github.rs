@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -164,6 +165,31 @@ impl Gh {
         )?)
     }
 
+    fn video(&self, repo: &HostedRepo, url: &str, directory: &Path) -> Result<PathBuf> {
+        static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"<video src="(https://[^"]+)""#).expect("the pattern is valid")
+        });
+        /// GitHub takes videos of up to 100 MB.
+        const TIMEOUT: Duration = Duration::from_secs(5 * 60);
+        let source = self
+            .source(repo, url, url, &SOURCE)?
+            .with_context(|| format!("GitHub shows no video for {url}"))?;
+        let path = source.split(['?', '#']).next().unwrap_or_default();
+        // The file is opened in the program for its extension, so no other may get through.
+        let suffix = [".mp4", ".mov", ".webm"]
+            .into_iter()
+            .find(|suffix| path.to_ascii_lowercase().ends_with(suffix))
+            .with_context(|| format!("{url} isn't a kind of video that GitHub shows"))?;
+        let file = tempfile::Builder::new()
+            .prefix("video-")
+            .suffix(suffix)
+            .tempfile_in(directory)?;
+        output_within(self.download(repo, &source), file.reopen()?.into(), TIMEOUT)
+            // Anyone with the address can load the video until it expires.
+            .map_err(|error| anyhow!(error.to_string().replace(&source, url)))?;
+        Ok(file.into_temp_path().keep()?)
+    }
+
     /// Where GitHub's pages load what is at `url` from, which `pattern` finds in how GitHub renders
     /// `markdown`: a file attached to a private repository is only at an address made for whoever
     /// asks, and any other site's comes through GitHub, so that the site doesn't learn who reads
@@ -179,7 +205,7 @@ impl Gh {
             (url.starts_with("https://") || url.starts_with("http://"))
                 && !url.contains(['<', '>', '\\', ')'])
                 && !url.chars().any(char::is_control),
-            "{url} isn't the address of an image"
+            "{url} isn't the address of an image or video"
         );
         let host = &repo.web_domain;
         let mut command = poorgit_platform::command(&self.program);
@@ -531,6 +557,10 @@ impl Forge for Gh {
         Gh::image(self, repo, url)
     }
 
+    fn video(&self, repo: &HostedRepo, url: &str, directory: &Path) -> Result<PathBuf> {
+        Gh::video(self, repo, url, directory)
+    }
+
     /// lazygit's `githubPullRequestLineURL`.
     ///
     /// GitHub names the file by the SHA-256 of its path. It documents none of this; the form was
@@ -624,24 +654,73 @@ esac"#,
             ),
             (
                 "https://a.dev/>)",
-                "https://a.dev/>) isn't the address of an image",
+                "https://a.dev/>) isn't the address of an image or video",
             ),
             (
                 "https://a.dev/x)",
-                "https://a.dev/x) isn't the address of an image",
+                "https://a.dev/x) isn't the address of an image or video",
             ),
             (
                 "https://a.dev/\rfoo",
-                "https://a.dev/\rfoo isn't the address of an image",
+                "https://a.dev/\rfoo isn't the address of an image or video",
             ),
             (
                 "file:///etc/passwd",
-                "file:///etc/passwd isn't the address of an image",
+                "file:///etc/passwd isn't the address of an image or video",
             ),
         ] {
             let error = gh.image(&repo, url).map_err(|error| error.to_string());
             assert_eq!(error, Err(refused.into()), "{url}");
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_a_video_from_where_github_serves_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gh = fake_gh(
+            dir.path(),
+            r#"at=https://private-user-images.githubusercontent.com
+case "$*" in
+  "api markdown --hostname github.com -f mode=gfm -f context=me/repo -f text=https://github.com/clip")
+    echo "<details><video src=\"$at/clip.mp4?jwt=a&amp;b=2\" controls></video></details>" ;;
+  *text=*picture) echo "<img src=\"$at/picture.png\">" ;;
+  *text=*script) echo "<video src=\"$at/script.command?a=.mp4\">" ;;
+  *text=*elsewhere) echo '<video src="https://evil.com/clip.mp4">' ;;
+  *text=*gone) echo "<video src=\"$at/gone.mp4?jwt=secret\">" ;;
+  "api --hostname github.com $at/clip.mp4?jwt=a&b=2") printf 'a video' ;;
+  *) echo "Get \"$4\": no such host" >&2; exit 1 ;;
+esac"#,
+        )?;
+        let videos = tempfile::tempdir()?;
+        let repo = HostedRepo::of_remote("git@github.com:me/repo.git", &BTreeMap::new())?;
+        let video = gh.video(&repo, "https://github.com/clip", videos.path())?;
+        assert_eq!(std::fs::read(&video)?, b"a video");
+        assert_eq!(video.extension(), Some("mp4".as_ref()));
+        for (url, refused) in [
+            (
+                "https://github.com/picture",
+                "GitHub shows no video for https://github.com/picture",
+            ),
+            (
+                "https://github.com/script",
+                "https://github.com/script isn't a kind of video that GitHub shows",
+            ),
+            (
+                "https://github.com/elsewhere",
+                "https://github.com/elsewhere isn't served by GitHub",
+            ),
+            (
+                "https://github.com/gone",
+                "Get \"https://github.com/gone\": no such host",
+            ),
+        ] {
+            let error = gh.video(&repo, url, videos.path());
+            let error = error.map_err(|error| error.to_string());
+            assert_eq!(error, Err(refused.into()), "{url}");
+        }
+        assert_eq!(std::fs::read_dir(videos.path())?.count(), 1);
         Ok(())
     }
 

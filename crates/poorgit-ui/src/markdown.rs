@@ -21,12 +21,29 @@ pub(crate) fn is_web_url(url: &str) -> bool {
         && !url.chars().any(char::is_control)
 }
 
+/// Where a click leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Page(Rc<str>),
+    /// A video attached to the text.
+    Video(Rc<str>),
+}
+
+/// Whether `url` is of a file uploaded to GitHub, which its address says no more about.
+fn is_attachment(url: &str) -> bool {
+    static ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^https://[\w.-]+/user-attachments/assets/[\w-]+$")
+            .expect("the pattern is valid")
+    });
+    ATTACHMENT.is_match(url)
+}
+
 /// A row of text, some of which may be links.
 #[derive(Debug, Clone, Default)]
 pub struct TextRow {
     pub line: Line<'static>,
     /// The columns of each link, and where it leads.
-    links: Vec<(Range<usize>, Rc<str>)>,
+    links: Vec<(Range<usize>, Link)>,
     /// Where the images are that it has the descriptions of.
     pub images: Vec<Rc<str>>,
     /// The image it shows a part of.
@@ -44,11 +61,11 @@ impl From<Line<'static>> for TextRow {
 
 impl TextRow {
     /// Where the link at `column` leads, if there is one.
-    pub fn link_at(&self, column: usize) -> Option<&str> {
+    pub fn link_at(&self, column: usize) -> Option<&Link> {
         self.links
             .iter()
             .find(|(columns, _)| columns.contains(&column))
-            .map(|(_, link)| link.as_ref())
+            .map(|(_, link)| link)
     }
 
     fn append(&mut self, other: Self) {
@@ -141,7 +158,7 @@ pub fn span_rows(spans: &[Span], width: usize) -> Vec<TextRow> {
 #[derive(Debug, Clone, Default)]
 struct Format {
     style: Style,
-    link: Option<Rc<str>>,
+    link: Option<Link>,
     /// Where the image is that the text describes.
     image: Option<Rc<str>>,
 }
@@ -446,7 +463,7 @@ impl Layout<'_> {
         let mut format = self.format();
         if is_web_url(url) {
             format.style = format.style.fg(self.look.theme.palette.blue).underlined();
-            format.link = Some(url.into());
+            format.link = Some(Link::Page(url.into()));
         }
         format
     }
@@ -456,6 +473,9 @@ impl Layout<'_> {
         static URL: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"https?://[^\s<>"]*[^\s<>"'.,:;!?*_~)\]]"#).expect("the pattern is valid")
         });
+        if self.is_video(text) {
+            return self.video(text);
+        }
         let text = text.replace('\t', " ");
         let format = self.format();
         let mut start = 0;
@@ -468,6 +488,24 @@ impl Layout<'_> {
             }
         }
         self.inline.push(&text[start..], format);
+    }
+
+    /// Whether `text` is an attachment alone on a line of a paragraph, which GitHub shows as a
+    /// video: it writes those of images and other files as Markdown.
+    fn is_video(&self, text: &str) -> bool {
+        is_attachment(text)
+            && self.formats.is_empty()
+            && self.lists.is_empty()
+            && self.table.rows.is_empty()
+            && (self.inline.text.is_empty() || self.inline.text.ends_with('\n'))
+    }
+
+    fn video(&mut self, url: &str) {
+        let format = Format {
+            link: Some(Link::Video(url.into())),
+            ..self.link_format(url)
+        };
+        self.inline.push("[video]", format);
     }
 
     /// An image, or what describes it until it is loaded.
@@ -577,6 +615,11 @@ impl Layout<'_> {
                 if let Some(url) = attribute(tag, "src") {
                     let description = attribute(tag, "alt").unwrap_or_default();
                     self.image(&description, &url);
+                }
+            }
+            ("video", _) => {
+                if let Some(url) = attribute(tag, "src").filter(|url| is_attachment(url)) {
+                    self.video(&url);
                 }
             }
             ("a", _) if closes => {
@@ -909,9 +952,39 @@ mod tests {
         ] {
             assert_eq!(
                 rows[row].link_at(column),
-                link,
+                link.map(|link| Link::Page(link.into())).as_ref(),
                 "row {row}, column {column}"
             );
+        }
+    }
+
+    #[test]
+    fn shows_an_attachment_alone_on_its_line_as_a_video() {
+        let url = "https://github.com/user-attachments/assets/6dc6-47a3";
+        let of_video = Link::Video(url.into());
+        for (text, expected) in [
+            (url.to_owned(), "[video]"),
+            (format!("Before:\n{url}\nend"), "[video]"),
+            (format!("<video src=\"{url}\" controls></video>"), "[video]"),
+        ] {
+            let rows = rows(&text, 80, look());
+            let shown = rows.iter().find(|row| row.line.to_string() == expected);
+            let link = shown.and_then(|row| row.link_at(0));
+            assert_eq!(link, Some(&of_video), "{text}");
+        }
+        for text in [
+            format!("- {url}"),
+            format!("See {url}"),
+            format!("{url} shows it"),
+            format!("[{url}]({url})"),
+            format!("![A cat]({url})"),
+            "https://a.dev/clip.mp4".to_owned(),
+            "<video src=\"https://a.dev/clip.mp4\"></video>".to_owned(),
+        ] {
+            let rows = rows(&text, 80, look());
+            let links = rows.iter().flat_map(|row| &row.links);
+            let videos = links.filter(|(_, link)| matches!(link, Link::Video(_)));
+            assert_eq!(videos.count(), 0, "{text}");
         }
     }
 
@@ -966,7 +1039,7 @@ mod tests {
             ]
         );
         assert_eq!(shown[1].link_at(1), None);
-        assert_eq!(shown[1].link_at(2), Some(url));
+        assert_eq!(shown[1].link_at(2), Some(&Link::Page(url.into())));
         assert_eq!(shown[1].link_at(12), None);
         Ok(())
     }
