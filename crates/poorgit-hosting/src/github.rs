@@ -126,7 +126,11 @@ impl Gh {
         for (name, value) in variables {
             command.arg("-f").arg(format!("{name}={value}"));
         }
-        Ok(parse_response(&output_within(command, self.timeout)?)?)
+        Ok(parse_response(&output_within(
+            command,
+            Stdio::piped(),
+            self.timeout,
+        )?)?)
     }
 
     /// The answer of GitHub's REST API at `path`, asked with gh's `arguments`.
@@ -141,18 +145,36 @@ impl Gh {
             .args(["api", path, "--hostname", host])
             .args(arguments);
         Ok(
-            serde_json::from_slice(&output_within(command, self.timeout)?)
+            serde_json::from_slice(&output_within(command, Stdio::piped(), self.timeout)?)
                 .context("reading GitHub's response")?,
         )
     }
 
-    /// The image at `url` as GitHub's pages show it: one attached to a private repository is only
-    /// at an address made for whoever asks, and any other site's comes through GitHub, so that the
-    /// site doesn't learn who reads the text.
     fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>> {
         static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r#"<img src="(https://[^"]+)""#).expect("the pattern is valid")
         });
+        let source = self
+            .source(repo, url, &format!("![](<{url}>)"), &SOURCE)?
+            .with_context(|| format!("GitHub shows no image for {url}"))?;
+        Ok(output_within(
+            self.download(repo, &source),
+            Stdio::piped(),
+            self.timeout,
+        )?)
+    }
+
+    /// Where GitHub's pages load what is at `url` from, which `pattern` finds in how GitHub renders
+    /// `markdown`: a file attached to a private repository is only at an address made for whoever
+    /// asks, and any other site's comes through GitHub, so that the site doesn't learn who reads
+    /// the text.
+    fn source(
+        &self,
+        repo: &HostedRepo,
+        url: &str,
+        markdown: &str,
+        pattern: &Regex,
+    ) -> Result<Option<String>> {
         ensure!(
             (url.starts_with("https://") || url.starts_with("http://"))
                 && !url.contains(['<', '>', '\\', ')'])
@@ -166,19 +188,24 @@ impl Gh {
             .arg("-f")
             .arg(format!("context={}/{}", repo.owner, repo.name))
             .arg("-f")
-            .arg(format!("text=![](<{url}>)"));
-        let html = String::from_utf8(output_within(command, self.timeout)?)?;
-        let (_, [source]) = SOURCE
-            .captures(&html)
-            .with_context(|| format!("GitHub shows no image for {url}"))?
-            .extract();
+            .arg(format!("text={markdown}"));
+        let html = String::from_utf8(output_within(command, Stdio::piped(), self.timeout)?)?;
+        let Some(found) = pattern.captures(&html) else {
+            return Ok(None);
+        };
+        let (_, [source]) = found.extract();
         ensure!(
             is_served_by_github(source, host),
             "{url} isn't served by GitHub"
         );
+        Ok(Some(source.replace("&amp;", "&")))
+    }
+
+    /// Prints the file at `source`, which `Gh::source` found.
+    fn download(&self, repo: &HostedRepo, source: &str) -> Command {
         let mut command = poorgit_platform::command(&self.program);
-        command.args(["api", "--hostname", host, &source.replace("&amp;", "&")]);
-        Ok(output_within(command, self.timeout)?)
+        command.args(["api", "--hostname", &repo.web_domain, source]);
+        command
     }
 }
 
@@ -377,9 +404,14 @@ impl RequestError {
     }
 }
 
-/// What gh prints when run as `command`, killing it once `timeout` has passed.
-fn output_within(command: Command, timeout: Duration) -> Result<Vec<u8>, RequestError> {
-    let output = run_within(command, timeout)?;
+/// What gh prints when run as `command`, or nothing if `stdout` takes it elsewhere, killing it once
+/// `timeout` has passed.
+fn output_within(
+    command: Command,
+    stdout: Stdio,
+    timeout: Duration,
+) -> Result<Vec<u8>, RequestError> {
+    let output = run_within(command, stdout, timeout)?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -389,10 +421,10 @@ fn output_within(command: Command, timeout: Duration) -> Result<Vec<u8>, Request
 }
 
 /// Runs `command`, killing it once `timeout` has passed.
-fn run_within(mut command: Command, timeout: Duration) -> Result<Output> {
+fn run_within(mut command: Command, stdout: Stdio, timeout: Duration) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("couldn't run {command:?}"))?;
