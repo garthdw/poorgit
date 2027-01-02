@@ -7,6 +7,7 @@ use super::committing::CommitDrag;
 use super::{App, CommitRow, Effect, Mouse, RESET, first_row_shown};
 use crate::autoscroll::Autoscroll;
 use crate::layout::{self, Panel};
+use crate::markdown::Link;
 use crate::pane::PaneId;
 use crate::scrolling::Scroll;
 use crate::{diffstat, view};
@@ -51,7 +52,10 @@ impl App {
         if kind == Mouse::Click
             && let Some(link) = view::link_at(self, position)
         {
-            return vec![Effect::OpenLink(link)];
+            return match link {
+                Link::Page(url) => vec![Effect::OpenLink(url.to_string())],
+                Link::Video(url) => self.load_video(&url),
+            };
         }
         // What is behind a popup only scrolls.
         if self.popups.shown().is_some() && kind == Mouse::Click {

@@ -4,6 +4,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -82,6 +83,10 @@ pub trait Forge: Send + Sync {
 
     /// The file of the image at `url` in the text of a pull request into `repo`.
     fn image(&self, repo: &HostedRepo, url: &str) -> Result<Vec<u8>>;
+
+    /// Saves the video at `url` in the text of a pull request into `repo` to a new file in
+    /// `directory`, and returns its path.
+    fn video(&self, repo: &HostedRepo, url: &str, directory: &Path) -> Result<PathBuf>;
 
     /// The page of `pull_request` that shows the diff of `commits`, at `line` of the file at
     /// `path`, relative to the repository, or at the file.

@@ -624,8 +624,12 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
         },
         Rc::LoadViewedFiles(pull_request.clone()),
         Rc::LoadImage {
-            repo,
+            repo: repo.clone(),
             url: "https://a.dev/cat".into(),
+        },
+        Rc::LoadVideo {
+            repo,
+            url: "https://a.dev/clip".into(),
         },
         Rc::MarkViewed {
             pull_request,
@@ -675,6 +679,9 @@ async fn refuses_every_review_command_with_reviews_off() -> Result<()> {
                 }
                 | Re::ImageLoaded {
                     image: Err(error), ..
+                }
+                | Re::VideoLoaded {
+                    video: Err(error), ..
                 }
                 | Re::MarkedViewed {
                     result: Err(error), ..

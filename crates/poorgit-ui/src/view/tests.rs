@@ -891,6 +891,62 @@ fn loads_and_draws_the_images_of_a_description() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// Clicks where `text` shows first.
+fn click(app: &mut App, text: &str) -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
+    let rows = screen(app);
+    let found = rows.iter().enumerate().find_map(|(row, shown)| {
+        let before = shown.split_once(text)?.0;
+        Some((before.chars().count(), row))
+    });
+    let (column, row) = found.ok_or("not on screen")?;
+    Ok(app.update(Message::Mouse {
+        kind: Mouse::Click,
+        column: u16::try_from(column)?,
+        row: u16::try_from(row)?,
+    }))
+}
+
+#[test]
+fn plays_the_video_of_a_description() -> Result<(), Box<dyn std::error::Error>> {
+    let url = "https://github.com/user-attachments/assets/6dc6-47a3";
+    let mut app = app_reviewing()?;
+    let mut pull_request = reviewable()?;
+    pull_request.body = url.into();
+    app.reviews.loaded(
+        Some(Loaded {
+            remote: "origin".into(),
+            pull_requests: vec![pull_request.clone()],
+        }),
+        10,
+    );
+    let load = [Effect::Core(Command::Review(ReviewCommand::LoadVideo {
+        repo: pull_request.repo,
+        url: url.into(),
+    }))];
+    let loaded = |video| {
+        Message::Core(Event::Review(ReviewEvent::VideoLoaded {
+            url: url.into(),
+            video,
+        }))
+    };
+    let is_loading = |app: &App| screen(app).iter().any(|row| row.contains("Loading video"));
+    assert_eq!(click(&mut app, "[video]")?, load);
+    assert!(is_loading(&app));
+    assert_eq!(click(&mut app, "[video]")?, []);
+    let effects = app.update(loaded(Ok("/videos/a.mp4".into())));
+    assert_eq!(effects, [Effect::PlayVideo("/videos/a.mp4".into())]);
+    assert!(!is_loading(&app));
+
+    assert_eq!(click(&mut app, "[video]")?, load);
+    let effects = app.update(loaded(Err("no such host".into())));
+    assert!(effects.contains(&Effect::OpenLink(url.into())));
+    assert!(
+        (screen(&app).iter())
+            .any(|row| row.contains("Opening the video in the browser: no such host"))
+    );
+    Ok(())
+}
+
 #[test]
 fn opens_the_links_of_a_description_and_a_thread() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app_reviewing()?;
@@ -912,19 +968,6 @@ fn opens_the_links_of_a_description_and_a_thread() -> Result<(), Box<dyn std::er
             body: "Read [this](https://b.dev)".into(),
             is_pending: false,
         }],
-    };
-    let click = |app: &mut App, text: &str| -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
-        let rows = screen(app);
-        let found = rows.iter().enumerate().find_map(|(row, shown)| {
-            let before = shown.split_once(text)?.0;
-            Some((before.chars().count(), row))
-        });
-        let (column, row) = found.ok_or("not on screen")?;
-        Ok(app.update(Message::Mouse {
-            kind: Mouse::Click,
-            column: u16::try_from(column)?,
-            row: u16::try_from(row)?,
-        }))
     };
     app.reviews.loaded(
         Some(Loaded {

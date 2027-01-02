@@ -27,7 +27,7 @@ use crate::layout::{
     popup_width,
 };
 use crate::list::{List, ListState};
-use crate::markdown::{self, Look, TextRow};
+use crate::markdown::{self, Link, Look, TextRow};
 use crate::merge_conflicts::MergeView;
 use crate::pane::PaneId;
 use crate::panels::{BranchesTab, CommitsTab, FilesTab, Focus};
@@ -1477,7 +1477,7 @@ pub fn pictures_shown(app: &App) -> (Vec<Rc<str>>, Vec<Rc<Fit>>) {
 
 /// Where the link leads that is at `position` in what is on screen of a pull request's
 /// description or comments, if there is one.
-pub fn link_at(app: &App, position: Position) -> Option<String> {
+pub fn link_at(app: &App, position: Position) -> Option<Link> {
     let text = match app.popups.shown() {
         Some(Popup::Threads(reader)) => threads_text(app, reader)?,
         Some(_) => return None,
@@ -1488,10 +1488,7 @@ pub fn link_at(app: &App, position: Position) -> Option<String> {
     }
     let row = text.offset + usize::from(position.y - text.area.y);
     let column = position.x - text.area.x;
-    text.rows
-        .get(row)?
-        .link_at(column.into())
-        .map(str::to_owned)
+    text.rows.get(row)?.link_at(column.into()).cloned()
 }
 
 /// The tab shown in place of a pull request's diff, in the pane at `area`.

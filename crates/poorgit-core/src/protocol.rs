@@ -5,6 +5,8 @@ pub(crate) mod change_names;
 use std::collections::BTreeMap;
 #[cfg(feature = "reviews")]
 use std::collections::BTreeSet;
+#[cfg(feature = "reviews")]
+use std::path::PathBuf;
 
 #[cfg(feature = "agents")]
 use poorgit_agents::{Agent, Agents, Comment, Delivery};
@@ -252,6 +254,9 @@ pub enum ReviewCommand {
     /// Loads the image at `url` in the text of a pull request into `repo`, answered by
     /// `ReviewEvent::ImageLoaded`.
     LoadImage { repo: HostedRepo, url: String },
+    /// Downloads the video at `url` in the text of a pull request into `repo`, answered by
+    /// `ReviewEvent::VideoLoaded`.
+    LoadVideo { repo: HostedRepo, url: String },
     /// Marks files of a pull request as viewed, or as not `viewed`, after a moment for others to
     /// be sent with them, answered by `ReviewEvent::MarkedViewed`.
     MarkViewed {
@@ -826,6 +831,11 @@ pub enum ReviewEvent {
     ImageLoaded {
         url: String,
         image: Result<Vec<u8>, String>,
+    },
+    /// Where the video at `url` was saved, until the session closes, or why it couldn't be.
+    VideoLoaded {
+        url: String,
+        video: Result<PathBuf, String>,
     },
     /// Files of pull request `id` were marked, or why they couldn't be, which answers as many
     /// `ReviewCommand::MarkViewed` as `marks`.

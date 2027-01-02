@@ -53,10 +53,12 @@ The main pane has tabs over a pull request, `reviews::Tab`. The diff is rendered
 
 Where the terminal draws images, as it must for [a renderer's](diff-renderers.md#images), `pictures.rs` has those of the text on screen loaded, a few at a time, and fits the ones in view to their cells on a background thread. `images.rs` then sends them to the terminal as it does a diff's. Until an image is loaded, and if it can't be, its description shows.
 
-`Gh::image` first has GitHub render the image's address as Markdown, for the address that GitHub's own pages load it from:
+`Gh::source` first has GitHub render the image's address as Markdown, for the address that GitHub's own pages load it from:
 
 - **An attachment** in a private repository is only at an address that GitHub signs for whoever asks.
 - **An image on another site** comes through GitHub's proxy, so opening a pull request doesn't tell that site who reads it. An address that isn't GitHub's isn't loaded.
+
+A video is an attachment's address alone on its line, as its author uploaded it. Only GitHub can tell whether that is a video, so `markdown.rs` goes by the line and asks nothing until it is clicked. `Gh::video` then finds its address as it does an image's, and saves it to a temporary directory that the session's `Reviews` deletes as it closes. The address is found anew for each play, as it expires in minutes, and anyone who has it can load the video, so errors leave it out. The file opens in the default program for its extension, so only those of the videos that GitHub shows are let through.
 
 The comments tab lists `pull_request::items`: the remarks on the pull request as a whole, then the threads by path and line. Unlike the diff's marks, these include threads whose lines have changed since (`Thread::is_outdated`), and they show whatever commit the diff is of. Each thread is under the end of the hunk that GitHub keeps from when it was written. Going from one to its lines reads the diff as far as it has to. A remark can't be replied to: GitHub publishes it at once, and everything else here waits for the review to be submitted.
 

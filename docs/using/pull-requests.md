@@ -49,7 +49,9 @@ With the GitHub CLI logged in, the **Pull requests** tab lists the repository's 
 
 Select a pull request to see its description, and the branch it goes into, such as `my-fix → main`. For one in a stack, the next line gives its position there and the branch that the stack goes into. Its commits are listed under the description, the newest first. Press `<enter>` to open its files, and `<esc>` to go back. poorgit fetches its commits the first time, without checking them out or adding a branch.
 
-poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do videos and SVG images in any terminal. Click an image or its description to open it in the browser.
+poorgit formats descriptions and comments as GitHub does. Click a link to open it. Ghostty and kitty also show images, but not inside tmux, Zellij or screen. Other terminals show an image's description, as do SVG images in any terminal. Click an image or its description to open it in the browser.
+
+A video attached to a description or comment shows as `[video]`. Click it to download it and play it in your default video player, or the command that `os.open` sets. If it can't be downloaded, it opens in the browser. poorgit deletes the download when you quit or switch repository.
 
 In the list, the main panel has tabs for the description, the whole diff and the comments. Press `0` to focus it, then `]` or `[` to switch between them. The diff is the one that GitHub shows. The description and the top right of the diff count the lines that the pull request adds and deletes, such as `+12 -3`. The count leaves out [generated files](commits.md#generated-files) while they are hidden.
 

@@ -374,6 +374,7 @@ const FINDING_CONSUMERS: &str = "Finding consumers";
 const SENDING_COMMENT: &str = "Sending comment";
 
 const FINDING_AGENTS: &str = "Finding agents";
+const LOADING_VIDEO: &str = "Loading video";
 
 const NO_ENTITY: &str = "The diff renderer doesn't say which entity the selected rows belong to";
 
@@ -551,6 +552,8 @@ pub enum Effect {
         path: String,
         diff: Option<OfDiff>,
     },
+    /// Plays a video in the default program for its kind.
+    PlayVideo(PathBuf),
     /// Fits an image to the cells it is drawn in, answered by `Message::PictureFitted`.
     FitPicture(Fitting),
     /// Opens a link with the platform's opener.
